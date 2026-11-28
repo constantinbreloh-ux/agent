@@ -185,8 +185,8 @@ class Agent:
                 'signals': m['signals'], 'library': self.library_text(t), 'writing': self.writing,
                 'playing': e and {'id': e['id'], 'desc': e['desc'], 'code': e['code'],
                                   'seconds': t - self.controller_start, 'readings': list(e['readings'])},
-                'frames': [jpeg for _, jpeg in self.last_frames], 'attempts': list(self.attempts),
-                'plan': [dict(g) for g in m['plan']], 'scene': self.scene_id, 'mode': m['mode'],
+                'frames': [jpeg for _, jpeg in self.last_frames],
+                'plan': [dict(g) for g in m['plan']], 'mode': m['mode'],
                 'metric': self.metric(), **extra}
 
     def library_text(self, t):
@@ -229,7 +229,7 @@ class Agent:
             future, self.future = self.future, None
             try:
                 decision = future.result()
-                self._update(decision.pop('updates', None) or {}, t)
+                self._update(decision.pop('updates', None) or {}, t, current=self.future_epoch == self.epoch)
                 self.stats['player replies'] += 1
                 if self.future_epoch != self.epoch:   # decided before the situation changed, e.g. a controller started
                     self.stats['player replies dropped'] += 1
@@ -285,7 +285,7 @@ class Agent:
         if self.first_scene_t is not None and self.first_play_delay is None and action is not None:
             self.first_play_delay = round(t - self.first_scene_t, 1)
 
-    def _update(self, updates, t):
+    def _update(self, updates, t, current=True):
         """Results a role reported about the game, merged here in the conductor."""
         m = self.memory
         if updates.get('log'):
@@ -293,7 +293,7 @@ class Agent:
         if updates.get('progress'):
             text, number = updates['progress']
             m['progress'].append((t, text))
-            if number is not None and self.entry:   # the number read, to compare controllers by
+            if number is not None and self.entry and current:   # read under this controller: compare by it
                 self.entry['readings'].append((t, number))
         self._state(t, updates.get('state'), 'player')
         if updates.get('note_fix'):
@@ -388,7 +388,7 @@ class Agent:
         trend = 'unknown'
         if entry is not None:
             if verdict.get('reading') is not None:
-                entry['readings'].append((t, verdict['reading']))
+                entry['readings'].append((job['t'], verdict['reading']))   # when its screenshot was taken
             read = [v for _, v in entry['readings']]
             trend = 'unknown' if len(read) < 2 else 'rising' if self.sign() * (read[-1] - read[-2]) > 0 else 'flat or falling'
         # REPLACE only if the number stayed or fell between the last two checks, or on a visible death
@@ -528,11 +528,10 @@ class Agent:
 
     def gain(self, entry):
         """Per minute, how the progress number read improved while it played (0 without two readings)."""
-        (t0, v0), (t1, v1) = (entry['readings'][0], entry['readings'][-1]) if len(entry['readings']) > 1 else ((0, 0), (1, 0))
-        return self.sign() * (v1 - v0) * 60 / max(t1 - t0, 1)
+        return self.window_gain(entry['readings'], float('-inf'), float('inf')) or 0
 
     def window_gain(self, readings, start, end):
-        """Per minute, how the number read changed between start and end; None without two readings there."""
+        """Per minute, how the number read improved between start and end; None without two readings there."""
         inside = [(s, v) for s, v in readings if start <= s <= end]
         if len(inside) < 2:
             return None

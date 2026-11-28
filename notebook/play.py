@@ -30,10 +30,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
             result = game.handle_tool(action.tool, action.params)
             turns += 1
             tools_used[('controller: ' if agent.controller else '') + action.tool] += 1
-            p = action.params
-            for key in [p.get('key'), *(p.get('keys') or []), *(k for s in p.get('steps') or [] for k in s.get('keys') or [])]:
-                if key:
-                    keys[str(key).lower() if len(str(key)) == 1 else key] += 1   # every key pressed, by anyone
+            keys.update(agent.keys_of(action))   # every key pressed, by anyone
             if not result['ok'] and not game.is_terminal():
                 refused.append(result.get('error'))
             if turns % 5 == 0:
@@ -44,7 +41,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
         score = game.get_score()   # local runs only: the game's own counter, normalized 0..1 like the leaderboard
         replies = Agent.replies[first_reply:]
         log.write(f'##### {name}\n')   # written first: an error in the measurements below must not lose it
-        for elapsed, event, reply, secs, tokens, role, together in replies:
+        for elapsed, event, reply, secs, tokens, role, together, prompt_tokens in replies:
             log.write(f'=== {elapsed:.1f} s, {event} ({secs:.1f} s, {tokens} tokens, {together} at once)\n{reply}\n\n')
         log.flush()
         print('Events:', [(round(t, 1), e[:100]) for t, e in agent.events])
@@ -54,7 +51,8 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 values = list(values)
                 return round(statistics.median(values), 1) if values else None
             roles = {role: f"{sum(r[5] == role for r in replies)} calls, {median(r[3] for r in replies if r[5] == role)} s, "
-                           f"{median(r[4] for r in replies if r[5] == role)} tok"
+                           f"{median(r[4] for r in replies if r[5] == role)} tok out, "
+                           f"{median(r[7] for r in replies if r[5] == role and r[7])} tok in"
                      for role in ('player', 'writer', 'variant', 'checker', 'analyst', 'planner')}
             alone = median(r[3] for r in replies if r[5] == 'player' and r[6] == 1)
             shared = median(r[3] for r in replies if r[5] == 'player' and r[6] > 1)
@@ -109,25 +107,3 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
         print(json.dumps(row, indent=1, ensure_ascii=False, default=str))
     log.close()
     json.dump(sheet, open('/kaggle/working/sheet.json', 'w'), indent=1, ensure_ascii=False, default=str)
-    print('\nMeasurement sheet')
-    for row in sheet:
-        if 'error' in row:
-            print(f"{row['game']:20} measurement error: {row['error'][-300:]}")
-            continue
-        print(f"{row['game']:20} score {row['score']}  skip {row['skip share']}  refused {row['refused']}  "
-              f"reply {row['reply s median']} s / {row['tokens median']} tok  writes/min {row['controller writes/min']}  "
-              f"attempts {row['attempts']} {row['attempt s']}  no-progress {len(row['no-progress wakes'])}  "
-              f"restart {row['restart → controller s']}  variants {row['variants']}  clock {row['display ticks like a clock']}\n"
-              f"{'':20} player s alone/shared {row['player s alone / with others']}  skip while writing "
-              f"{row['skip share while writing']}  first action {row['first scene change → first action s']} s  "
-              f"verdicts {row['checker verdicts']}\n{'':20} {row['roles']}\n"
-              f"{'':20} idle {row['idle share (skip, no controller, no sequence)']}  "
-              f"player replies dropped {row['player replies dropped share']} (warning from 0.3)  keys {row['keys used']}")
-        print(f"{'':20} plan {row['plan (reached/total)']}  variants patch/full {row['variant patch / full (calls, median s, median tok)']}")
-        print(f"{'':20} mode {row['mode']}  metric {row['metric (model)']} vs games.json {row['metric (games.json)']}  "
-              f"switches {row['metric switches']}\n{'':20} control keys used outside the check "
-              f"{row['control keys used outside the check']} (goal 80%)  game over by pixels/state/start screen "
-              f"{row['game over by pixels / state / start screen']} at {row['game overs at s']} s\n{'':20} states {row['state samples']}")
-        if row['game'] == 'cavebots':
-            qwer = {k: row['keys outside the control check'].get(k, 0) for k in 'qwer'}
-            print(f"{'':20} Q/W/E/R outside the control check: {qwer}; built: not readable locally (no score reader), check the video")

@@ -140,9 +140,9 @@ Lesson: <what ended the run, and what to do differently next time>'''
 
 def parse(reply, width, height):
     """The player's reply -> a decision for autopilot.Agent (actions in pixels). Raises ValueError if none."""
-    code = re.search(r'```python\n(.*?)(```|$)', reply, re.S)
+    code = python_block(reply)
     if code:
-        return {'controller': code.group(1)}
+        return {'controller': code}
     write = re.search(r'^\s*WRITE:\s*(.+)$', reply, re.M)
     if write:
         return {'write': write.group(1).strip()}
@@ -226,11 +226,11 @@ def chat(messages, max_tokens, priority=0):
     request = urllib.request.Request(SERVER, body, {'Content-Type': 'application/json'})
     with urllib.request.urlopen(request, timeout=85) as response:
         out = json.load(response)
-    return out['choices'][0]['message']['content'], out['usage']['completion_tokens']
+    return out['choices'][0]['message']['content'], out['usage']['completion_tokens'], out['usage'].get('prompt_tokens')
 
 
 class Agent(AutoPilot):
-    replies = []   # every call of every game: (game time, role: event, reply, seconds, tokens, role, calls at once)
+    replies = []   # every call: (game time, role: event, reply, seconds, tokens, role, calls at once, prompt tokens)
     in_flight = 0
     lock = threading.Lock()
 
@@ -249,12 +249,13 @@ class Agent(AutoPilot):
             together = Agent.in_flight
         began = time.time()
         try:
-            reply, tokens = chat([{'role': 'system', 'content': system}, {'role': 'user', 'content': content}],
+            reply, tokens, prompt_tokens = chat([{'role': 'system', 'content': system}, {'role': 'user', 'content': content}],
                                  max_tokens, priority=0 if role == 'player' else 1)   # the player goes first
         finally:
             with Agent.lock:
                 Agent.in_flight -= 1
-        Agent.replies.append((obs.elapsed_s, f'{role}: {event}', reply, time.time() - began, tokens, role, together))
+        Agent.replies.append((obs.elapsed_s, f'{role}: {event}', reply, time.time() - began, tokens, role, together,
+                              prompt_tokens))
         return reply
 
     @staticmethod
@@ -277,8 +278,7 @@ class Agent(AutoPilot):
                    else 'Hint: the screen moves on its own: the game runs in real time.\n' if view['mode'] else '')
                 + ('Control check, what each control changed on screen:\n' + '\n'.join(view['probes']) + '\n'
                    if view['probes'] else '')
-                + ('Lessons from earlier runs: ' + ' | '.join(view['lessons'][-3:]) + '\n' if view['lessons'] else '')
-                + f"Controller library:\n{view['library']}\n")
+                + ('Lessons from earlier runs: ' + ' | '.join(view['lessons'][-3:]) + '\n' if view['lessons'] else ''))
 
     @staticmethod
     def plan_text(view):
@@ -302,6 +302,7 @@ class Agent(AutoPilot):
                 + (', '.join(f'{pt:.0f} s: {p}' for pt, p in view['progress'][-10:]) or 'none') + '\n'
                 + (f"Playing now: controller #{playing['id']} ({playing['desc']}), for {playing['seconds']:.0f} s.\n"
                    if playing else 'No controller is playing.\n')
+                + f"Controller library:\n{view['library']}\n"
                 + (f"The writer is writing: {view['writing']}\n" if view['writing'] else '')
                 + self.plan_text(view)
                 + "Your recent replies, oldest first:\n" + ('\n'.join(view['log'][-6:]) or 'none') + '\nYour reply:')
@@ -311,7 +312,8 @@ class Agent(AutoPilot):
         decision = parse(reply, obs.info['width'], obs.info['height'])
         decision['updates'] = {
             'state': state_of(reply),
-            'log': f'[{event[:60]}] ' + ' '.join(reply.split())[:200],
+            'log': f'[{event[:60]}] ' + ' '.join(' '.join(line for line in reply.splitlines()   # these are kept apart
+                                                          if not re.match(r'\s*(Progress|State|Note):', line)).split())[:200],
             'progress': progress and (progress.group(1).strip()[:40], first_number(progress.group(1))),
             'note_fix': fix and fix.group(1).strip()[:200],
             'display_box': fix and display_box(fix.group(0)),

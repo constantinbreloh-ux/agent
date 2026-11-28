@@ -141,7 +141,7 @@ def player(agent, event):
     if not agent.library and agent.writing is None and not getattr(agent, 'asked', False):
         agent.asked = True
         return {'write': 'hold the pointer mid-screen'}
-    return {'tool': 'press_key', 'params': {'key': 'a'}}
+    return {'tool': 'press_key', 'params': {'key': 'a'}, 'updates': {'progress': ('score 5', 5.0)}}
 agent = FakeModel(player)
 agent.write_code, agent.write_s, agent.think_s = MOVE, 1.2, 0.8   # a reply is in flight when the controller starts
 actions = play(agent, 3.4)
@@ -153,6 +153,7 @@ assert any(a.tool == 'press_key' for a in actions) and any(a.tool == 'move' for 
 # the player's reply in flight when the controller started is from an older decision count: dropped, not played
 assert agent.stats['player replies dropped'] >= 1 and agent.entry['status'] == 'running', (agent.stats, texts(agent))
 assert actions[-1].tool == 'move', actions[-3:]   # the controller still plays at the end
+assert agent.library[0]['readings'] == [], agent.library[0]['readings']   # the dropped reply's number is not its
 print('writer ok')
 
 # 6b. A controller finished after its screen went away is stored, not started.
@@ -190,6 +191,12 @@ agent.verdict = {'verdict': 'REPLACE', 'reason': 'no idea', 'reading': None}
 play(agent, 2.4)
 assert agent.entry is agent.library[0] and agent.verdicts['KEEP when unknown'] >= 1, agent.verdicts
 autopilot.CHECK_S = 10
+
+# 7c. A checker's number is filed under the time of its screenshot, not of its arrival.
+agent = Agent()
+agent.library.append({'id': 1, 'readings': []})
+agent._got_checker({'entry': 1, 't': 1.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 9}, True, None, 3.0)
+assert agent.library[0]['readings'] == [(1.0, 9)], agent.library[0]['readings']
 print('checker ok')
 
 # 8. Stage 2, the analyst: the note at the start, a revision at the first scene change, then the control check;
@@ -460,7 +467,7 @@ class FakeServer(http.server.BaseHTTPRequestHandler):
     reply = '{"tool":"click","params":{"x":0,"y":999}}'
     def do_POST(self):
         FakeServer.body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        out = json.dumps({'choices': [{'message': {'content': FakeServer.reply}}], 'usage': {'completion_tokens': 20}}).encode()
+        out = json.dumps({'choices': [{'message': {'content': FakeServer.reply}}], 'usage': {'completion_tokens': 20, 'prompt_tokens': 700}}).encode()
         self.send_response(200), self.end_headers(), self.wfile.write(out)
     def log_message(self, *args): pass
 
@@ -477,7 +484,9 @@ assert decision['updates']['progress'] == ('score 1,250', 1250.0) and decision['
 assert FakeServer.body['priority'] == 0, FakeServer.body   # the player goes first
 user = FakeServer.body['messages'][1]['content']
 assert user[0]['image_url']['url'].startswith('data:image/jpeg;base64,') and 'ready' in user[1]['text'], user
-assert agent.replies[-1][5] == 'player' and agent.replies[-1][6] == 1, agent.replies[-1]
+assert agent.replies[-1][5] == 'player' and agent.replies[-1][6] == 1 and agent.replies[-1][7] == 700, agent.replies[-1]
+assert decision['updates']['log'] == '[ready] {"tool":"click","params":{"x":0,"y":999}}', decision['updates']['log']
+assert 'Controller library' in user[1]['text'] and FakeServer.body['max_tokens'] == 200
 agent.entry = {'id': 1, 'readings': []}
 agent._update(decision['updates'], 5.0)
 assert agent.entry['readings'] == [(5.0, 1250.0)] and agent.memory['display_box'] == (0, 900, 999, 999), agent.memory
@@ -492,6 +501,7 @@ FakeServer.reply = 'Type: shooter\nProgress display: 380,0,420,40\nWhat counts: 
 assert agent.analyse(o, 'note', agent._view(5.0)) == {'note': FakeServer.reply, 'display_box': (380, 0, 420, 40), 'metrics': []}
 FakeServer.reply = '```python\n# skill: aim\ndef control(frame, mem): return None\n```'
 assert agent.write(o, 'aim at ships', agent._view(5.0)).startswith('# skill: aim') and FakeServer.body['max_tokens'] == 1500
+assert 'Controller library' not in FakeServer.body['messages'][1]['content'][-1]['text']   # only the player needs it
 agent.controller, agent.controller_start = True, 1.0
 agent.entry = {'id': 3, 'desc': 'aim', 'code': 'def control(frame, mem): pass\n', 'readings': [(2.0, 10.0)]}
 FakeServer.reply = 'Progress: 40\nVerdict: REPLACE\nReason: it shoots at asteroids, not ships'
