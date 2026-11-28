@@ -6,8 +6,12 @@ library. Model roles run in threads and only return results, each tagged with th
 - writer   (background): a controller for a goal; it starts by itself if its screen still shows,
            otherwise it goes into the library
 - variant  (background): a variant of a working controller, tried for TRIAL_S against its parent
-- checker  (background, every CHECK_S while a controller plays): KEEP or REPLACE, with the number it reads;
-           REPLACE sends the writer a goal
+- checker  (background, every CHECK_S while a controller plays): KEEP or REPLACE, with the number it reads.
+           The conductor lets REPLACE through only if the number stayed or fell between the last two
+           checks, or on a visible death; it then sends the writer a goal. With a plan, it also checks subgoals.
+- planner  (background, for strategy, puzzle and turn-based games): 3-5 checkable subgoals for the player
+Controllers are ranked only by the progress number the roles read per minute; image signals only tell
+whether play is stuck.
 - analyst  (background): the game note and its revisions, the control check plan, the lesson after a game over
 At most MAX_BACKGROUND background calls run at once; the player runs beside them.
 
@@ -21,6 +25,7 @@ them and the conductor replays them; a play screen that shows again restarts its
 """
 import io
 import json
+import re
 import time
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
@@ -43,7 +48,7 @@ STUCK_S = 15               # no progress signal this long: wake the player
 PROBE_WAIT = 4             # decision points (200 ms) to watch after each control-check action
 REPLAY_GAP_S = 0.6         # between replayed restart actions
 VARY_AFTER_S = 20          # a controller running this long gets a variant tried
-TRIAL_S = 15               # how long a variant plays before it is compared with its parent
+TRIAL_S = 25               # how long a variant plays before it is compared with its parent (3 checker readings)
 BEST_MIN_S = 5             # a controller must have played this long to be restarted as the best
 PLAY_S = 20                # a screen the agent stays on this long is a play screen, not a menu
 TICKING = 8                # a display that changed in this many of the last 10 seconds is a clock
@@ -100,6 +105,19 @@ class Agent:
         view['frames'] holds the last seconds as jpegs, view['playing'] the running controller."""
         return None
 
+    def plan(self, obs, view):
+        """The planner: {"plan": [{"goal": str, "check": str}, ...]} (3-5 subgoals), or None."""
+        return None
+
+    def check_plan(self, obs, view):
+        """The checker on the plan: {"done": [subgoal numbers from 1 reached on the screen]}, or None."""
+        return None
+
+    @staticmethod
+    def wants_plan(note):
+        """A plan helps where the next move needs thought more than speed."""
+        return bool(re.search(r'Type:.*(strateg|puzzle|turn|board|card|tactic)', note or '', re.I))
+
     def analyse(self, obs, task, view):
         """The analyst. task 'note' -> {"note": str, "display_box": (x0, y0, x1, y1) or None};
         'probe' -> {"probe": [(label, action or None)]}; 'lesson' -> {"lesson": str}. Or None."""
@@ -133,6 +151,8 @@ class Agent:
         self.variants, self.verdicts, self.stats = Counter(), Counter(), Counter()
         self.first_scene_t = self.first_play_delay = None
         self.epoch = 0                        # the decision counter
+        self.memory['plan'], self.plan_t = [], 0.0
+        self.probe_keys, self.used_keys = [], Counter()   # keys the control check tried / keys played outside it
 
     def _view(self, t, **extra):
         """A snapshot for a model role: copies, so threads never see memory change under them."""
@@ -144,7 +164,7 @@ class Agent:
                 'playing': e and {'id': e['id'], 'desc': e['desc'], 'code': e['code'],
                                   'seconds': t - self.controller_start, 'readings': list(e['readings'])},
                 'frames': [jpeg for _, jpeg in self.last_frames], 'attempts': list(self.attempts),
-                'scene': self.scene_id, **extra}
+                'plan': [dict(g) for g in m['plan']], 'scene': self.scene_id, **extra}
 
     def library_text(self, t):
         lines = []
@@ -152,8 +172,9 @@ class Agent:
             if e['status'] in ('ok', 'running', 'stored') or e['status'].startswith('worse'):
                 read = e['readings']
                 lines.append(f"#{e['id']} [screen {e['scene']}] {e['desc']}: played {self.runtime(e, t):.0f} s, "
-                             + (f"progress read {read[0][1]:g} -> {read[-1][1]:g}, " if len(read) > 1 else '')
-                             + f"{self.rate(e, t):.0f} progress signals/min, {e['status']}")
+                             + (f"progress read {read[0][1]:g} -> {read[-1][1]:g} ({self.gain(e):+.0f}/min), "
+                                if len(read) > 1 else 'progress not read yet, ')
+                             + e['status'])
             else:
                 lines.append(f"#{e['id']} {e['desc']}: FAILED ({e['status']}: {e['reason'][:100]})")
         return '\n'.join(lines[-12:]) or 'empty'
@@ -196,6 +217,7 @@ class Agent:
         self._collect(obs, t)
         if action is None and self.trial and t >= self.trial['end']:
             action = self._end_trial(t, image)
+        probing = bool(self.probes)
         if action is None and self.probes:
             action = self._probe(t, image)
         elif action is None and self.queue and t >= self.queue_t:
@@ -209,7 +231,7 @@ class Agent:
             self.future = self.pool.submit(self.think, obs, self.wake, self._view(t))
             self.future_epoch, self.wake = self.epoch, None
         self._schedule(obs, t)
-        self._measure(t, action, obs)
+        self._measure(t, action, obs, probing)
         return action or Action('skip')   # skip lets running inputs play on
 
     def _wake(self, t, event):
@@ -219,8 +241,16 @@ class Agent:
     def _bump(self):
         self.epoch += 1
 
-    def _measure(self, t, action, obs):
+    @staticmethod
+    def keys_of(action):
+        p = action.params if action else {}
+        found = [p.get('key'), *(p.get('keys') or []), *(k for st in p.get('steps') or [] for k in st.get('keys') or [])]
+        return [str(k).lower() if len(str(k)) == 1 else str(k) for k in found if k]
+
+    def _measure(self, t, action, obs, probing):
         self.stats['steps'] += 1
+        if not probing:
+            self.used_keys.update(self.keys_of(action))
         if action is None and not self.controller and not obs.program_left_s:   # nothing plays: idle
             self.stats['idle steps'] += 1
         if any(j['key'] == 'writer' for j in self.jobs):   # how much play goes on while the writer works
@@ -267,13 +297,18 @@ class Agent:
                                                                     why=self.notes_due[0]):
             self.notes_due.pop(0)
         e = self.entry
-        if e and not self.trial and t - self.controller_t >= CHECK_S and self._job(
-                'checker', 'checker', self.check, obs, entry=e['id']):
-            self.controller_t = t
+        if e and t - self.controller_t >= CHECK_S and self._job('checker', 'checker', self.check, obs, entry=e['id']):
+            self.controller_t = t   # also during a trial: its readings decide it
+        tries = e and sum(x['parent'] == e['id'] for x in self.library)
         if (e and not self.trial and self.runtime(e, t) >= VARY_AFTER_S and t >= e.get('vary_t', 0)
-                and self._job('variant', 'variant', self.vary, obs, {'id': e['id'], 'desc': e['desc'], 'code': e['code']},
-                              entry=e['id'])):
+                and self._job('variant', 'variant', self.vary, obs,
+                              {'id': e['id'], 'desc': e['desc'], 'code': e['code'], 'tries': tries}, entry=e['id'])):
             e['vary_t'] = t + 30
+        plan = m['plan']
+        if plan and all(g['done'] for g in plan):
+            self._job('planner', 'planner', self.plan, obs)   # all reached: plan the next steps
+        elif plan and t - self.plan_t >= CHECK_S and self._job('checker:plan', 'checker', self.check_plan, obs):
+            self.plan_t = t
 
     def _collect(self, obs, t):
         for job in [j for j in self.jobs if j['future'].done()]:
@@ -326,7 +361,11 @@ class Agent:
                 entry['readings'].append((t, verdict['reading']))
             read = [v for _, v in entry['readings']]
             trend = 'unknown' if len(read) < 2 else 'rising' if read[-1] > read[-2] else 'flat or falling'
-        kind = verdict.get('verdict', 'KEEP')
+        # REPLACE only if the number stayed or fell between the last two checks, or on a visible death
+        flat = entry is not None and len(read) >= 2 and read[-1] <= read[-2]
+        kind = 'REPLACE' if verdict.get('verdict') == 'REPLACE' and (flat or verdict.get('dead')) else 'KEEP'
+        if verdict.get('verdict') == 'REPLACE' and kind == 'KEEP':
+            self.verdicts['REPLACE overruled'] += 1
         self.verdicts[f'{kind} when {trend}'] += 1
         self.events.append((t, f"checker on #{job['entry']}: {kind} ({verdict.get('reason', '')[:80]})"))
         if kind == 'REPLACE' and self.entry is entry and self.writing is None:
@@ -342,6 +381,21 @@ class Agent:
         if job['why'] != 'start' and not self.probed:   # the game itself runs now: plan the control check
             self.probed = True
             self._job('analyst:probe', 'analyst', self.analyse, obs, 'probe')
+        if job['why'] != 'start' and not self.memory['plan'] and self.wants_plan(result['note']):
+            self._job('planner', 'planner', self.plan, obs)
+
+    def _got_planner(self, job, result, here, obs, t):
+        if result and result.get('plan'):
+            self.memory['plan'] = [{'goal': g['goal'], 'check': g.get('check', ''), 'done': False} for g in result['plan']]
+            self.plan_t = t
+            self.events.append((t, f"planner: {len(self.memory['plan'])} subgoals"))
+
+    def _got_checker_plan(self, job, result, here, obs, t):
+        for number in (result or {}).get('done', []):
+            if 1 <= number <= len(self.memory['plan']) and not self.memory['plan'][number - 1]['done']:
+                self.memory['plan'][number - 1]['done'] = True
+                self.stats['subgoals reached'] += 1
+                self.events.append((t, f"subgoal {number} reached: {self.memory['plan'][number - 1]['goal'][:60]}"))
 
     def _got_analyst_probe(self, job, result, here, obs, t):
         if result and here and len(result.get('probe', [])) > 1:
@@ -349,6 +403,7 @@ class Agent:
             self.probes = [{'label': label, 'action': action and Action(action['tool'], action.get('params') or {})}
                            for label, action in result['probe']]
             self.queue, self.memory['probes'] = [], []
+            self.probe_keys = [(p['label'], self.keys_of(p['action'])) for p in self.probes if p['action']]
             self._bump()
 
     def _got_analyst_lesson(self, job, result, here, obs, t):
@@ -392,7 +447,7 @@ class Agent:
         entry = {'id': len(self.library) + 1, 'scene': self.scene_id if scene is None else scene, 'code': code,
                  'parent': parent, 'goal': goal,
                  'desc': first.lstrip('#').replace('skill:', '').strip() if first.startswith('#') else first[:60],
-                 'runtime': 0.0, 'events': 0, 'signal_t': [], 'readings': [], 'status': 'new', 'reason': ''}
+                 'runtime': 0.0, 'readings': [], 'status': 'new', 'reason': ''}
         self.library.append(entry)
         namespace = {'np': np}
         try:
@@ -406,20 +461,25 @@ class Agent:
     def runtime(self, entry, t):
         return entry['runtime'] + (t - entry['since'] if entry['status'] == 'running' else 0)
 
-    def rate(self, entry, t):
-        """Progress signals (new screen content, display changes) per minute while it played."""
-        return entry['events'] * 60 / max(self.runtime(entry, t), 1)
-
     @staticmethod
     def gain(entry):
         """Per minute, how the progress number read changed while it played (0 without two readings)."""
         (t0, v0), (t1, v1) = (entry['readings'][0], entry['readings'][-1]) if len(entry['readings']) > 1 else ((0, 0), (1, 0))
         return (v1 - v0) * 60 / max(t1 - t0, 1)
 
+    @staticmethod
+    def window_gain(readings, start, end):
+        """Per minute, how the number read changed between start and end; None without two readings there."""
+        inside = [(s, v) for s, v in readings if start <= s <= end]
+        if len(inside) < 2:
+            return None
+        (t0, v0), (t1, v1) = inside[0], inside[-1]
+        return (v1 - v0) * 60 / max(t1 - t0, 1)
+
     def _best(self, scene, t):
         good = [e for e in self.library if e['scene'] == scene and e['status'] == 'ok'
-                and (e['events'] or len(e['readings']) > 1) and self.runtime(e, t) >= BEST_MIN_S]
-        return max(good, key=lambda e: (self.gain(e), self.rate(e, t)), default=None)
+                and len(e['readings']) > 1 and self.gain(e) > 0 and self.runtime(e, t) >= BEST_MIN_S]
+        return max(good, key=self.gain, default=None)
 
     def _start(self, entry, t):
         if self.entry is not entry:
@@ -474,6 +534,7 @@ class Agent:
         self._start(entry, t)
         parent['status'] = 'ok'   # paused, not failed
         self.trial = {'entry': entry, 'parent': parent, 'start': t, 'end': t + TRIAL_S}
+        self.controller_t = t - CHECK_S   # the checker reads the number at once, and then every CHECK_S
         self.events.append((t, f"trying variant #{entry['id']} of #{parent['id']}"))
 
     def _end_trial(self, t, image):
@@ -481,16 +542,16 @@ class Agent:
         variant, parent = trial['entry'], trial['parent']
         if self.entry is not variant:   # it was stopped or replaced meanwhile
             return None
-        # the parent's last TRIAL_S before the trial against the variant's TRIAL_S, not a lifetime average
+        # the number read per minute: the variant's TRIAL_S against the parent's last 30 s before it
         start = trial['start']
-        ours = sum(s >= start for s in variant['signal_t'])
-        theirs = sum(start - TRIAL_S <= s < start for s in parent['signal_t'])
-        if ours and ours > 1.2 * theirs:
+        ours = self.window_gain(variant['readings'], start, t)
+        theirs = self.window_gain(parent['readings'], start - 30, start)
+        if ours is not None and ours > 0 and (theirs is None or ours > (1.2 * theirs if theirs > 0 else theirs)):
             self.variants['kept'] += 1
-            self.events.append((t, f"variant #{variant['id']} beats #{parent['id']} ({ours} vs {theirs} signals): kept"))
+            self.events.append((t, f"variant #{variant['id']} beats #{parent['id']} ({ours:+.0f} vs {theirs}/min): kept"))
             return None
         self.variants['dropped'] += 1
-        self._stop(t, f"worse than #{parent['id']}", f'{ours} vs {theirs} progress signals in {TRIAL_S} s')
+        self._stop(t, f"worse than #{parent['id']}", f'{ours} vs {theirs} per minute read')
         self.events.append((t, f"variant #{variant['id']} is not better than #{parent['id']}: back to #{parent['id']}"))
         self._start(parent, t)
         return self._run_controller(t, image)
@@ -526,13 +587,12 @@ class Agent:
             return
         self.signal_t = t
         self.last_frames.append((t, jpeg))
-        progress = False
         small = np.asarray(image.convert('L').resize((NOVEL_SIZE, NOVEL_SIZE)), np.float32)
         while self.recent_thumbs and self.recent_thumbs[0][0] < t - NOVEL_WINDOW_S:
             self.recent_thumbs.popleft()
         if not self.recent_thumbs or min((np.abs(th - small) > NOVEL_PIXEL).mean()
                                          for _, th in self.recent_thumbs) >= NOVEL_SHARE:
-            self.novel_t, progress = t, True
+            self.novel_t = t
         self.recent_thumbs.append((t, small))
         box = self.memory.get('display_box')   # the progress display the analyst located, grid x0, y0, x1, y1
         if box:
@@ -543,18 +603,17 @@ class Agent:
             self.display_ticks.append(changed)
             self.ticking = bool(sum(self.display_ticks) >= TICKING)   # a clock or timer, not progress
             if changed and not self.ticking:
-                self.display_t, progress = t, True
+                self.display_t = t
             self.box = crop
-        if progress and self.entry:
-            self.entry['events'] += 1
-            self.entry['signal_t'].append(t)
         pattern, count = Counter(self.recent).most_common(1)[0] if self.recent else (None, 0)
+        unused = [label for label, keys in self.probe_keys if keys and not any(k in self.used_keys for k in keys)]
         repeating = count >= 8
         self.memory['signals'] = (
             f'new screen content {t - self.novel_t:.0f} s ago; '
             + ('the progress display changes every second like a clock, not counted; ' if box and self.ticking
                else f'progress display changed {t - self.display_t:.0f} s ago; ' if box else 'no progress display located; ')
             + (f'{count} of your last 10 actions were {pattern[0]} {pattern[1]}; ' if repeating else '')
+            + (f"controls tried only in the control check: {', '.join(unused)}; " if unused else '')
             + f'attempt {len(self.attempts) + 1}, running {t - self.attempt_t:.0f} s'
             + (', earlier attempts lasted ' + ', '.join(f'{a:.0f} s' for a in self.attempts[-5:]) if self.attempts else ''))
         # a changing progress display always counts as progress, repeated actions or not
@@ -566,8 +625,9 @@ class Agent:
                 self.controller_t = -float('inf')
                 self.events.append((t, f"no progress signal for #{self.entry['id']}: the checker looks now"))
             else:
-                self._wake(t, f"no progress signal: {self.memory['signals']}. Try something fundamentally different, "
-                              'e.g. controls from your note you have not used yet')
+                self._wake(t, f"no progress signal: {self.memory['signals']}. Try something fundamentally different"
+                              + (f", e.g. these controls you have not used yet: {', '.join(unused)}" if unused
+                                 else ', e.g. controls from your note you have not used yet'))
 
     # --- scenes: screen changes, game over, restart ---
 

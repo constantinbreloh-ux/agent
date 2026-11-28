@@ -55,7 +55,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 return round(statistics.median(values), 1) if values else None
             roles = {role: f"{sum(r[5] == role for r in replies)} calls, {median(r[3] for r in replies if r[5] == role)} s, "
                            f"{median(r[4] for r in replies if r[5] == role)} tok"
-                     for role in ('player', 'writer', 'variant', 'checker', 'analyst')}
+                     for role in ('player', 'writer', 'variant', 'checker', 'analyst', 'planner')}
             alone = median(r[3] for r in replies if r[5] == 'player' and r[6] == 1)
             shared = median(r[3] for r in replies if r[5] == 'player' and r[6] > 1)
             stuck = [(round(t), e[:60]) for t, e in agent.events if e.startswith('no progress')]
@@ -68,8 +68,8 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 'controller writes/min': round(len(writes) / (PLAY_SECONDS / 60), 1),
                 'attempts': len(agent.attempts) + 1, 'attempt s': [round(a) for a in agent.attempts],
                 'restart → controller s': agent.restart_delays, 'no-progress wakes': stuck,
-                'library (id, what, status, signals/min, read progress/min)': [
-                    (e['id'], e['desc'][:40], e['status'], round(agent.rate(e, obs.elapsed_s)), round(agent.gain(e)))
+                'library (id, what, status, read progress/min)': [
+                    (e['id'], e['desc'][:40], e['status'], round(agent.gain(e)))
                     for e in agent.library],
                 'roles': roles, 'player s alone / with others': (alone, shared),
                 'skip share while writing': round(agent.stats['skips while writing'] / agent.stats['steps while writing'], 2)
@@ -80,6 +80,13 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 if agent.stats['player replies'] else None,
                 'idle share (skip, no controller, no sequence)': round(agent.stats['idle steps'] / max(agent.stats['steps'], 1), 2),
                 'keys used': dict(keys.most_common()),
+                'keys outside the control check': dict(agent.used_keys.most_common()),
+                'plan (reached/total)': (sum(g['done'] for g in agent.memory['plan']), len(agent.memory['plan'])),
+                'plan': [g['goal'][:60] for g in agent.memory['plan']],
+                'variant patch / full (calls, median s, median tok)': [
+                    (len(c), median(r[3] for r in c), median(r[4] for r in c)) for c in (
+                        [r for r in replies if r[5] == 'variant' and r[1].startswith('variant: P of')],
+                        [r for r in replies if r[5] == 'variant' and not r[1].startswith('variant: P of')])],
                 'variants': dict(agent.variants), 'display box': agent.memory.get('display_box'),
                 'display ticks like a clock': agent.ticking,
                 'probes': agent.memory.get('probes'), 'note': agent.memory.get('note'),
@@ -106,6 +113,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
               f"verdicts {row['checker verdicts']}\n{'':20} {row['roles']}\n"
               f"{'':20} idle {row['idle share (skip, no controller, no sequence)']}  "
               f"player replies dropped {row['player replies dropped share']} (warning from 0.3)  keys {row['keys used']}")
+        print(f"{'':20} plan {row['plan (reached/total)']}  variants patch/full {row['variant patch / full (calls, median s, median tok)']}")
         if row['game'] == 'cavebots':
-            qwer = {k: row['keys used'].get(k, 0) for k in 'qwer'}
-            print(f"{'':20} Q/W/E/R pressed: {qwer}; built: not readable locally (no score reader), check the video")
+            qwer = {k: row['keys outside the control check'].get(k, 0) for k in 'qwer'}
+            print(f"{'':20} Q/W/E/R outside the control check: {qwer}; built: not readable locally (no score reader), check the video")

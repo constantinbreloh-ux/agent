@@ -41,7 +41,8 @@ class FakeModel(Agent):
     def __init__(self, replies):
         self.replies, self.seen = (replies if callable(replies) else list(replies)), []
         self.write_code = self.variant_code = self.verdict = None
-        self.note = self.probe_plan = None
+        self.note = self.probe_plan = self.planned = None
+        self.reached = []
         self.write_s, self.think_s = 0.3, 0.3
         super().__init__()
 
@@ -60,7 +61,13 @@ class FakeModel(Agent):
         return self.variant_code
 
     def check(self, obs, view):
-        return self.verdict
+        return self.verdict(view) if callable(self.verdict) else self.verdict
+
+    def plan(self, obs, view):
+        return self.planned and {'plan': self.planned}
+
+    def check_plan(self, obs, view):
+        return {'done': self.reached}
 
     def analyse(self, obs, task, view):
         if task == 'note' and self.note:
@@ -154,8 +161,9 @@ play(agent, 2.6, start=1.2, color=(200, 200, 200))
 assert agent.library and agent.library[0]['status'] == 'stored' and agent.controller is None, (agent.library, texts(agent))
 print('stored ok')
 
-# 7. Stage 2, the checker: every CHECK_S while a controller plays; REPLACE sends the writer a goal, and its
-#    controller takes over. The verdict and the number read are counted.
+# 7. Stage 2, the checker: every CHECK_S while a controller plays. Its REPLACE goes through only once the number
+#    read stayed the same between two checks (the first, with one reading, is overruled); then the writer gets a
+#    goal and its controller takes over.
 autopilot.CHECK_S = 1
 agent = FakeModel([{'controller': 'def control(frame, mem): return {"tool": "hold_keys", "params": {"keys": ["", "a"], "duration_ms": 200}}'}])
 agent.verdict = {'verdict': 'REPLACE', 'reason': 'it never aims', 'reading': 5.0}
@@ -164,8 +172,20 @@ actions = play(agent, 3.4)
 held = [a for a in actions if a.tool == 'hold_keys']
 assert held and all(a.params['keys'] == ['a'] for a in held), actions   # empty key dropped
 assert any(e.startswith('checker on #1: REPLACE') for e in texts(agent)), texts(agent)
-assert agent.library[0]['readings'] and agent.verdicts['REPLACE when unknown'] >= 1, (agent.library[0], agent.verdicts)
+assert agent.verdicts['REPLACE overruled'] >= 1 and agent.verdicts['REPLACE when flat or falling'] >= 1, agent.verdicts
 assert agent.entry is agent.library[1] and agent.library[1]['goal'] == 'replace #1: it never aims', agent.library
+
+# 7b. A rising number is never replaced, whatever the checker says; unknown numbers neither.
+reading = iter(range(10, 1000, 10))
+agent = FakeModel([{'controller': MOVE}])
+agent.verdict = lambda view: {'verdict': 'REPLACE', 'reason': 'try harder', 'reading': next(reading)}
+play(agent, 3.4)
+assert agent.entry is agent.library[0] and agent.writing is None, texts(agent)
+assert not agent.verdicts['REPLACE when rising'] and agent.verdicts['KEEP when rising'] >= 1, agent.verdicts
+agent = FakeModel([{'controller': MOVE}])
+agent.verdict = {'verdict': 'REPLACE', 'reason': 'no idea', 'reading': None}
+play(agent, 2.4)
+assert agent.entry is agent.library[0] and agent.verdicts['KEEP when unknown'] >= 1, agent.verdicts
 autopilot.CHECK_S = 10
 print('checker ok')
 
@@ -198,7 +218,7 @@ agent = FakeModel(policy)
 play(agent, 1.6, color=MENU)
 play(agent, 3.4, start=1.6, color=PLAY)
 assert agent.entry and agent.entry['desc'] == 'hold the pointer mid-screen' and 1 in agent.play_scenes, agent.events
-agent.library[0]['events'] = 3   # stand-in for progress signals while it played
+agent.library[0]['readings'] = [(2.0, 0.0), (4.0, 50.0)]   # stand-in for numbers the checker read: rising
 play(agent, 2.0, start=5.0, color=OVER)
 play(agent, 2.0, start=7.0, color=PLAY)
 overs = [e for e in texts(agent) if e.startswith('game over')]
@@ -210,7 +230,7 @@ assert agent.entry is agent.library[0] and agent.restart_delays, (agent.entry, a
 print('game over ok')
 
 # 9b. A second death replays the button that led off the game-over screen, and the replay stops once play is back.
-agent.library[0]['events'] = 3
+agent.library[0]['readings'] = [(2.0, 0.0), (4.0, 50.0)]
 play(agent, 1.6, start=9.0, color=OVER)
 play(agent, 1.6, start=10.6, color=PLAY)
 assert agent.queue == [] and agent.scene_id == 1, agent.queue
@@ -261,6 +281,30 @@ assert any(e.startswith('checker on #1: KEEP') for e in texts(agent)) and agent.
 autopilot.STUCK_S = 15
 print('signals ok')
 
+# 10d. The stuck message names the controls the control check tried but play never used.
+autopilot.STUCK_S = 2
+replies = [{'probe': [('no input', None), ('Q (build)', {'tool': 'press_key', 'params': {'key': 'q'}})]}]
+agent = FakeModel(lambda agent, event: replies.pop(0) if replies else {'tool': 'click', 'params': {'x': 3, 'y': 3}})
+play(agent, 6.0)
+stuck = [e for e in agent.seen if e.startswith('no progress signal')]
+assert stuck and 'these controls you have not used yet: Q (build)' in stuck[-1], agent.seen
+assert 'q' not in agent.used_keys, agent.used_keys   # the control check's own press does not count
+autopilot.STUCK_S = 15
+
+# 10e. The planner: a strategy note brings 3-5 subgoals; the checker marks them reached; all reached -> a new plan.
+autopilot.CHECK_S = 0.6
+agent = FakeModel(lambda agent, event: {'tool': 'wait', 'params': {'duration_ms': 100}})
+agent.note = 'Type: strategy\nProgress display: none'
+agent.planned = [{'goal': 'dig to the open ground', 'check': 'a tunnel reaches the green'}, {'goal': 'build a generator', 'check': 'a generator stands'}]
+play(agent, 1.4)
+play(agent, 1.6, start=1.4, color=(200, 200, 200))
+assert agent.memory['plan'] and 'planner: 2 subgoals' in texts(agent), texts(agent)
+agent.reached = [1]
+play(agent, 1.6, start=3.0, color=(200, 200, 200))
+assert agent.memory['plan'][0]['done'] and not agent.memory['plan'][1]['done'] and agent.stats['subgoals reached'] == 1, agent.memory['plan']
+autopilot.CHECK_S = 10
+print('plan ok')
+
 # 11. A variant that makes no more progress than its parent is dropped, and the parent plays again.
 autopilot.VARY_AFTER_S, autopilot.TRIAL_S = 0.6, 0.6
 agent = FakeModel([{'controller': MOVE}])
@@ -268,8 +312,17 @@ agent.variant_code = '# skill: the same, a bit left\ndef control(frame, mem): re
 play(agent, 2.6)
 assert 'trying variant #2 of #1' in texts(agent) and 'variant #2 is not better than #1: back to #1' in texts(agent), texts(agent)
 assert agent.entry is agent.library[0] and agent.library[1]['status'] == 'worse than #1', agent.library
-assert agent.variants == {'dropped': 1}, agent.variants
-autopilot.VARY_AFTER_S, autopilot.TRIAL_S = 20, 15
+assert agent.variants == {'dropped': 1}, agent.variants   # no number read during its trial: the parent stays
+
+autopilot.CHECK_S, autopilot.VARY_AFTER_S, autopilot.TRIAL_S = 0.4, 1.0, 1.2
+agent = FakeModel([{'controller': MOVE}])
+agent.variant_code = '# skill: faster\ndef control(frame, mem): return {"tool": "move", "params": {"x": 400, "y": 500}}'
+values = {1: iter([5, 5, 5, 5, 5, 5, 5, 5, 5, 5]), 2: iter(range(10, 1000, 30))}
+agent.verdict = lambda view: {'verdict': 'KEEP', 'reason': '', 'reading': next(values[view['playing']['id']])}
+play(agent, 3.4)
+assert any('variant #2 beats #1' in e for e in texts(agent)) and agent.variants['kept'] == 1, texts(agent)
+assert agent.library[2]['parent'] == 2, agent.library   # the kept variant is the one varied next
+autopilot.CHECK_S, autopilot.VARY_AFTER_S, autopilot.TRIAL_S = 10, 20, 25
 print('variant ok')
 
 # 12. step() never raises.
@@ -344,5 +397,19 @@ assert agent.write(o, 'aim at ships', agent._view(5.0)).startswith('# skill: aim
 agent.controller, agent.controller_start = True, 1.0
 agent.entry = {'id': 3, 'desc': 'aim', 'code': 'def control(frame, mem): pass\n', 'readings': [(2.0, 10.0)]}
 FakeServer.reply = 'Progress: 40\nVerdict: REPLACE\nReason: it shoots at asteroids, not ships'
-assert agent.check(o, agent._view(5.0)) == {'verdict': 'REPLACE', 'reason': 'it shoots at asteroids, not ships', 'reading': 40.0}
+assert agent.check(o, agent._view(5.0)) == {'verdict': 'REPLACE', 'reason': 'it shoots at asteroids, not ships', 'reading': 40.0, 'dead': False}
+FakeServer.reply = 'Progress: 40\nDead: yes\nVerdict: REPLACE\nReason: hit'
+assert agent.check(o, agent._view(5.0))['dead'] is True
+code = '# skill: aim\nP = {"tolerance": 60}\ndef control(frame, mem): return None\n'
+FakeServer.reply = 'P = {"tolerance": 30}'
+assert agent.vary(o, {'id': 3, 'desc': 'aim', 'code': code, 'tries': 0}, agent._view(5.0)) == code.replace('60', '30')
+assert FakeServer.body['max_tokens'] == 150   # a patch of P only
+FakeServer.reply = '```python\n# skill: aim 2\nP = {"tolerance": 9}\ndef control(frame, mem): return None\n```'
+assert agent.vary(o, {'id': 3, 'desc': 'aim', 'code': code, 'tries': 1}, agent._view(5.0)).startswith('# skill: aim 2')
+FakeServer.reply = '1. dig out | check: green reached\n2) build a generator\nnoise'
+assert agent.plan(o, agent._view(5.0)) == {'plan': [{'goal': 'dig out', 'check': 'green reached'}, {'goal': 'build a generator', 'check': ''}]}
+FakeServer.reply = 'Done: 1, 3'
+assert agent.check_plan(o, agent._view(5.0)) == {'done': [1, 3]}
+FakeServer.reply = 'Done: none'
+assert agent.check_plan(o, agent._view(5.0)) == {'done': []}
 print('gemma ok')

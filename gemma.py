@@ -46,6 +46,7 @@ Then exactly one of:
 - WRITE: <goal>    a writer writes a controller for this goal (what it should find on screen and what it
                    should do) in about 10 s while you keep playing; it starts by itself when ready.
                    Ask for one when the game needs fast reactions (dodging, aiming, steering, timing).
+With a plan, work through its current subgoal; a sequence can do several steps of it at once.
 Prefer a sequence for fixed routes and menu paths. If a menu or game-over screen shows, start the game the
 way the brief or the screen says. If something did not help, try something different. Never repeat what
 the library lists as failed.'''
@@ -53,6 +54,7 @@ the library lists as failed.'''
 CONTROLLER = '''A controller is Python code that plays every 200 ms from the screen:
 ```python
 # skill: <one line: what this controller does>
+P = {"target": [255, 0, 0], "tolerance": 60, "fire": "Space"}
 def control(frame, mem):
     # frame: numpy uint8 array (1000, 1000, 3), RGB: the screen scaled to the 0-999 grid, so frame[y, x]
     #        is grid point (x, y). np.argwhere returns (y, x). np is numpy.
@@ -63,6 +65,8 @@ def control(frame, mem):
 ```
 Rules:
 - The first line is "# skill: <one line>"; it is the only comment. No other comments, docstrings or blank lines.
+- The second line is P = {...} on one line: every color, threshold, distance, speed and key the code uses.
+  The code reads them from P and has no other such numbers, so a teammate can tune it by changing P alone.
 - Use the coordinates from frame as they are: frame already is the grid, never rescale them.
 - Act on what you detect: aim at the targets you found, move away from the threats you found.
 - Serve what counts in this game (the game note): survive, score, go fast or get far.
@@ -79,12 +83,23 @@ WRITER = f'''You write controllers for a real-time browser game, for a teammate 
 VARY = '''Below is a controller that works. Write a variant that should do clearly better at what counts, e.g.
 the same plus dodging, better aim, or a control it ignores.'''
 
+PATCH = '''Below is a controller that works. Tune it to do clearly better at what counts by changing only its P
+values (colors, thresholds, distances, keys). Reply with one line only: P = {...}'''
+
 CHECKER = '''You check a controller that plays a real-time browser game. The images show the last seconds, oldest
-first; the last image is now. Reply in exactly three lines:
+first; the last image is now. Reply in exactly four lines:
 Progress: <the number for what counts (game note) on the last image, or unknown>
+Dead: yes or no (the player visibly died or lost a life on these images)
 Verdict: KEEP or REPLACE
 Reason: <one line: what the controller does well or wrong, and what a better one should do>
 REPLACE only when it clearly fails at what counts; while it works, KEEP.'''
+
+PLANNER = '''You plan for a teammate who plays a strategy, puzzle or turn-based browser game in real time.
+Write 3 to 5 subgoals in order, each small enough to reach within a minute and checkable on the screen.
+One per line, exactly: <n>. <subgoal> | check: <what the screen shows once it is reached>'''
+
+PLAN_CHECK = '''Below is a plan of subgoals. The images show the last seconds of the game, the last one is now.
+Reply with one line: Done: <the numbers of the subgoals the screen shows as reached, e.g. 1, 2; or none>'''
 
 NOTE = '''Look at the screen and the brief, then write a short game note, exactly these six lines:
 Type: <the kind of game, e.g. shooter, platformer, puzzle, racing, strategy, idle, card>
@@ -221,6 +236,15 @@ class Agent(AutoPilot):
                 + ('Lessons from earlier runs: ' + ' | '.join(view['lessons'][-3:]) + '\n' if view['lessons'] else '')
                 + f"Controller library:\n{view['library']}\n")
 
+    @staticmethod
+    def plan_text(view):
+        if not view['plan']:
+            return ''
+        current = next((i for i, g in enumerate(view['plan']) if not g['done']), None)
+        return 'Plan:\n' + '\n'.join(
+            f"{i + 1}. [{'done' if g['done'] else 'NOW' if i == current else 'later'}] {g['goal']} (check: {g['check']})"
+            for i, g in enumerate(view['plan'])) + '\n'
+
     # --- the roles ---
 
     def think(self, obs, event, view):
@@ -235,6 +259,7 @@ class Agent(AutoPilot):
                 + (f"Playing now: controller #{playing['id']} ({playing['desc']}), for {playing['seconds']:.0f} s.\n"
                    if playing else 'No controller is playing.\n')
                 + (f"The writer is writing: {view['writing']}\n" if view['writing'] else '')
+                + self.plan_text(view)
                 + "Your recent replies, oldest first:\n" + ('\n'.join(view['log'][-6:]) or 'none') + '\nYour reply:')
         reply = self.ask(obs, 'player', event, PLAYER, text, 200)
         progress = re.search(r'^\s*Progress:\s*(.+)$', reply, re.M)
@@ -257,9 +282,12 @@ class Agent(AutoPilot):
         return python_block(self.ask(obs, 'writer', goal[:60], WRITER, text, 1500))
 
     def vary(self, obs, entry, view):
-        text = (self.context(obs, view) + f"Controller #{entry['id']} ({entry['desc']}):\n"
-                f"```python\n{entry['code']}```\n{VARY}")
-        return python_block(self.ask(obs, 'variant', f"of #{entry['id']}", WRITER, text, 1500))
+        text = self.context(obs, view) + f"Controller #{entry['id']} ({entry['desc']}):\n```python\n{entry['code']}```\n"
+        old = re.search(r'^P\s*=\s*\{.*\}\s*$', entry['code'], re.M)
+        if old and not entry.get('tries'):   # first a patch of its values: a few tokens instead of a whole controller
+            new = re.search(r'^\s*P\s*=\s*\{.*\}', self.ask(obs, 'variant', f"P of #{entry['id']}", WRITER, text + PATCH, 150), re.M)
+            return new and entry['code'].replace(old.group(0), new.group(0).strip())
+        return python_block(self.ask(obs, 'variant', f"of #{entry['id']}", WRITER, text + VARY, 1500))
 
     def check(self, obs, view):
         playing = view['playing']
@@ -275,7 +303,24 @@ class Agent(AutoPilot):
         reason = re.search(r'^\s*Reason:\s*(.+)$', reply, re.M)
         progress = re.search(r'^\s*Progress:\s*(.+)$', reply, re.M)
         return {'verdict': verdict.group(1) if verdict else 'KEEP', 'reason': reason.group(1).strip() if reason else '',
-                'reading': first_number(progress.group(1)) if progress else None}
+                'reading': first_number(progress.group(1)) if progress else None,
+                'dead': bool(re.search(r'Dead:\s*yes', reply, re.I))}
+
+    def plan(self, obs, view):
+        done = [g['goal'] for g in view['plan'] if g['done']]
+        reply = self.ask(obs, 'planner', 'plan', PLANNER, self.context(obs, view)
+                         + ('Already reached: ' + '; '.join(done) + '\n' if done else '') + 'Your plan:', 300)
+        plan = []
+        for line in reply.splitlines():
+            found = re.match(r'\s*\d+[.)]\s*(.+?)\s*(?:\|\s*check:\s*(.+))?$', line)
+            if found:
+                plan.append({'goal': found.group(1).strip()[:150], 'check': (found.group(2) or '').strip()[:150]})
+        return {'plan': plan[:5]} if plan else None
+
+    def check_plan(self, obs, view):
+        reply = self.ask(obs, 'checker', 'plan', PLAN_CHECK, self.brief(obs) + self.plan_text(view), 40, view['frames'][-4:-1])
+        found = re.search(r'Done:\s*(.*)', reply)
+        return {'done': [int(n) for n in re.findall(r'\d+', found.group(1))] if found else []}
 
     def analyse(self, obs, task, view):
         width, height = obs.info['width'], obs.info['height']
