@@ -301,6 +301,20 @@ assert not agent.verdicts['REPLACE when rising'] and agent.writing is None, agen
 autopilot.CHECK_S = 10
 print('block A ok')
 
+# 8k. Block B: in a game that waits for input a sequence keeps at most 5 moves and the pause after the last;
+#     in real time it stays whole.
+move, pause = {'keys': ['ArrowRight'], 'duration_ms': 100}, {'keys': [], 'duration_ms': 250}
+agent = Agent()
+agent.step(obs(0.0), [])
+agent.memory['mode'] = 'turn-based'
+long = {'tool': 'sequence', 'params': {'steps': [move, pause] * 8}}
+cut = agent._apply(long, 1.0, None)
+assert len(cut.params['steps']) == 10 and cut.params['steps'][-1] == pause, cut.params['steps']
+assert 'sequence cut to 5 moves: the game waits for input' in texts(agent), texts(agent)
+agent.memory['mode'] = 'real-time'
+assert len(agent._apply({'tool': 'sequence', 'params': {'steps': [move, pause] * 8}}, 2.0, None).params['steps']) == 16
+print('block B ok')
+
 # 9. Menu -> (action) -> play -> (action) -> game over -> (action) -> play: one game over, an attempt longer
 #    than 0 s, and on the way back into play the best controller restarts without the player.
 autopilot.BEST_MIN_S = 0.5

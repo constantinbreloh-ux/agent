@@ -6,6 +6,21 @@ from gga.game import Game
 
 GAMES = ['asteroid_capitalist', 'blarglike', 'cavebots', 'off_line']
 PLAY_SECONDS = 120             # per game; in the competition a game runs for 10 minutes
+# Overfitting test: the same facts in other words. Note, mode and metric should come out the same; if they do
+# not, the agent depends on how a brief is phrased rather than on what it says.
+REWORDED = {
+    'asteroid_capitalist': {
+        'description': 'Shoot down the ships that compete with you and survive the journey back through a solar '
+                       'system without law. Every kill pays money; the money is your score, so earn as much as you can.',
+        'controls': 'Start with the Play button. Steer with the arrow keys or W, A, S, D; aim with the mouse; keep the '
+                    'left button down for steady fire, or click for single shots. Losing your final life shows the '
+                    'menu again: press Play to go on.'},
+    'off_line': {
+        'description': 'Your score counts the time you stay on the green line. Leaving it costs health; orange squares '
+                       'cost a lot of health and blue squares give some back.',
+        'controls': 'Space starts a run, and starts the next one after you die. Steer with the arrow keys. The game '
+                    'happens inside the square in the middle of the screen.'},
+}
 
 # The competition's run skips this: the server in the last cell must be up within 15 minutes.
 if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
@@ -24,6 +39,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
         turns, refused, step_s, tools_used, keys = 0, [], [], Counter(), Counter()
         while not game.is_terminal():
             obs = game.get_observation()
+            obs.info.update(REWORDED.get(name, {}))
             began = time.time()
             action = agent.step(obs, tools)
             step_s.append(time.time() - began)
@@ -58,7 +74,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
             shared = median(r[3] for r in replies if r[5] == 'player' and r[6] > 1)
             stuck = [(round(t), e[:60]) for t, e in agent.events if e.startswith('no progress')]
             row = {
-                'game': name, 'metric': specs[name]['scoring']['metric'], 'score': score,
+                'game': name, 'reworded brief': name in REWORDED, 'metric': specs[name]['scoring']['metric'], 'score': score,
                 'skip share': round(tools_used['skip'] / max(turns, 1), 2), 'refused': len(refused), 'refusals': refused[:3],
                 'step max ms': round(max(step_s) * 1000),
                 'replies': len(replies), 'reply s median': round(statistics.median(r[3] for r in replies), 1) if replies else None,

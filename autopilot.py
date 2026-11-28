@@ -54,6 +54,8 @@ VERIFY_S = 30              # the analyst tests the metric's prediction this long
 MODE_WINDOW = 30           # idle seconds the mode is judged on, kept rolling: a game may wait at its start
 MODE_MIN = 5               # idle seconds needed before the mode is named at all
 MODE_STILL = 0.2           # turn-based if the screen changed in fewer than this share of idle seconds
+TURN_MOVES = 5             # in a game that waits for input, at most this many moves per sequence: a wrong
+                           # move there is often for good, so look again after a few
 START_MATCH = 0.03         # the start screen shows again if fewer than this share of preview pixels differ
 START_LEFT = 0.10          # ... once the screen had differed from it by more than this share, so a menu that is a
                            # small overlay on the play field does not read as game over during play
@@ -493,9 +495,23 @@ class Agent:
         self._stop(t, 'ok', 'replaced by an action')
         self.probes, self.queue = [], []
         action = Action(decision['tool'], decision.get('params') or {})
+        if action.tool == 'sequence' and self.memory['mode'] == 'turn-based':
+            self._cap_moves(t, action)
         self.recent.append((action.tool, str(action.params.get('key') or action.params.get('keys') or '')))
         self.scene_actions.append(action)
         return action
+
+    def _cap_moves(self, t, action):
+        """Keep the first TURN_MOVES moves (steps that hold a key or button) and the pause right after the last."""
+        steps, kept, moves = action.params.get('steps') or [], [], 0
+        for step in steps:
+            if moves == TURN_MOVES and (step.get('keys') or step.get('buttons')):
+                break
+            kept.append(step)
+            moves += bool(step.get('keys') or step.get('buttons'))
+        if len(kept) < len(steps):
+            action.params['steps'] = kept
+            self.events.append((t, f'sequence cut to {TURN_MOVES} moves: the game waits for input'))
 
     # --- controllers and their library ---
 

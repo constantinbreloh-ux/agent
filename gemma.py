@@ -48,6 +48,9 @@ Then exactly one of:
                    should do) in about 10 s while you keep playing; it starts by itself when ready.
                    Ask for one when the game needs fast reactions (dodging, aiming, steering, timing).
 With a plan, work through its current subgoal; a sequence can do several steps of it at once.
+When the game waits for input (see the hint), send the next 3 to 5 moves as one sequence: each move a short
+step that holds its key about 100 ms, then a pause step of about 250 ms with no keys, since many games ignore
+input while a move still plays. Then look again before more.
 Prefer a sequence for fixed routes and menu paths. If a menu or game-over screen shows, start the game the
 way the brief or the screen says. If something did not help, try something different. Never repeat what
 the library lists as failed.'''
