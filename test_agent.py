@@ -41,7 +41,8 @@ class FakeModel(Agent):
     def __init__(self, replies):
         self.replies, self.seen = (replies if callable(replies) else list(replies)), []
         self.write_code = self.variant_code = self.verdict = None
-        self.note = self.probe_plan = self.planned = None
+        self.note = self.probe_plan = self.planned = self.metrics = None
+        self.holds = True
         self.reached = []
         self.write_s, self.think_s = 0.3, 0.3
         super().__init__()
@@ -71,7 +72,9 @@ class FakeModel(Agent):
 
     def analyse(self, obs, task, view):
         if task == 'note' and self.note:
-            return {'note': self.note, 'display_box': None}
+            return {'note': self.note, 'display_box': None, 'metrics': self.metrics}
+        if task == 'verify':
+            return {'holds': self.holds}
         if task == 'probe' and self.probe_plan:
             return {'probe': self.probe_plan}
         return None
@@ -199,9 +202,55 @@ assert agent.memory['note'] == agent.note and 'analyst wrote the note (start)' i
 actions = play(agent, 3.0, start=1.4, color=(200, 200, 200))
 assert 'analyst wrote the note (scene)' in texts(agent), texts(agent)
 assert any(a.tool == 'press_key' for a in actions), actions
-assert agent.memory['probes'] == ['no input: nothing visible changed', 'Q: nothing visible changed'], agent.memory['probes']
+assert agent.memory['probes'] == ['Q: not seen in these situations: alone; try it in others'], agent.memory['probes']
+assert agent.memory['mode'] == 'turn-based', agent.memory['mode']   # the screen did not move on its own
 assert agent.first_play_delay is not None and agent.first_play_delay < 2, agent.first_play_delay
 print('analyst ok')
+
+# 8b. A key with a target is tried alone, after a move there and after a click there.
+agent = FakeModel([{'probe': [('no input', None, None), ('Q', {'tool': 'press_key', 'params': {'key': 'q'}}, (10, 10))]}])
+actions = play(agent, 6.0)
+tools = [a.tool for a in actions if a.tool != 'skip']
+assert tools[:5] == ['press_key', 'move', 'press_key', 'click', 'press_key'], tools
+assert agent.memory['probes'] == ['Q: not seen in these situations: alone, after a move to the target, '
+                                  'after a click on the target; try it in others'], agent.memory['probes']
+
+# 8c. The summary: works (with the situation), unclear on a busy screen, and the mode from the screen alone.
+agent = Agent()
+agent.step(obs(0.0), [])
+agent.probe_results = {'no input': [('alone', 0.0, 0.0)],
+                       'Q': [('alone', 0.0, 0.0), ('after a move to the target', 0.002, 0.08)]}
+agent._probe_summary(1.0)
+assert agent.memory['probes'] == ['Q: works (after a move to the target: 0% of the screen, 8% round the pointer changed)'], agent.memory
+agent.probe_results = {'no input': [('alone', 0.2, 0.2)], 'W': [('alone', 0.2, 0.2)]}
+agent._probe_summary(2.0)
+assert agent.memory['probes'] == ['W: unclear, the screen changes 20% on its own'] and agent.memory['mode'] == 'real-time', agent.memory
+print('control check ok')
+
+# 8d. Two game_over states in a row end the attempt, also without a pixel scene change; one per attempt.
+agent = FakeModel(lambda agent, event: {'tool': 'wait', 'params': {'duration_ms': 100},
+                                        'updates': {'state': 'game_over' if agent.last_t > 1 else 'playing'}})
+play(agent, 3.0)
+assert agent.stats['game over by state'] == 1 and len(agent.attempts) == 1 and agent.attempts[0] > 0.5, (agent.stats, agent.attempts)
+assert any(e.startswith('game over or next level: the model saw a game over twice') for e in texts(agent)), texts(agent)
+
+# 8e. The metric is an assumption: when its prediction fails, the second one takes over; direction lower ranks
+#     a falling number as gain; a game waiting for input gets no controllers.
+autopilot.VERIFY_S = 1
+agent = FakeModel(lambda agent, event: {'tool': 'wait', 'params': {'duration_ms': 100}})
+agent.note = 'Type: x'
+agent.metrics = [{'metric': 'score', 'direction': 'higher', 'prediction': 'p'},
+                 {'metric': 'time', 'direction': 'lower', 'prediction': 'q'}]
+agent.holds = False
+play(agent, 1.4)
+play(agent, 3.0, start=1.4, color=(200, 200, 200))
+assert agent.memory['metric_i'] == 1 and agent.stats['metric switches'] >= 1, (agent.memory['metric_i'], texts(agent))   # each new note renews the assumptions
+assert agent.gain({'readings': [(0, 50.0), (60, 20.0)]}) == 30.0, agent.gain({'readings': [(0, 50.0), (60, 20.0)]})
+autopilot.VERIFY_S = 30
+agent.memory['mode'] = 'turn-based'
+assert agent._apply({'write': 'aim'}, 5.0, None) is None and agent.writing is None
+assert agent.wake and 'no controllers here' in agent.wake, agent.wake
+print('state and metric ok')
 
 # 9. Menu -> (action) -> play -> (action) -> game over -> (action) -> play: one game over, an attempt longer
 #    than 0 s, and on the way back into play the best controller restarts without the player.
@@ -351,6 +400,13 @@ except ValueError:
     pass
 probes = gemma.parse_probe('Q (build): {"tool":"press_key","params":{"key":"q"}}\nleft click: {"tool":"click","params":{"x":999,"y":0}}\nnonsense', 641, 481)
 assert [p[0] for p in probes] == ['no input (the screen alone)', 'Q (build)', 'left click'] and probes[2][1]['params']['x'] == 640, probes
+assert gemma.parse_probe('Q (build): {"tool":"press_key","params":{"key":"q"}} | at: 500,0', 641, 481)[1] == \
+    ('Q (build) [target 500,0]', {'tool': 'press_key', 'params': {'key': 'q'}}, (320, 0))
+assert gemma.state_of('Progress: 3\nState: game over\nKEEP') == 'game_over' and gemma.state_of('State: dancing') is None
+assert gemma.metrics_of('Metric: money | direction: higher | prediction: if a ship explodes, then money rises\n'
+                        'Metric 2: lives | direction: survive | prediction: if hit, then lives fall') == [
+    {'metric': 'money', 'direction': 'higher', 'prediction': 'if a ship explodes, then money rises'},
+    {'metric': 'lives', 'direction': 'survive', 'prediction': 'if hit, then lives fall'}]
 assert gemma.display_box('Progress display: 0,930,999,999') == (0, 930, 999, 999)
 assert gemma.display_box('Progress display: none\nCorrection: Progress display: (10, 900, 300, 990)') == (10, 900, 300, 990)
 assert gemma.display_box('Progress display: none') is None
@@ -391,13 +447,17 @@ assert agent.analyse(o, 'lesson', agent._view(5.0)) == {'lesson': 'a red shot hi
 content = FakeServer.body['messages'][1]['content']
 assert [c['type'] for c in content] == ['image_url'] * 6 + ['text'] and FakeServer.body['priority'] == 1, content
 FakeServer.reply = 'Type: shooter\nProgress display: 380,0,420,40\nWhat counts: money'
-assert agent.analyse(o, 'note', agent._view(5.0)) == {'note': FakeServer.reply, 'display_box': (380, 0, 420, 40)}
+assert agent.analyse(o, 'note', agent._view(5.0)) == {'note': FakeServer.reply, 'display_box': (380, 0, 420, 40), 'metrics': []}
 FakeServer.reply = '```python\n# skill: aim\ndef control(frame, mem): return None\n```'
 assert agent.write(o, 'aim at ships', agent._view(5.0)).startswith('# skill: aim') and FakeServer.body['max_tokens'] == 1500
 agent.controller, agent.controller_start = True, 1.0
 agent.entry = {'id': 3, 'desc': 'aim', 'code': 'def control(frame, mem): pass\n', 'readings': [(2.0, 10.0)]}
 FakeServer.reply = 'Progress: 40\nVerdict: REPLACE\nReason: it shoots at asteroids, not ships'
-assert agent.check(o, agent._view(5.0)) == {'verdict': 'REPLACE', 'reason': 'it shoots at asteroids, not ships', 'reading': 40.0, 'dead': False}
+assert agent.check(o, agent._view(5.0)) == {'verdict': 'REPLACE', 'reason': 'it shoots at asteroids, not ships', 'reading': 40.0,
+                                            'dead': False, 'state': None}
+FakeServer.reply = 'Holds: no'
+agent.memory['metrics'] = [{'metric': 'money', 'direction': 'higher', 'prediction': 'it rises'}]
+assert agent.analyse(o, 'verify', agent._view(5.0)) == {'holds': False}
 FakeServer.reply = 'Progress: 40\nDead: yes\nVerdict: REPLACE\nReason: hit'
 assert agent.check(o, agent._view(5.0))['dead'] is True
 code = '# skill: aim\nP = {"tolerance": 60}\ndef control(frame, mem): return None\n'

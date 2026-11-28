@@ -46,6 +46,11 @@ NOVEL_WINDOW_S = 30        # new against the screens of the last this many secon
 DISPLAY_DIFF = 6           # mean abs change in the progress display box that counts as the display changing
 STUCK_S = 15               # no progress signal this long: wake the player
 PROBE_WAIT = 4             # decision points (200 ms) to watch after each control-check action
+PROBE_PREP = 2             # decision points to wait after the move or click that sets up a situation
+PROBE_EFFECT = 0.01        # a control works if it changes this much more of the screen (or of the area round
+                           # the pointer) than the screen changes on its own
+PROBE_BUSY = 0.05          # a screen changing this much on its own makes a control's effect unclear
+VERIFY_S = 30              # the analyst tests the metric's prediction this long after the note names it
 REPLAY_GAP_S = 0.6         # between replayed restart actions
 VARY_AFTER_S = 20          # a controller running this long gets a variant tried
 TRIAL_S = 25               # how long a variant plays before it is compared with its parent (3 checker readings)
@@ -86,8 +91,9 @@ class Agent:
         {"keep": True}                        the running controller plays on
         {"reuse": <library id>}               restart a stored controller
         {"write": "<goal>"}                   ask the writer for a controller; keep playing meanwhile
-        {"controller": "<code>"} or {"probe": [(label, action or None)]} are accepted too.
-        Optional "updates": {"progress": (text, number or None), "note_fix": str, "log": str}.
+        {"controller": "<code>"} or {"probe": [(label, action or None, (x, y) pixels or None)]} too.
+        Optional "updates": {"progress": (text, number or None), "state": str, "note_fix": str, "log": str}.
+        state is one of menu, playing, paused, game_over, level_end, loading.
         """
         return {'tool': 'skip', 'params': {}}
 
@@ -101,7 +107,8 @@ class Agent:
         return None
 
     def check(self, obs, view):
-        """The checker: {"verdict": "KEEP" | "REPLACE", "reason": str, "reading": number or None}, or None.
+        """The checker: {"verdict": "KEEP" | "REPLACE", "reason": str, "reading": number or None, "dead": bool,
+        "state": str}, or None.
         view['frames'] holds the last seconds as jpegs, view['playing'] the running controller."""
         return None
 
@@ -120,7 +127,9 @@ class Agent:
 
     def analyse(self, obs, task, view):
         """The analyst. task 'note' -> {"note": str, "display_box": (x0, y0, x1, y1) or None};
-        'probe' -> {"probe": [(label, action or None)]}; 'lesson' -> {"lesson": str}. Or None."""
+        'probe' -> {"probe": [(label, action or None, (x, y) target in pixels or None)]};
+        'lesson' -> {"lesson": str}; 'verify' -> {"holds": bool} for the current metric's prediction. Or None.
+        The note result may carry "metrics": [{"metric", "direction" (higher|lower|survive), "prediction"}]."""
         return None
 
     # --- state ---
@@ -153,6 +162,9 @@ class Agent:
         self.epoch = 0                        # the decision counter
         self.memory['plan'], self.plan_t = [], 0.0
         self.probe_keys, self.used_keys = [], Counter()   # keys the control check tried / keys played outside it
+        self.probe_results = {}               # control label -> [(situation, screen share, share round the pointer)]
+        self.memory.update(metrics=[], metric_i=0, mode=None, states=[])
+        self.verify_t, self.over_seen = None, False
 
     def _view(self, t, **extra):
         """A snapshot for a model role: copies, so threads never see memory change under them."""
@@ -164,7 +176,8 @@ class Agent:
                 'playing': e and {'id': e['id'], 'desc': e['desc'], 'code': e['code'],
                                   'seconds': t - self.controller_start, 'readings': list(e['readings'])},
                 'frames': [jpeg for _, jpeg in self.last_frames], 'attempts': list(self.attempts),
-                'plan': [dict(g) for g in m['plan']], 'scene': self.scene_id, **extra}
+                'plan': [dict(g) for g in m['plan']], 'scene': self.scene_id, 'mode': m['mode'],
+                'metric': self.metric(), **extra}
 
     def library_text(self, t):
         lines = []
@@ -269,6 +282,7 @@ class Agent:
             m['progress'].append((t, text))
             if number is not None and self.entry:   # the number read, to compare controllers by
                 self.entry['readings'].append((t, number))
+        self._state(t, updates.get('state'), 'player')
         if updates.get('note_fix'):
             m['fixes'].append(updates['note_fix'])
             if updates.get('display_box'):
@@ -304,6 +318,9 @@ class Agent:
                 and self._job('variant', 'variant', self.vary, obs,
                               {'id': e['id'], 'desc': e['desc'], 'code': e['code'], 'tries': tries}, entry=e['id'])):
             e['vary_t'] = t + 30
+        if self.verify_t is not None and t >= self.verify_t and self.metric() and self._job(
+                'analyst:verify', 'analyst', self.analyse, obs, 'verify', metric_i=m['metric_i']):
+            self.verify_t = None
         plan = m['plan']
         if plan and all(g['done'] for g in plan):
             self._job('planner', 'planner', self.plan, obs)   # all reached: plan the next steps
@@ -360,9 +377,10 @@ class Agent:
             if verdict.get('reading') is not None:
                 entry['readings'].append((t, verdict['reading']))
             read = [v for _, v in entry['readings']]
-            trend = 'unknown' if len(read) < 2 else 'rising' if read[-1] > read[-2] else 'flat or falling'
+            trend = 'unknown' if len(read) < 2 else 'rising' if self.sign() * (read[-1] - read[-2]) > 0 else 'flat or falling'
         # REPLACE only if the number stayed or fell between the last two checks, or on a visible death
-        flat = entry is not None and len(read) >= 2 and read[-1] <= read[-2]
+        flat = entry is not None and len(read) >= 2 and self.sign() * (read[-1] - read[-2]) <= 0
+        self._state(t, verdict.get('state'), 'checker')
         kind = 'REPLACE' if verdict.get('verdict') == 'REPLACE' and (flat or verdict.get('dead')) else 'KEEP'
         if verdict.get('verdict') == 'REPLACE' and kind == 'KEEP':
             self.verdicts['REPLACE overruled'] += 1
@@ -377,11 +395,14 @@ class Agent:
             return
         self.memory['note'], self.memory['fixes'] = result['note'], []
         self.memory['display_box'], self.box = result.get('display_box'), None
+        if result.get('metrics'):   # the metric is an assumption: the analyst tests its prediction later
+            self.memory['metrics'], self.memory['metric_i'], self.verify_t = result['metrics'], 0, t + VERIFY_S
         self.events.append((t, f"analyst wrote the note ({job['why']})"))
         if job['why'] != 'start' and not self.probed:   # the game itself runs now: plan the control check
             self.probed = True
             self._job('analyst:probe', 'analyst', self.analyse, obs, 'probe')
-        if job['why'] != 'start' and not self.memory['plan'] and self.wants_plan(result['note']):
+        if job['why'] != 'start' and not self.memory['plan'] and (self.wants_plan(result['note'])
+                                                                   or self.memory['mode'] == 'turn-based'):
             self._job('planner', 'planner', self.plan, obs)
 
     def _got_planner(self, job, result, here, obs, t):
@@ -400,11 +421,32 @@ class Agent:
     def _got_analyst_probe(self, job, result, here, obs, t):
         if result and here and len(result.get('probe', [])) > 1:
             self._stop(t, 'ok', 'paused for the control check')
-            self.probes = [{'label': label, 'action': action and Action(action['tool'], action.get('params') or {})}
-                           for label, action in result['probe']]
-            self.queue, self.memory['probes'] = [], []
-            self.probe_keys = [(p['label'], self.keys_of(p['action'])) for p in self.probes if p['action']]
+            self.probes = []
+            for label, action, *at in result['probe']:
+                act = action and Action(action['tool'], action.get('params') or {})
+                self.probes.append({'label': label, 'action': act, 'situation': 'alone', 'prep': None})
+                at = at[0] if at else None
+                if act and at and act.tool not in ('click', 'move', 'drag', 'scroll'):
+                    # a key may act only where the pointer is or on what is selected: try it there too
+                    xy = {'x': at[0], 'y': at[1]}
+                    self.probes += [{'label': label, 'action': act, 'situation': 'after a move to the target',
+                                     'prep': Action('move', dict(xy)), 'at': at},
+                                    {'label': label, 'action': act, 'situation': 'after a click on the target',
+                                     'prep': Action('click', dict(xy)), 'at': at}]
+            self.queue, self.memory['probes'], self.probe_results = [], [], {}
+            self.probe_keys = list({p['label']: self.keys_of(p['action']) for p in self.probes if p['action']}.items())
             self._bump()
+
+    def _got_analyst_verify(self, job, result, here, obs, t):
+        m = self.memory
+        if not result or result.get('holds') or job['metric_i'] != m['metric_i']:
+            self.events.append((t, f"metric prediction {'holds' if result and result.get('holds') else 'not tested'}"))
+            return
+        if m['metric_i'] + 1 < len(m['metrics']):   # the prediction failed: the next assumption takes over
+            m['metric_i'] += 1
+            self.verify_t = t + VERIFY_S
+            self.stats['metric switches'] += 1
+            self.events.append((t, f"metric prediction failed: now {self.metric()['metric']}"))
 
     def _got_analyst_lesson(self, job, result, here, obs, t):
         if result and result.get('lesson'):
@@ -414,6 +456,10 @@ class Agent:
 
     def _apply(self, decision, t, image):
         if decision.get('keep'):
+            return None
+        if ('write' in decision or 'controller' in decision) and self.memory['mode'] == 'turn-based':
+            self._wake(t, 'the game waits for input (no motion without it): no controllers here; play actions or '
+                          'sequences, along the plan')
             return None
         if 'write' in decision:
             if self.writing is None:
@@ -461,20 +507,26 @@ class Agent:
     def runtime(self, entry, t):
         return entry['runtime'] + (t - entry['since'] if entry['status'] == 'running' else 0)
 
-    @staticmethod
-    def gain(entry):
-        """Per minute, how the progress number read changed while it played (0 without two readings)."""
-        (t0, v0), (t1, v1) = (entry['readings'][0], entry['readings'][-1]) if len(entry['readings']) > 1 else ((0, 0), (1, 0))
-        return (v1 - v0) * 60 / max(t1 - t0, 1)
+    def metric(self):
+        """The metric assumption in force: {metric, direction, prediction}, or None."""
+        m = self.memory
+        return m['metrics'][m['metric_i']] if m['metric_i'] < len(m['metrics']) else None
 
-    @staticmethod
-    def window_gain(readings, start, end):
+    def sign(self):
+        return -1 if (self.metric() or {}).get('direction') == 'lower' else 1   # lower is better: falling is gain
+
+    def gain(self, entry):
+        """Per minute, how the progress number read improved while it played (0 without two readings)."""
+        (t0, v0), (t1, v1) = (entry['readings'][0], entry['readings'][-1]) if len(entry['readings']) > 1 else ((0, 0), (1, 0))
+        return self.sign() * (v1 - v0) * 60 / max(t1 - t0, 1)
+
+    def window_gain(self, readings, start, end):
         """Per minute, how the number read changed between start and end; None without two readings there."""
         inside = [(s, v) for s, v in readings if start <= s <= end]
         if len(inside) < 2:
             return None
         (t0, v0), (t1, v1) = inside[0], inside[-1]
-        return (v1 - v0) * 60 / max(t1 - t0, 1)
+        return self.sign() * (v1 - v0) * 60 / max(t1 - t0, 1)
 
     def _best(self, scene, t):
         good = [e for e in self.library if e['scene'] == scene and e['status'] == 'ok'
@@ -561,6 +613,12 @@ class Agent:
     def _probe(self, t, image):
         small = np.asarray(image.convert('L').resize((100, 100), Image.NEAREST), np.float32)
         probe = self.probes[0]
+        if probe['prep'] is not None and 'prepped' not in probe:   # set up the situation first
+            probe['prepped'], probe['n'] = True, -PROBE_PREP
+            return probe['prep']
+        if probe.get('n', 0) < 0:
+            probe['n'] += 1
+            return None
         if 'before' not in probe:
             probe['before'], probe['n'] = small, 0
             return probe['action']   # None: watch the screen without input, for its own motion
@@ -568,17 +626,40 @@ class Agent:
         if probe['n'] < PROBE_WAIT:
             return None
         changed = np.abs(small - probe['before']) > 30
-        if changed.mean() < 0.005:
-            result = 'nothing visible changed'
-        else:
-            ys, xs = np.nonzero(changed)
-            result = (f'{changed.mean():.0%} of the screen changed, around x {xs.min() * 10}-{xs.max() * 10 + 9}, '
-                      f'y {ys.min() * 10}-{ys.max() * 10 + 9}')
-        self.memory['probes'].append(f"{probe['label']}: {result}")
+        near = changed.mean()
+        if probe.get('at'):   # the area round the pointer, a tenth of the screen each way
+            x, y = probe['at'][0] * 100 // image.size[0], probe['at'][1] * 100 // image.size[1]
+            near = changed[max(0, y - 10):y + 11, max(0, x - 10):x + 11].mean()
+        self.probe_results.setdefault(probe['label'], []).append((probe['situation'], float(changed.mean()), float(near)))
         self.probes.pop(0)
         if not self.probes:
-            self._wake(t, 'control check done: see its results')
+            self._probe_summary(t)
         return None
+
+    def _probe_summary(self, t):
+        """Per control: works / not seen in these situations / unclear. Never a flat "nothing": a control the
+        check did not see act may still act in a situation it did not try."""
+        results = dict(self.probe_results)
+        alone = [r for label, rs in results.items() for r in rs if label.startswith('no input')]
+        own = alone[0][1] if alone else 0.0   # how much the screen changes on its own
+        self.memory['mode'] = 'turn-based' if own < 0.005 else 'real-time'   # a still screen waits for input
+        lines = []
+        for label, rs in results.items():
+            if label.startswith('no input'):
+                continue
+            hits = [r for r in rs if max(r[1], r[2]) - own >= PROBE_EFFECT]
+            if hits:
+                s, whole, near = max(hits, key=lambda r: max(r[1], r[2]))
+                lines.append(f'{label}: works ({s}: {whole:.0%} of the screen, {near:.0%} round the pointer changed)')
+            elif own >= PROBE_BUSY:
+                lines.append(f'{label}: unclear, the screen changes {own:.0%} on its own')
+            else:
+                lines.append(f"{label}: not seen in these situations: {', '.join(r[0] for r in rs)}; try it in others")
+        self.memory['probes'] = lines
+        self.events.append((t, f"control check: the game looks {self.memory['mode']}"))
+        if self.memory['mode'] == 'turn-based' and not self.memory['plan']:
+            self._job('planner', 'planner', self.plan, self._obs)
+        self._wake(t, 'control check done: see its results')
 
     # --- image signals, about once a second ---
 
@@ -654,6 +735,33 @@ class Agent:
                 self.scene_t = t
                 self._new_scene(t, image)
 
+    def _state(self, t, state, source):
+        """A role named the game state. Two game_over in a row end the attempt, even when the pixels barely
+        changed (an overlay, a small text line)."""
+        if not state:
+            return
+        states = self.memory['states']
+        states.append((round(t, 1), state, source))
+        if state == 'playing':
+            self.over_seen = False
+        elif state == 'game_over' and len(states) > 1 and states[-2][1] == 'game_over' and not self.over_seen:
+            self.over_seen = True
+            self._stop(t, 'ok', 'the model saw a game over')
+            self._bump()
+            self._end_attempt(t, 'the model saw a game over twice', 'state')
+
+    def _end_attempt(self, t, why, source):
+        ended = t - self.attempt_t        # measured before the next attempt's clock starts
+        self.over_seen = True             # one game over, however many signals report it, until play resumes
+        self.attempts.append(ended)
+        self.attempt_t = self.restart_t = t
+        self.stats[f'game over by {source}'] += 1
+        self.queue, self.queue_t = list(self.exits.get(self.scene_id, [])), t + REPLAY_GAP_S
+        self._job('analyst:lesson', 'analyst', self.analyse, self._obs, 'lesson')
+        self._wake(t, f'game over or next level: {why} after {ended:.0f} s'
+                      + (f'; replaying the {len(self.queue)} actions that led off this screen last time'
+                         if self.queue else ''))
+
     def _new_scene(self, t, image):
         old = self.scene_id
         new, known = self._scene_of(thumb(image))
@@ -672,17 +780,10 @@ class Agent:
         self.queue = []                   # a replay that worked stops here, before it clicks into the next screen
         self.scene_id, self.scene_entered_t = new, t
         self._bump()                      # also covers the replay that may start below
-        ended = t - self.attempt_t        # measured before the next attempt's clock starts
-        self.attempt_t = t
         if played:                        # a play screen gave way: the attempt ended (game over or next level)
-            self.attempts.append(ended)
-            self.restart_t = t
-            self.queue, self.queue_t = list(self.exits.get(new, [])), t + REPLAY_GAP_S
-            self._job('analyst:lesson', 'analyst', self.analyse, self._obs, 'lesson')
-            self._wake(t, f'game over or next level: play screen #{old} gave way to screen #{new} after {ended:.0f} s'
-                          + (f'; replaying the {len(self.queue)} actions that led off this screen last time'
-                             if self.queue else ''))
+            self._end_attempt(t, f'play screen #{old} gave way to screen #{new}', 'pixels')
             return
+        self.attempt_t = t
         best = self._best(new, t)
         if best:
             self._start(best, t)

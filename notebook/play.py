@@ -81,6 +81,15 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 'idle share (skip, no controller, no sequence)': round(agent.stats['idle steps'] / max(agent.stats['steps'], 1), 2),
                 'keys used': dict(keys.most_common()),
                 'keys outside the control check': dict(agent.used_keys.most_common()),
+                'control keys used outside the check': (
+                    sum(any(k in agent.used_keys for k in keys) for _, keys in agent.probe_keys if keys),
+                    sum(1 for _, keys in agent.probe_keys if keys)),
+                'mode': agent.memory['mode'], 'metric (model)': agent.metric(),
+                'metric (games.json)': specs[name]['scoring'].get('metric') + ' / ' + specs[name]['scoring'].get('direction', ''),
+                'metric switches': agent.stats['metric switches'],
+                'game over by pixels / state': (agent.stats['game over by pixels'], agent.stats['game over by state']),
+                'game overs at s': [round(t) for t, e in agent.events if e.startswith('game over or next level')],
+                'state samples': agent.memory['states'][::max(1, len(agent.memory['states']) // 10)][:10],
                 'plan (reached/total)': (sum(g['done'] for g in agent.memory['plan']), len(agent.memory['plan'])),
                 'plan': [g['goal'][:60] for g in agent.memory['plan']],
                 'variant patch / full (calls, median s, median tok)': [
@@ -114,6 +123,10 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
               f"{'':20} idle {row['idle share (skip, no controller, no sequence)']}  "
               f"player replies dropped {row['player replies dropped share']} (warning from 0.3)  keys {row['keys used']}")
         print(f"{'':20} plan {row['plan (reached/total)']}  variants patch/full {row['variant patch / full (calls, median s, median tok)']}")
+        print(f"{'':20} mode {row['mode']}  metric {row['metric (model)']} vs games.json {row['metric (games.json)']}  "
+              f"switches {row['metric switches']}\n{'':20} control keys used outside the check "
+              f"{row['control keys used outside the check']} (goal 80%)  game over by pixels/state "
+              f"{row['game over by pixels / state']} at {row['game overs at s']} s\n{'':20} states {row['state samples']}")
         if row['game'] == 'cavebots':
             qwer = {k: row['keys outside the control check'].get(k, 0) for k in 'qwer'}
             print(f"{'':20} Q/W/E/R outside the control check: {qwer}; built: not readable locally (no score reader), check the video")

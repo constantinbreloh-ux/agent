@@ -36,8 +36,9 @@ running while you think: answer quickly and keep the game moving.
 {TOOLS}
 
 Your reply:
-Progress: <what counts in this game (game note), as it stands on this screen, e.g. "score 120",
-  "alive, 3 lives", "level 2", "timer 1:20", or "unknown">
+Progress: <the current metric (below) as this screen shows it, e.g. "score 120", "alive, 3 lives",
+  "level 2", "timer 1:20", or "unknown">
+State: <what this screen shows: menu, playing, paused, game_over, level_end or loading>
 Note: <only if a line of the game note is wrong: the corrected line, e.g. "Progress display: 0,930,999,999">
 Then exactly one of:
 - one action as JSON on one line, from the tools above
@@ -87,8 +88,9 @@ PATCH = '''Below is a controller that works. Tune it to do clearly better at wha
 values (colors, thresholds, distances, keys). Reply with one line only: P = {...}'''
 
 CHECKER = '''You check a controller that plays a real-time browser game. The images show the last seconds, oldest
-first; the last image is now. Reply in exactly four lines:
-Progress: <the number for what counts (game note) on the last image, or unknown>
+first; the last image is now. Reply in exactly five lines:
+Progress: <the current metric's number on the last image, or unknown>
+State: <what the last image shows: menu, playing, paused, game_over, level_end or loading>
 Dead: yes or no (the player visibly died or lost a life on these images)
 Verdict: KEEP or REPLACE
 Reason: <one line: what the controller does well or wrong, and what a better one should do>
@@ -101,24 +103,35 @@ One per line, exactly: <n>. <subgoal> | check: <what the screen shows once it is
 PLAN_CHECK = '''Below is a plan of subgoals. The images show the last seconds of the game, the last one is now.
 Reply with one line: Done: <the numbers of the subgoals the screen shows as reached, e.g. 1, 2; or none>'''
 
-NOTE = '''Look at the screen and the brief, then write a short game note, exactly these six lines:
+NOTE = '''Look at the screen and the brief, then write a short game note, exactly these eight lines:
 Type: <the kind of game, e.g. shooter, platformer, puzzle, racing, strategy, idle, card>
 Goal: <what you must do to win or do well>
 Controls: <the keys and mouse actions that matter, and what each does>
 Progress display: <x0,y0,x1,y1: the box on the 0-999 grid around the score, lives, level, money, timer or
   bar, usually at a screen edge; or none if this screen shows none>
 What counts: <what to maximize: survival, points, time, distance, levels, money, or what else>
-Strategy: <from what counts: for survival take few risks; for points try a lot; and your first plan>'''
+Metric: <the number on screen that measures it> | direction: higher, lower or survive | prediction: if <you
+  do or see something>, then <how that number changes>
+Metric 2: <a second guess at the metric, in the same form, in case the prediction of the first fails>
+Strategy: <from the direction: survive -> take few risks, never restart on purpose; higher or lower -> try
+  many approaches, a restart is cheap; and your first plan>'''
 
 REVISE = NOTE + '''
 The game is running now. Your note so far is below; correct every line this screen shows better.'''
 
-PROBE = '''The game is running. Plan a quick control check: one test action for each control the brief or the
-note names (each key, each mouse action), so you see what each one does. Skip any that restart, pause,
-quit, or open settings or menus. At most 8 lines, each: <control>: <one JSON action from the tools>
+PROBE = '''The game is running. Plan a quick control check: one test action for each control the brief names
+(each key, each mouse action), so you see what each one does. Skip any that restart, pause, quit, or open
+settings or menus. For a key, add a target: an object or a free spot where the key could act (many keys act
+only where the pointer is, or on what is selected); the check then also tries the key after moving the
+pointer there and after clicking there. At most 8 lines, each:
+<control>: <one JSON action from the tools> | at: <x>,<y>
 Example:
-Q (build): {"tool":"press_key","params":{"key":"q"}}
-left click (dig): {"tool":"click","params":{"x":500,"y":500}}'''
+Q (build): {"tool":"press_key","params":{"key":"q"}} | at: 430,520
+left click (select): {"tool":"click","params":{"x":500,"y":500}}'''
+
+VERIFY = '''You test an assumption about a real-time browser game. The images show the last seconds, oldest
+first; the last image is now. Reply in one line:
+Holds: yes or no - whether the screen and the numbers read agree with the prediction below'''
 
 LESSON = '''A run of a real-time browser game just ended (or a level changed). The images show the last seconds
 before it, oldest first; the last image is now. Reply in one line:
@@ -146,20 +159,45 @@ def parse(reply, width, height):
 
 
 def parse_probe(reply, width, height):
-    """'<label>: {json}' lines -> [(label, action in pixels)], watching the screen alone first."""
-    probes = [('no input (the screen alone)', None)]
+    """'<label>: {json} | at: x,y' lines -> [(label, action in pixels, target in pixels or None)], watching the
+    screen alone first."""
+    probes = [('no input (the screen alone)', None, None)]
     for line in reply.splitlines():
         label, _, rest = line.partition(':')
         start = rest.find('{')
         if start < 0:
             continue
         try:
-            action = json.JSONDecoder().raw_decode(rest[start:])[0]
-            probes.append((label.strip()[:40], {'tool': action['tool'],
-                                                'params': to_pixels(action.get('params') or {}, width, height)}))
+            action, end = json.JSONDecoder().raw_decode(rest[start:])
+            at = re.search(r'at:\s*\(?(\d+)\s*,\s*(\d+)', rest[start + end:])
+            target = at and to_pixels({'x': int(at.group(1)), 'y': int(at.group(2))}, width, height)
+            probes.append((label.strip()[:40] + (f' [target {at.group(1)},{at.group(2)}]' if at else ''),
+                           {'tool': action['tool'], 'params': to_pixels(action.get('params') or {}, width, height)},
+                           target and (target['x'], target['y'])))
         except (ValueError, KeyError, TypeError, AttributeError):
             continue
     return probes[:9]
+
+
+STATES = ('menu', 'playing', 'paused', 'game_over', 'level_end', 'loading')
+
+
+def state_of(reply):
+    found = re.search(r'^\s*State:\s*([a-z_ ]+)', reply, re.M | re.I)
+    state = found and found.group(1).strip().lower().replace(' ', '_')
+    return state if state in STATES else None
+
+
+def metrics_of(note):
+    """'Metric: m | direction: d | prediction: p' lines -> [{metric, direction, prediction}], first guess first."""
+    metrics = []
+    for line in re.findall(r'^\s*Metric(?: 2)?:\s*(.+)$', note, re.M):
+        parts = [p.strip() for p in line.split('|')]
+        fields = {k.strip().lower(): v.strip() for k, _, v in (p.partition(':') for p in parts[1:])}
+        direction = fields.get('direction', 'higher').split()[0].lower() if fields.get('direction') else 'higher'
+        metrics.append({'metric': parts[0][:80], 'direction': direction if direction in ('higher', 'lower', 'survive')
+                        else 'higher', 'prediction': fields.get('prediction', '')[:160]})
+    return metrics
 
 
 def display_box(text):
@@ -230,7 +268,12 @@ class Agent(AutoPilot):
         return view['note'] + ''.join(f'\nCorrection: {fix}' for fix in view['fixes'][-3:])
 
     def context(self, obs, view):
+        metric = view['metric']
         return (self.brief(obs) + f"Game note:\n{self.note_text(view)}\n"
+                + (f"Current metric assumption: {metric['metric']} (direction {metric['direction']}); "
+                   f"prediction: {metric['prediction']}\n" if metric else '')
+                + ('The game waits for input (it does not move on its own): turn-based play, no controllers.\n'
+                   if view['mode'] == 'turn-based' else '')
                 + ('Control check, what each control changed on screen:\n' + '\n'.join(view['probes']) + '\n'
                    if view['probes'] else '')
                 + ('Lessons from earlier runs: ' + ' | '.join(view['lessons'][-3:]) + '\n' if view['lessons'] else '')
@@ -266,6 +309,7 @@ class Agent(AutoPilot):
         fix = re.search(r'^\s*Note:\s*(.+)$', reply, re.M)
         decision = parse(reply, obs.info['width'], obs.info['height'])
         decision['updates'] = {
+            'state': state_of(reply),
             'log': f'[{event[:60]}] ' + ' '.join(reply.split())[:200],
             'progress': progress and (progress.group(1).strip()[:40], first_number(progress.group(1))),
             'note_fix': fix and fix.group(1).strip()[:200],
@@ -304,7 +348,7 @@ class Agent(AutoPilot):
         progress = re.search(r'^\s*Progress:\s*(.+)$', reply, re.M)
         return {'verdict': verdict.group(1) if verdict else 'KEEP', 'reason': reason.group(1).strip() if reason else '',
                 'reading': first_number(progress.group(1)) if progress else None,
-                'dead': bool(re.search(r'Dead:\s*yes', reply, re.I))}
+                'dead': bool(re.search(r'Dead:\s*yes', reply, re.I)), 'state': state_of(reply)}
 
     def plan(self, obs, view):
         done = [g['goal'] for g in view['plan'] if g['done']]
@@ -328,11 +372,18 @@ class Agent(AutoPilot):
             revise = view['note'] is not None
             reply = self.ask(obs, 'analyst', 'note revised' if revise else 'note', REVISE if revise else NOTE,
                              self.brief(obs) + ('Your note so far:\n' + self.note_text(view) if revise else ''), 250)
-            return {'note': reply.strip(), 'display_box': display_box(reply)}
+            return {'note': reply.strip(), 'display_box': display_box(reply), 'metrics': metrics_of(reply)}
         if task == 'probe':
             reply = self.ask(obs, 'analyst', 'control check', PROBE + '\n\n' + TOOLS,
                              self.brief(obs) + 'Game note:\n' + self.note_text(view), 300)
             return {'probe': parse_probe(reply, width, height)}
+        if task == 'verify':
+            metric = view['metric']
+            read = ', '.join(f'{t:.0f} s: {p}' for t, p in view['progress'][-8:]) or 'none'
+            reply = self.ask(obs, 'analyst', 'verify metric', VERIFY,
+                             self.brief(obs) + f"Assumed metric: {metric['metric']} (direction {metric['direction']})\n"
+                             f"Prediction: {metric['prediction']}\nNumbers read so far: {read}", 30, view['frames'][-6:-1])
+            return {'holds': bool(re.search(r'Holds:\s*yes', reply, re.I))}
         if task == 'lesson':
             reply = self.ask(obs, 'analyst', 'lesson', LESSON, self.context(obs, view), 150, view['frames'][-6:-1])
             lesson = re.search(r'Lesson:\s*(.+)', reply)
