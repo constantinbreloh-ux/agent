@@ -51,6 +51,12 @@ PROBE_EFFECT = 0.01        # a control works if it changes this much more of the
                            # the pointer) than the screen changes on its own
 PROBE_BUSY = 0.05          # a screen changing this much on its own makes a control's effect unclear
 VERIFY_S = 30              # the analyst tests the metric's prediction this long after the note names it
+MODE_WINDOW = 30           # idle seconds the mode is judged on, kept rolling: a game may wait at its start
+MODE_MIN = 5               # idle seconds needed before the mode is named at all
+MODE_STILL = 0.2           # turn-based if the screen changed in fewer than this share of idle seconds
+START_MATCH = 0.03         # the start screen shows again if fewer than this share of preview pixels differ
+START_LEFT = 0.10          # ... once the screen had differed from it by more than this share, so a menu that is a
+                           # small overlay on the play field does not read as game over during play
 REPLAY_GAP_S = 0.6         # between replayed restart actions
 VARY_AFTER_S = 20          # a controller running this long gets a variant tried
 TRIAL_S = 25               # how long a variant plays before it is compared with its parent (3 checker readings)
@@ -164,7 +170,11 @@ class Agent:
         self.probe_keys, self.used_keys = [], Counter()   # keys the control check tried / keys played outside it
         self.probe_results = {}               # control label -> [(situation, screen share, share round the pointer)]
         self.memory.update(metrics=[], metric_i=0, mode=None, states=[])
-        self.verify_t, self.over_seen = None, False
+        self.verify_t, self.over_seen, self.was_playing = None, False, False
+        self.idle_moves = deque(maxlen=MODE_WINDOW)   # per idle second: did the screen change on its own?
+        self.prev_small = self.start_small = None     # last second's preview; the very first screen's
+        self.left_start = False
+        self.last_input_t, self.program_left = -1.0, 0.0
 
     def _view(self, t, **extra):
         """A snapshot for a model role: copies, so threads never see memory change under them."""
@@ -206,6 +216,7 @@ class Agent:
         if t < self.last_t:   # the clock started again: a new game
             self._reset()
         self.last_t, self._obs = t, obs   # _obs: for jobs started deep inside the conductor
+        self.program_left = obs.program_left_s
         image = Image.open(io.BytesIO(obs.image)).convert('RGB')
         self._check_scene(t, np.asarray(image), image)
         self._signals(t, image, obs.image)
@@ -262,6 +273,8 @@ class Agent:
 
     def _measure(self, t, action, obs, probing):
         self.stats['steps'] += 1
+        if action is not None:
+            self.last_input_t = t
         if not probing:
             self.used_keys.update(self.keys_of(action))
         if action is None and not self.controller and not obs.program_left_s:   # nothing plays: idle
@@ -381,7 +394,9 @@ class Agent:
         # REPLACE only if the number stayed or fell between the last two checks, or on a visible death
         flat = entry is not None and len(read) >= 2 and self.sign() * (read[-1] - read[-2]) <= 0
         self._state(t, verdict.get('state'), 'checker')
-        kind = 'REPLACE' if verdict.get('verdict') == 'REPLACE' and (flat or verdict.get('dead')) else 'KEEP'
+        # a death counts only when the state confirms the run ended; a rising number is never replaced otherwise
+        dead = verdict.get('dead') and verdict.get('state') in ('game_over', 'menu')
+        kind = 'REPLACE' if verdict.get('verdict') == 'REPLACE' and (flat or dead) else 'KEEP'
         if verdict.get('verdict') == 'REPLACE' and kind == 'KEEP':
             self.verdicts['REPLACE overruled'] += 1
         self.verdicts[f'{kind} when {trend}'] += 1
@@ -456,10 +471,6 @@ class Agent:
 
     def _apply(self, decision, t, image):
         if decision.get('keep'):
-            return None
-        if ('write' in decision or 'controller' in decision) and self.memory['mode'] == 'turn-based':
-            self._wake(t, 'the game waits for input (no motion without it): no controllers here; play actions or '
-                          'sequences, along the plan')
             return None
         if 'write' in decision:
             if self.writing is None:
@@ -642,7 +653,6 @@ class Agent:
         results = dict(self.probe_results)
         alone = [r for label, rs in results.items() for r in rs if label.startswith('no input')]
         own = alone[0][1] if alone else 0.0   # how much the screen changes on its own
-        self.memory['mode'] = 'turn-based' if own < 0.005 else 'real-time'   # a still screen waits for input
         lines = []
         for label, rs in results.items():
             if label.startswith('no input'):
@@ -656,9 +666,6 @@ class Agent:
             else:
                 lines.append(f"{label}: not seen in these situations: {', '.join(r[0] for r in rs)}; try it in others")
         self.memory['probes'] = lines
-        self.events.append((t, f"control check: the game looks {self.memory['mode']}"))
-        if self.memory['mode'] == 'turn-based' and not self.memory['plan']:
-            self._job('planner', 'planner', self.plan, self._obs)
         self._wake(t, 'control check done: see its results')
 
     # --- image signals, about once a second ---
@@ -669,6 +676,8 @@ class Agent:
         self.signal_t = t
         self.last_frames.append((t, jpeg))
         small = np.asarray(image.convert('L').resize((NOVEL_SIZE, NOVEL_SIZE)), np.float32)
+        self._mode(t, small)
+        self._start_screen(t, small)
         while self.recent_thumbs and self.recent_thumbs[0][0] < t - NOVEL_WINDOW_S:
             self.recent_thumbs.popleft()
         if not self.recent_thumbs or min((np.abs(th - small) > NOVEL_PIXEL).mean()
@@ -710,6 +719,35 @@ class Agent:
                               + (f", e.g. these controls you have not used yet: {', '.join(unused)}" if unused
                                  else ', e.g. controls from your note you have not used yet'))
 
+    def _mode(self, t, small):
+        """Turn-based or real-time, from the seconds in which nothing was put in: a game that keeps still then
+        waits for input. Judged on a rolling window, since many games wait at their start, and only a hint."""
+        if self.prev_small is not None and not self.controller and not self.program_left and t - self.last_input_t >= 1:
+            self.idle_moves.append(bool((np.abs(small - self.prev_small) > NOVEL_PIXEL).mean() >= NOVEL_SHARE))
+            if len(self.idle_moves) >= MODE_MIN:
+                mode = 'turn-based' if sum(self.idle_moves) / len(self.idle_moves) < MODE_STILL else 'real-time'
+                if mode != self.memory['mode']:
+                    self.memory['mode'] = mode
+                    self.events.append((t, f'the game looks {mode}'))
+                    if mode == 'turn-based' and not self.memory['plan']:
+                        self._job('planner', 'planner', self.plan, self._obs)
+        self.prev_small = small
+
+    def _start_screen(self, t, small):
+        """Many games return to their first screen when a run ends; a model-free way to see it, even when the
+        pixel change is too small for a scene change."""
+        if self.start_small is None:
+            self.start_small = small
+            return
+        differ = (np.abs(small - self.start_small) > NOVEL_PIXEL).mean()
+        if differ > START_LEFT:
+            self.left_start = True
+        elif self.left_start and differ < START_MATCH and not self.over_seen:
+            self.left_start = False
+            self._stop(t, 'ok', 'the start screen shows again')
+            self._bump()
+            self._end_attempt(t, 'the start screen shows again', 'start screen')
+
     # --- scenes: screen changes, game over, restart ---
 
     def _scene_of(self, small):
@@ -742,17 +780,22 @@ class Agent:
             return
         states = self.memory['states']
         states.append((round(t, 1), state, source))
+        ended = ('game_over', 'menu')
         if state == 'playing':
-            self.over_seen = False
-        elif state == 'game_over' and len(states) > 1 and states[-2][1] == 'game_over' and not self.over_seen:
-            self.over_seen = True
-            self._stop(t, 'ok', 'the model saw a game over')
+            self.over_seen, self.was_playing = False, True
+        elif (state in ended and len(states) > 1 and states[-2][1] in ended and self.was_playing
+              and not self.over_seen):   # back on a menu or game-over screen after play: the run ended
+            self.was_playing = False
+            self._stop(t, 'ok', f'the model saw {state}')
             self._bump()
-            self._end_attempt(t, 'the model saw a game over twice', 'state')
+            self._end_attempt(t, f'the model saw {states[-2][1]} and {state} after play', 'state')
 
     def _end_attempt(self, t, why, source):
+        if self.over_seen:                # one game over, however many signals report it, until play resumes
+            self.events.append((t, f'game over already counted ({why})'))
+            return
         ended = t - self.attempt_t        # measured before the next attempt's clock starts
-        self.over_seen = True             # one game over, however many signals report it, until play resumes
+        self.over_seen = True
         self.attempts.append(ended)
         self.attempt_t = self.restart_t = t
         self.stats[f'game over by {source}'] += 1
@@ -783,7 +826,7 @@ class Agent:
         if played:                        # a play screen gave way: the attempt ended (game over or next level)
             self._end_attempt(t, f'play screen #{old} gave way to screen #{new}', 'pixels')
             return
-        self.attempt_t = t
+        self.attempt_t, self.over_seen = t, False   # leaving a menu: a new attempt can end again
         best = self._best(new, t)
         if best:
             self._start(best, t)

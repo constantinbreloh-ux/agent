@@ -272,8 +272,9 @@ class Agent(AutoPilot):
         return (self.brief(obs) + f"Game note:\n{self.note_text(view)}\n"
                 + (f"Current metric assumption: {metric['metric']} (direction {metric['direction']}); "
                    f"prediction: {metric['prediction']}\n" if metric else '')
-                + ('The game waits for input (it does not move on its own): turn-based play, no controllers.\n'
-                   if view['mode'] == 'turn-based' else '')
+                + ('Hint: the screen keeps still while nothing is put in, so the game may wait for input: think each '
+                   'move through; controllers are seldom needed.\n' if view['mode'] == 'turn-based'
+                   else 'Hint: the screen moves on its own: the game runs in real time.\n' if view['mode'] else '')
                 + ('Control check, what each control changed on screen:\n' + '\n'.join(view['probes']) + '\n'
                    if view['probes'] else '')
                 + ('Lessons from earlier runs: ' + ' | '.join(view['lessons'][-3:]) + '\n' if view['lessons'] else '')

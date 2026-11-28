@@ -203,7 +203,6 @@ actions = play(agent, 3.0, start=1.4, color=(200, 200, 200))
 assert 'analyst wrote the note (scene)' in texts(agent), texts(agent)
 assert any(a.tool == 'press_key' for a in actions), actions
 assert agent.memory['probes'] == ['Q: not seen in these situations: alone; try it in others'], agent.memory['probes']
-assert agent.memory['mode'] == 'turn-based', agent.memory['mode']   # the screen did not move on its own
 assert agent.first_play_delay is not None and agent.first_play_delay < 2, agent.first_play_delay
 print('analyst ok')
 
@@ -224,7 +223,7 @@ agent._probe_summary(1.0)
 assert agent.memory['probes'] == ['Q: works (after a move to the target: 0% of the screen, 8% round the pointer changed)'], agent.memory
 agent.probe_results = {'no input': [('alone', 0.2, 0.2)], 'W': [('alone', 0.2, 0.2)]}
 agent._probe_summary(2.0)
-assert agent.memory['probes'] == ['W: unclear, the screen changes 20% on its own'] and agent.memory['mode'] == 'real-time', agent.memory
+assert agent.memory['probes'] == ['W: unclear, the screen changes 20% on its own'], agent.memory
 print('control check ok')
 
 # 8d. Two game_over states in a row end the attempt, also without a pixel scene change; one per attempt.
@@ -232,7 +231,7 @@ agent = FakeModel(lambda agent, event: {'tool': 'wait', 'params': {'duration_ms'
                                         'updates': {'state': 'game_over' if agent.last_t > 1 else 'playing'}})
 play(agent, 3.0)
 assert agent.stats['game over by state'] == 1 and len(agent.attempts) == 1 and agent.attempts[0] > 0.5, (agent.stats, agent.attempts)
-assert any(e.startswith('game over or next level: the model saw a game over twice') for e in texts(agent)), texts(agent)
+assert any(e.startswith('game over or next level: the model saw game_over and game_over after play') for e in texts(agent)), texts(agent)
 
 # 8e. The metric is an assumption: when its prediction fails, the second one takes over; direction lower ranks
 #     a falling number as gain; a game waiting for input gets no controllers.
@@ -247,10 +246,53 @@ play(agent, 3.0, start=1.4, color=(200, 200, 200))
 assert agent.memory['metric_i'] == 1 and agent.stats['metric switches'] >= 1, (agent.memory['metric_i'], texts(agent))   # each new note renews the assumptions
 assert agent.gain({'readings': [(0, 50.0), (60, 20.0)]}) == 30.0, agent.gain({'readings': [(0, 50.0), (60, 20.0)]})
 autopilot.VERIFY_S = 30
-agent.memory['mode'] = 'turn-based'
-assert agent._apply({'write': 'aim'}, 5.0, None) is None and agent.writing is None
-assert agent.wake and 'no controllers here' in agent.wake, agent.wake
+agent.memory['mode'] = 'turn-based'   # only a hint: a WRITE still goes to the writer
+assert agent._apply({'write': 'aim'}, 5.0, None) is None and agent.writing == 'aim'
 print('state and metric ok')
+
+# 8f. The mode comes from idle seconds during play, rolling: a still screen while nothing is put in reads
+#     turn-based, a moving one real-time; a WRITE is never blocked.
+agent = Agent()
+for i in range(8):
+    agent.step(obs(float(i)), [])   # the base Agent's player plays skip: nothing is put in
+assert agent.memory['mode'] == 'turn-based', (agent.memory['mode'], list(agent.idle_moves))
+for i in range(8, 30):
+    agent.step(obs(float(i), red_x=5 + (7 * i) % 50), [])   # now it moves on its own
+assert agent.memory['mode'] == 'real-time', (agent.memory['mode'], list(agent.idle_moves))
+
+# 8g. One game over per attempt on every path: the state path ends it, the pixel change after it does not count.
+def states(agent, event):
+    return {'tool': 'wait', 'params': {'duration_ms': 100}, 'updates': {'state': 'playing' if agent.last_t < 1 else 'game_over'}}
+agent = FakeModel(states)
+play(agent, 2.6)
+play(agent, 2.0, start=2.6, color=(0, 0, 220))
+assert len(agent.attempts) == 1 and agent.attempts[0] > 0.5, agent.attempts
+assert agent.stats['game over by state'] == 1 and not agent.stats['game over by pixels'], agent.stats
+
+# 8h. Menu twice after playing ends the attempt (a game that returns to its menu when a run ends).
+agent = FakeModel(lambda agent, event: {'tool': 'wait', 'params': {'duration_ms': 100},
+                                        'updates': {'state': 'playing' if agent.last_t < 1.2 else 'menu'}})
+play(agent, 3.0)
+assert any('the model saw menu and menu after play' in e for e in texts(agent)), texts(agent)
+agent = FakeModel(lambda agent, event: {'tool': 'wait', 'params': {'duration_ms': 100}, 'updates': {'state': 'menu'}})
+play(agent, 2.0)
+assert not agent.attempts, agent.attempts   # a menu without play before it is no game over
+
+# 8i. Model-free: the very first screen showing again after play ends the attempt, once.
+agent = Agent()
+for i, color in enumerate([(0, 0, 0)] * 2 + [(200, 200, 200)] * 3 + [(0, 0, 0)] * 3):
+    agent.step(obs(float(i), color=color), [])
+assert agent.stats['game over by start screen'] == 1 and len(agent.attempts) == 1, (agent.stats, agent.attempts)
+
+# 8j. The checker's "dead" lets REPLACE through only with a confirmed end state.
+agent = FakeModel([{'controller': MOVE}])
+autopilot.CHECK_S = 0.6
+reading = iter(range(10, 1000, 10))
+agent.verdict = lambda view: {'verdict': 'REPLACE', 'reason': 'x', 'reading': next(reading), 'dead': True, 'state': 'playing'}
+play(agent, 2.6)
+assert not agent.verdicts['REPLACE when rising'] and agent.writing is None, agent.verdicts
+autopilot.CHECK_S = 10
+print('block A ok')
 
 # 9. Menu -> (action) -> play -> (action) -> game over -> (action) -> play: one game over, an attempt longer
 #    than 0 s, and on the way back into play the best controller restarts without the player.
