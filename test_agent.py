@@ -200,6 +200,17 @@ agent.repair_code = 'def control(frame, mem): return 1 / 0'
 play(agent, 3.0)
 assert 'ZeroDivisionError' in agent.repaired['error'] and 'repaired #1 as #2, started' in texts(agent), texts(agent)
 assert [e.get('repairs', 0) for e in agent.library] == [0, 1, 2] and agent.entry is None, agent.library
+
+# 7e. Play again after a game over seen only by the model: the best controller plays again, not a new one.
+agent = FakeModel([])
+agent._obs = obs(1.0)
+best = agent._new_entry(MOVE, 1.0)
+best.update(status='ok', readings=[(1.0, 10), (9.0, 90)], runtime=8.0)
+for state in ('playing', 'menu', 'game_over'):
+    agent._state(2.0, state, 'checker')
+assert agent.over_seen and agent.controller is None, agent.memory['states']
+agent._state(3.0, 'playing', 'player')
+assert agent.entry is best and 'controller #1 plays again' in texts(agent), texts(agent)
 print('improve ok')
 
 # 7b. A rising number is never replaced, whatever the checker says; unknown numbers neither.

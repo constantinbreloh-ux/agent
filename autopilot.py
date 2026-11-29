@@ -1146,8 +1146,11 @@ class Agent:
         states.append((round(t, 1), state, source))
         ended = ('game_over', 'menu')
         if state == 'playing':
+            resumed = self.over_seen
             self.over_seen, self.was_playing = False, True
             self._resumed(t)
+            if resumed and self.controller is None and not self.queue:   # play again after a game over the
+                self._restart_controller(t)                                # pixels missed: the best plays on
         elif (state in ended and len(states) > 1 and states[-2][1] in ended and self.was_playing
               and not self.over_seen):   # back on a menu or game-over screen after play: the run ended
             self.was_playing = False
