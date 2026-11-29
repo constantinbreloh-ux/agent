@@ -437,6 +437,51 @@ play(agent, 1.6)
 assert agent.library[-1]['kind'] == 'modules' and agent.library[-1]['status'] == 'crashed', agent.library[-1]
 print('modules ok')
 
+# 8q. Stage 3, the diagnosis on built-in symptom histories, without a model.
+def diagnosed(over_times, attempts, numbers, alive, direction='higher', causes=(), fails=None):
+    agent = Agent()
+    agent.step(obs(0.0), [])
+    t = 200.0
+    agent.over_times, agent.attempts, agent.attempt_t = list(over_times), list(attempts), t - alive
+    agent.memory['numbers'], agent.memory['causes'] = list(numbers), list(causes)
+    agent.memory['metrics'] = [{'metric': 'x', 'direction': direction, 'prediction': ''}]
+    if fails:
+        agent.patch_fails.update(fails)
+    return agent.diagnose(t, {'perceive': 1, 'survive': 1, 'progress': 1})[0]
+rising = [(185.0, 100.0), (199.0, 300.0)]
+flat = [(175.0, 100.0), (199.0, 100.0)]
+assert diagnosed([90, 120, 150, 170, 190], [30, 30, 20, 20, 10], rising, alive=10) == 'survive'   # many deaths, number rises
+assert diagnosed([], [], flat, alive=60) == 'progress'                                           # no deaths, number flat
+assert diagnosed([], [], rising, alive=60) is None                                                # lives and grows: nothing
+assert diagnosed([150, 190], [40, 10], flat, alive=40, direction='survive') == 'survive'          # survival weighs deaths double
+assert diagnosed([150, 190], [40, 10], flat, alive=40, direction='higher') == 'progress'          # points weigh a flat number double
+assert diagnosed([], [], rising, alive=10, causes=[(195.0, 'danger')]) == 'survive'              # a lesson votes
+assert diagnosed([], [], flat, alive=60, fails={'progress': 2}) == 'survive'                     # two patches failed: the other's turn
+
+# 8r. The patch loop: the blamed module gets a P patch, plays DIAGNOSE_S on trial, and goes back when its
+#     symptom did not shrink; a module switched off for a test is still blamed but not patched.
+autopilot.DIAGNOSE_S, autopilot.FLAT_S = 1, 1
+agent = FakeModel([{'write': 'play'}])
+agent.write_code = {'perceive': PERCEIVE, 'survive': SURVIVE, 'progress': PROGRESS}
+agent.variant_code = PROGRESS.replace('"x": 100', '"x": 150')
+play(agent, 4.4)
+t = texts(agent)
+assert any(e.startswith('diagnosis of #4: progress') for e in t), t        # alive, nothing read: progress
+assert any(e.startswith('patch of progress #3 -> #5') for e in t), t
+assert any(e.startswith('patch dropped: progress') for e in t) and agent.patches['dropped'] >= 1, t
+assert agent.library[4]['kind'] == 'progress' and agent.library[4]['parent'] == 3, agent.library[4]
+agent = Agent()
+agent.disabled = 'survive'
+agent.step(obs(0.0), [])
+entry = agent._new_set({'perceive': PERCEIVE, 'survive': SURVIVE, 'progress': PROGRESS}, 0.0)
+agent._start(entry, 0.0)
+assert entry['fn'].dead == {'survive': 'disabled for a test'}
+agent.over_times, agent.attempts = [5.0, 10.0, 15.0], [5.0, 5.0, 2.0]
+agent._diagnose_and_patch(types.SimpleNamespace(elapsed_s=20.0), 20.0)
+assert agent.diagnoses[-1][1] == 'survive' and not any(j['key'] == 'patch' for j in agent.jobs), agent.jobs
+autopilot.DIAGNOSE_S, autopilot.FLAT_S = 30, 30
+print('diagnosis ok')
+
 # 9. Menu -> (action) -> play -> (action) -> game over -> (action) -> play: one game over, an attempt longer
 #    than 0 s, and on the way back into play the best controller restarts without the player.
 autopilot.BEST_MIN_S = 0.5
@@ -631,8 +676,8 @@ assert agent.entry['readings'] == [(5.0, 1250.0)] and agent.memory['display_box'
 agent.entry = None
 
 agent.last_frames.extend([(i, o.image) for i in range(8)])
-FakeServer.reply = 'Lesson: a red shot hit the ship; dodge earlier'
-assert agent.analyse(o, 'lesson', agent._view(5.0)) == {'lesson': 'a red shot hit the ship; dodge earlier'}
+FakeServer.reply = 'Lesson: a red shot hit the ship; dodge earlier\nCause: hit by danger'
+assert agent.analyse(o, 'lesson', agent._view(5.0)) == {'lesson': 'a red shot hit the ship; dodge earlier', 'cause': 'danger'}
 content = FakeServer.body['messages'][1]['content']
 assert [c['type'] for c in content] == ['text'] + ['image_url'] * 6 + ['text'] and FakeServer.body['priority'] == 1, content
 FakeServer.reply = 'Type: shooter\nProgress display: 380,0,420,40\nWhat counts: money'

@@ -180,8 +180,9 @@ first; the last image is now. Reply in one line:
 Holds: yes or no - whether the screen and the numbers read agree with the prediction below'''
 
 LESSON = '''A run of a real-time browser game just ended (or a level changed). The images show the last seconds
-before it, oldest first; the last image is now. Reply in one line:
-Lesson: <what ended the run, and what to do differently next time>'''
+before it, oldest first; the last image is now. Reply in two lines:
+Lesson: <what ended the run, and what to do differently next time>
+Cause: hit by danger, overwhelmed / too slow progress, or other'''
 
 
 def parse(reply, width, height):
@@ -390,7 +391,11 @@ class Agent(AutoPilot):
 
     def vary(self, obs, entry, view):
         text, lead = f"Controller #{entry['id']} ({entry['desc']}):\n```python\n{entry['code']}```\n", self.context(obs, view)
+        if entry.get('symptom'):   # a diagnosis found this module at fault
+            text += f"What is wrong: {entry['symptom']}\n"
         old = re.search(r'^P\s*=\s*\{.*\}\s*$', entry['code'], re.M)
+        if entry.get('kind') in ('perceive', 'survive', 'progress') and not old:
+            return None   # a module is only ever patched through its P values
         if old and not entry.get('tries'):   # first a patch of its values: a few tokens instead of a whole controller
             new = re.search(r'^\s*P\s*=\s*\{.*\}', self.ask(obs, 'variant', f"P of #{entry['id']}", WRITER, text + PATCH, 150, lead=lead), re.M)
             return new and entry['code'].replace(old.group(0), new.group(0).strip())
@@ -454,5 +459,8 @@ class Agent(AutoPilot):
             reply = self.ask(obs, 'analyst', 'lesson', LESSON, 'Your reply:', 150, view['frames'][-6:-1],
                              lead=self.context(obs, view))
             lesson = re.search(r'Lesson:\s*(.+)', reply)
-            return {'lesson': (lesson.group(1) if lesson else reply).strip()[:200]}
+            cause = (re.search(r'Cause:\s*(.+)', reply) or re.search('$', '')).group(0).lower()
+            return {'lesson': (lesson.group(1) if lesson else reply).strip()[:200],
+                    'cause': 'danger' if 'hit' in cause or 'danger' in cause else
+                             'progress' if 'overwhelm' in cause or 'slow' in cause else 'other'}
         return None

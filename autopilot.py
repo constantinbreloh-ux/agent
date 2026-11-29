@@ -53,6 +53,10 @@ PROBE_BUSY = 0.05          # a screen changing this much on its own makes a cont
 VERIFY_S = 30              # the analyst tests the metric's prediction this long after the note names it
 VERIFY_FAILS = 2           # failed tests in a row before the next metric assumption is even considered
 MOVING_S = 60              # ... and only if the number read has not moved the predicted way for this long
+DIAGNOSE_S = 30            # module diagnosis at most this often; a patch plays this long before it is judged
+FLAT_S = 30                # an attempt alive this long whose number did not rise: progress is at fault
+DEATH_RATE = 1.0           # game overs per minute (over the last 2 minutes) that count as dying often
+PATCH_FAILS = 2            # patches of one module that did not help before the other module's turn
 RESTART_WAIT_S = 3         # a replayed restart gets this long to leave the start screen before the player is asked
 MODE_WINDOW = 30           # idle seconds the mode is judged on, kept rolling: a game may wait at its start
 MODE_MIN = 5               # idle seconds needed before the mode is named at all
@@ -99,10 +103,13 @@ class ModuleSet:
     makes the tick too slow is switched off and the other plays on; a failing perception stops the set.
     """
 
-    def __init__(self, parts):
+    def __init__(self, parts, disabled=None):
         self.parts = parts           # kind -> library entry
         self.movement = set(ARROWS)
         self.dead = {}               # kind -> why it was switched off in this run
+        if disabled in parts:        # a fault built in on purpose, to test that the diagnosis finds it
+            self.dead[disabled] = 'disabled for a test'
+
         self.danger = False
 
     def __call__(self, frame, mem):
@@ -152,6 +159,8 @@ def thumb(image):
 
 
 class Agent:
+    disabled = None   # a module kind switched off on purpose, to test the diagnosis (None in real play)
+
     def __init__(self):
         self.pool = ThreadPoolExecutor(1)                        # the player
         self.background = ThreadPoolExecutor(MAX_BACKGROUND)     # writer, variant, checker, analyst
@@ -232,6 +241,9 @@ class Agent:
         self.novel_t = self.display_t = self.stuck_t = self.attempt_t = 0.0
         self.recent = deque(maxlen=10)        # the player's last actions, as (tool, key) patterns
         self.restart_t, self.restart_delays = None, []
+        self.over_times, self.memory['causes'] = [], []   # when attempts ended; causes the lessons named
+        self.diag_t, self.diagnoses, self.mtrial = 0.0, [], None
+        self.patch_fails, self.patches = Counter(), Counter()
         self.resume_t = None                  # a game over waiting for play to resume, to time the restart
         self.variants, self.verdicts, self.stats = Counter(), Counter(), Counter()
         self.first_scene_t = self.first_play_delay = None
@@ -317,6 +329,8 @@ class Agent:
             except Exception as e:   # bad model reply: tell the player on its next call
                 self._wake(t, f'your last reply failed: {e!r}')
         self._collect(obs, t)
+        if self.mtrial and t >= self.mtrial['end']:
+            self._end_patch(t)
         if action is None and self.trial and t >= self.trial['end']:
             action = self._end_trial(t, image)
         probing = bool(self.probes)
@@ -424,6 +438,10 @@ class Agent:
         if self.verify_t is not None and t >= self.verify_t and self.metric() and self._job(
                 'analyst:verify', 'analyst', self.analyse, obs, 'verify', metric_i=m['metric_i']):
             self.verify_t = None
+        if (e and e.get('kind') == 'modules' and not self.mtrial and t - self.diag_t >= DIAGNOSE_S
+                and self.runtime(e, t) >= DIAGNOSE_S):
+            self.diag_t = t
+            self._diagnose_and_patch(obs, t)
         plan = m['plan']
         if plan and all(g['done'] for g in plan):
             self._job('planner', 'planner', self.plan, obs)   # all reached: plan the next steps
@@ -575,6 +593,8 @@ class Agent:
     def _got_analyst_lesson(self, job, result, here, obs, t):
         if result and result.get('lesson'):
             self.memory['lessons'].append(result['lesson'])
+        if result and result.get('cause'):
+            self.memory['causes'].append((t, result['cause']))   # danger / progress / other: votes in the diagnosis
 
     # --- the player's decisions ---
 
@@ -649,8 +669,11 @@ class Agent:
         parts = {kind: self._new_entry(code, t, scene=scene, goal=goal, kind=kind) for kind, code in codes.items()}
         for part in parts.values():
             part['status'] = 'part'
+        return self._set_of(parts, scene, goal)
+
+    def _set_of(self, parts, scene=None, goal=None, parent=None):
         entry = {'id': len(self.library) + 1, 'scene': self.scene_id if scene is None else scene, 'kind': 'modules',
-                 'parts': {kind: part['id'] for kind, part in parts.items()}, 'parent': None, 'goal': goal,
+                 'parts': {kind: part['id'] for kind, part in parts.items()}, 'parent': parent, 'goal': goal,
                  'code': '\n'.join(part['code'] for part in parts.values()),
                  'desc': ' + '.join(f"{kind} #{part['id']}" for kind, part in parts.items()),
                  'runtime': 0.0, 'readings': [], 'status': 'new', 'reason': ''}
@@ -690,7 +713,7 @@ class Agent:
         if self.entry is not entry:
             self._stop(t, 'ok', f"replaced by #{entry['id']}")
         if entry.get('kind') == 'modules':   # every start gives switched-off modules a fresh chance
-            entry['fn'] = ModuleSet({kind: self.library[i - 1] for kind, i in entry['parts'].items()})
+            entry['fn'] = ModuleSet({kind: self.library[i - 1] for kind, i in entry['parts'].items()}, self.disabled)
         self.controller, self.entry, self.controller_mem = entry['fn'], entry, {}
         self._bump()
         self.play_scenes.add(self.scene_id)
@@ -734,6 +757,99 @@ class Agent:
             return None
         return Action(choice['tool'], choice.get('params') or {})
 
+    def symptoms(self, t):
+        """(dying, flat, why): how strongly the measurements point at survive and at progress."""
+        recent = [o for o in self.over_times if o >= t - 120]
+        rate = len(recent) / (min(max(t, 1), 120) / 60)
+        short = len(self.attempts) >= 2 and self.attempts[-1] < sum(self.attempts) / len(self.attempts)
+        dying = float(rate >= DEATH_RATE or short)
+        alive = t - self.attempt_t
+        numbers = [(s, v) for s, v in self.memory['numbers'] if s >= t - FLAT_S]
+        rise = self.window_gain(numbers, t - FLAT_S, t)
+        flat = 0.0 if alive < FLAT_S else 0.5 if rise is None else float(rise <= 0)   # nothing read: half a vote
+        direction = (self.metric() or {}).get('direction')
+        if direction == 'survive':
+            dying *= 2
+        elif direction in ('higher', 'lower'):
+            flat *= 2
+        for when, cause in self.memory['causes']:
+            if when > t - DIAGNOSE_S:   # lessons since the last diagnosis vote too
+                dying += cause == 'danger'
+                flat += cause == 'progress'
+        why = (f'{rate:.1f} game overs/min' + (', the last attempt shorter than the average' if short else '')
+               + f'; alive {alive:.0f} s, number ' + ('not read' if rise is None else f'{rise:+.0f}/min'))
+        return dying, flat, why
+
+    def diagnose(self, t, parts):
+        """Which module is at fault: survive if the agent dies often, progress if it lives but its number stays
+        flat; the metric's direction doubles the side that matters. Two patches of one module that did not help
+        give the other module its turn. Returns (kind or None, why)."""
+        dying, flat, why = self.symptoms(t)
+        kind = 'survive' if dying > flat else 'progress' if flat > dying else None
+        if kind and kind not in parts:
+            kind = 'progress' if kind == 'survive' else 'survive'
+            kind = kind if kind in parts else None
+        other = {'survive': 'progress', 'progress': 'survive'}.get(kind)
+        if kind and self.patch_fails[kind] >= PATCH_FAILS and other in parts:
+            self.patch_fails[kind], kind = 0, other
+            why += f'; two patches did not help, so {other} has its turn'
+        return kind, why
+
+    def _diagnose_and_patch(self, obs, t):
+        e = self.entry
+        parts = {kind: self.library[i - 1] for kind, i in e['parts'].items()}
+        kind, why = self.diagnose(t, parts)
+        self.diagnoses.append((round(t), kind, why))
+        self.events.append((t, f'diagnosis of #{e["id"]}: {kind or "no module"} ({why})'))
+        if kind is None or kind in e['fn'].dead:   # nothing to blame, or a module that does not run
+            return
+        part = parts[kind]
+        symptom = ('it dies often: ' if kind == 'survive' else 'its number does not grow: ') + why
+        self._job('patch', 'variant', self.vary, obs, {'id': part['id'], 'desc': part['desc'], 'code': part['code'],
+                                                       'tries': 0, 'kind': kind, 'symptom': symptom},
+                  entry=e['id'], kind=kind)
+
+    def _measure_symptom(self, kind, start, end):
+        """Smaller is better: game overs per minute for survive, minus the number's gain per minute for progress."""
+        if kind == 'survive':
+            return sum(start <= o < end for o in self.over_times) * 60 / max(end - start, 1)
+        gain = self.window_gain(self.memory['numbers'], start, end)
+        return None if gain is None else -gain
+
+    def _got_patch(self, job, code, here, obs, t):
+        old = self.entry
+        if not code or not old or old['id'] != job['entry'] or not here:
+            return
+        kind = job['kind']
+        parts = {k: self.library[i - 1] for k, i in old['parts'].items()}
+        part = self._new_entry(code, t, parent=parts[kind]['id'], kind=kind)
+        part['status'] = 'part'
+        parts[kind] = part
+        patched = self._set_of(parts, parent=old['id'], goal=f'{kind} patched')
+        self.mtrial = {'set': patched, 'old': old, 'kind': kind, 'start': t, 'end': t + DIAGNOSE_S,
+                       'before': self._measure_symptom(kind, t - 2 * DIAGNOSE_S, t)}
+        self._start(patched, t)
+        self.events.append((t, f"patch of {kind} #{part['parent']} -> #{part['id']}: set #{patched['id']} on trial"))
+
+    def _end_patch(self, t):
+        trial, self.mtrial = self.mtrial, None
+        before, after = trial['before'], self._measure_symptom(trial['kind'], trial['start'], t)
+        better = after is not None and (before is None or after < before)
+        self.diagnoses.append((round(t), trial['kind'], f'patch {"kept" if better else "dropped"}: {before} -> {after}'))
+        if better:
+            self.patches['kept'] += 1
+            self.patch_fails[trial['kind']] = 0
+            self.events.append((t, f"patch kept: {trial['kind']} symptom {before} -> {after}"))
+            return
+        self.patches['dropped'] += 1
+        self.patch_fails[trial['kind']] += 1
+        self.events.append((t, f"patch dropped: {trial['kind']} symptom {before} -> {after}"))
+        if self.entry is trial['set']:
+            self._stop(t, f"worse than #{trial['old']['id']}", f'symptom {before} -> {after}')
+            self._start(trial['old'], t)
+        else:
+            trial['set']['status'] = f"worse than #{trial['old']['id']}"
+
     def _module_report(self, t):
         fn = self.controller
         self.stats['module ticks'] += 1
@@ -741,7 +857,9 @@ class Agent:
         for kind, why in fn.dead.items():
             part = self.library[self.entry['parts'][kind] - 1]
             if part['status'] == 'part':
-                part['status'], part['reason'] = ('too slow' if why.startswith('too slow') else 'crashed'), why
+                part['status'] = ('too slow' if why.startswith('too slow') else 'disabled' if why.startswith('disabled')
+                                  else 'crashed')
+                part['reason'] = why
                 self.events.append((t, f"{kind} #{part['id']} switched off ({why}); the rest of #{self.entry['id']} plays on"))
 
     def _start_trial(self, code, t):
@@ -973,6 +1091,7 @@ class Agent:
         ended = t - self.attempt_t        # measured before the next attempt's clock starts
         self.over_seen = True
         self.attempts.append(ended)
+        self.over_times.append(t)
         self.attempt_t = self.restart_t = self.resume_t = t
         self.stats[f'game over by {source}'] += 1
         replay = self.exits.get(self.scene_id) or (self.start_exit if self.on_start else [])

@@ -9,6 +9,9 @@ PLAY_SECONDS = 120             # per game; in the competition a game runs for 10
 # Overfitting test: the same facts in other words. Note, mode and metric should come out the same; if they do
 # not, the agent depends on how a brief is phrased rather than on what it says. A run of its own: REWORD = True.
 REWORD = False
+# Fault test of the diagnosis: switch one module off on purpose ('survive' or 'progress'); the diagnosis must blame
+# it. None in normal runs.
+DISABLE = None
 REWORDED = {
     'asteroid_capitalist': {
         'description': 'Shoot down the ships that compete with you and survive the journey back through a solar '
@@ -27,6 +30,7 @@ REWORDED = {
 if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
     specs = json.load(open(harness / 'games.json'))['games']
     agent = Agent()
+    agent.disabled = DISABLE
     Agent.replies.clear()
     screen = display(HTML('<i>Starting...</i>'), display_id=True)
     status = display(HTML(''), display_id=True)
@@ -124,6 +128,8 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                         [r for r in replies if r[5] == 'variant' and not r[1].startswith('variant: P of')])],
                 'modules (id, kind, status, s)': [(e['id'], e['kind'], e['status'], round(agent.runtime(e, obs.elapsed_s)))
                                                   for e in agent.library if e.get('kind', 'controller') != 'controller'],
+                'disabled on purpose': DISABLE,
+                'diagnoses (s, module, why)': agent.diagnoses, 'patches': dict(agent.patches),
                 'danger share': round(agent.stats['danger ticks'] / agent.stats['module ticks'], 2)
                 if agent.stats['module ticks'] else None,
                 'game over per min': round(len(agent.attempts) / max(obs.elapsed_s / 60, 1e-9), 2),
