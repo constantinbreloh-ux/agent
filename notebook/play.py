@@ -1,4 +1,5 @@
 # Plays the sample games here, one Agent for all as in the competition, and prints a measurement row per game.
+import re
 import statistics
 from collections import Counter
 from IPython.display import HTML, Image as Frame, display
@@ -133,6 +134,10 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 'danger share': round(agent.stats['danger ticks'] / agent.stats['module ticks'], 2)
                 if agent.stats['module ticks'] else None,
                 'game over per min': round(len(agent.attempts) / max(obs.elapsed_s / 60, 1e-9), 2),
+                'controller share': round(sum(v for k, v in tools_used.items() if k.startswith('controller')) / max(turns, 1), 2),
+                'controller stops per min': round(len(agent.stops) / max(obs.elapsed_s / 60, 1e-9), 2),
+                'stop reasons': dict(Counter(f"{status}: {re.sub(r'[#0-9.]+', '#', reason)[:40]}"
+                                             for _, status, reason in agent.stops).most_common(8)),
                 'variants': dict(agent.variants), 'display box': agent.memory.get('display_box'),
                 'display ticks like a clock': agent.ticking,
                 'probes': agent.memory.get('probes'), 'note': agent.memory.get('note'),

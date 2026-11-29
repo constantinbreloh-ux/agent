@@ -482,6 +482,45 @@ assert agent.diagnoses[-1][1] == 'survive' and not any(j['key'] == 'patch' for j
 autopilot.DIAGNOSE_S, autopilot.FLAT_S = 30, 30
 print('diagnosis ok')
 
+# 8s. Fixes after runs 18-20: the control check never stops a controller (it waits), keeps a time budget, and
+#     tries more situations only for keys that showed nothing alone; one slow first tick does not stop a module,
+#     slow ticks over time do; every controller stop is logged with its reason.
+agent = FakeModel([{'controller': MOVE}])
+play(agent, 0.8)
+plan = [('no input', None, None), ('Q', {'tool': 'press_key', 'params': {'key': 'q'}}, (10, 10))]
+agent._got_analyst_probe(None, {'probe': plan}, True, None, 0.8)
+assert agent.entry is agent.library[0] and agent.pending_probes and not agent.probes, (agent.entry, agent.probes)
+agent._stop(1.0, 'ok', 'test')
+agent.replies = []   # the player stays quiet
+play(agent, 1.0, start=1.0)
+assert agent.probes or agent.memory['probes'], (agent.pending_probes, agent.probes)   # started once nothing played
+assert agent.stops and agent.stops[0][1:] == ('ok', 'test'), agent.stops
+
+agent = Agent()
+agent.step(obs(0.0), [])
+autopilot.PROBE_BUDGET_S = 0.5
+agent._got_analyst_probe(None, {'probe': plan + [('W', {'tool': 'press_key', 'params': {'key': 'w'}}, None)] * 5}, True, None, 0.0)
+for i in range(1, 10):
+    agent.step(obs(0.2 * i), [])
+assert not agent.probes and agent.memory['probes'] is not None and len(agent.probe_results) < 3, agent.probe_results
+autopilot.PROBE_BUDGET_S = 10
+agent.probe_results = {'no input': [('alone', 0.0, 0.0)], 'Q': [('alone', 0.2, 0.2)]}
+agent.probes = [{'label': 'Q', 'situation': 'after a move to the target', 'prep': None, 'action': None}]
+agent.probe_t0 = 0.0
+agent._probe(1.0, Image.new('RGB', (64, 48)))
+assert not agent.probes and agent.memory['probes'][0].startswith('Q: works (alone'), agent.memory['probes']
+
+agent = Agent()
+agent.step(obs(0.0), [])
+SLOW_START = '# perceive: warms up\nP = {}\nimport time\ndef perceive(frame, mem):\n    mem["n"] = mem.get("n", 0) + 1\n    if mem["n"] == 1: time.sleep(0.3)\n    return {}'
+SLOW = '# progress: slow\nP = {}\nimport time\ndef control(frame, mem, world):\n    time.sleep(0.15)\n    return {"keys": ["Space"]}'
+entry = agent._new_set({'perceive': SLOW_START, 'survive': SURVIVE, 'progress': SLOW}, 0.0)
+mem = {}
+for _ in range(5):
+    entry['fn'](None, mem)
+assert entry['fn'].dead == {'progress': 'too slow (0.15 s)'}, entry['fn'].dead   # the 0.3 s warm-up tick did not count
+print('fixes ok')
+
 # 9. Menu -> (action) -> play -> (action) -> game over -> (action) -> play: one game over, an attempt longer
 #    than 0 s, and on the way back into play the best controller restarts without the player.
 autopilot.BEST_MIN_S = 0.5

@@ -85,7 +85,8 @@ Write these python blocks, in this order:
 P = {"me": [80, 200, 80], "danger": [200, 60, 60], "tolerance": 50}
 def perceive(frame, mem):
     # frame: numpy uint8 array (1000, 1000, 3), RGB: the screen on the 0-999 grid; frame[y, x] is grid point (x, y).
-    # np.argwhere returns (y, x). Return what is where, as grid positions, e.g.
+    # np.argwhere returns (y, x). For speed, search small = frame[::2, ::2] with color masks and multiply the
+    # positions you find by 2. Return what is where, as grid positions, e.g.
     # {"me": (x, y) or None, "dangers": [(x, y), ...], "targets": [(x, y), ...], "items": [(x, y), ...]}
     ...
 ```

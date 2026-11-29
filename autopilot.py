@@ -26,6 +26,7 @@ them and the conductor replays them; a play screen that shows again restarts its
 import io
 import json
 import re
+import statistics
 import time
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
@@ -49,6 +50,7 @@ PROBE_WAIT = 4             # decision points (200 ms) to watch after each contro
 PROBE_PREP = 2             # decision points to wait after the move or click that sets up a situation
 PROBE_EFFECT = 0.01        # a control works if it changes this much more of the screen (or of the area round
                            # the pointer) than the screen changes on its own
+PROBE_BUDGET_S = 10        # the whole control check, at most: it must not eat play time
 PROBE_BUSY = 0.05          # a screen changing this much on its own makes a control's effect unclear
 VERIFY_S = 30              # the analyst tests the metric's prediction this long after the note names it
 VERIFY_FAILS = 2           # failed tests in a row before the next metric assumption is even considered
@@ -107,6 +109,7 @@ class ModuleSet:
         self.parts = parts           # kind -> library entry
         self.movement = set(ARROWS)
         self.dead = {}               # kind -> why it was switched off in this run
+        self.calls, self.times, self.totals = 0, {}, deque(maxlen=5)   # tick times, the first call left out
         if disabled in parts:        # a fault built in on purpose, to test that the diagnosis finds it
             self.dead[disabled] = 'disabled for a test'
 
@@ -130,12 +133,19 @@ class ModuleSet:
                     out[kind] = run(kind, world)
                 except Exception as e:
                     self.dead[kind] = f'crashed: {e!r}'
-        if sum(took.values()) > CONTROLLER_MAX_S:
-            slowest = max(took, key=took.get)
+        self.calls += 1
+        if self.calls > 1:   # the first call warms numpy and the caches up: one slow tick is not judged
+            for kind, spent in took.items():
+                self.times.setdefault(kind, deque(maxlen=5)).append(spent)
+            self.totals.append(sum(took.values()))
+        if len(self.totals) >= 3 and statistics.median(self.totals) > CONTROLLER_MAX_S:   # slow over several ticks
+            medians = {kind: statistics.median(v) for kind, v in self.times.items() if kind not in self.dead}
+            slowest = max(medians, key=medians.get)
             if slowest == 'perceive':
-                raise TimeoutError(f"perception too slow ({took['perceive']:.2f} s)")
-            self.dead[slowest] = f'too slow ({took[slowest]:.2f} s)'
+                raise TimeoutError(f"perception too slow ({medians['perceive']:.2f} s)")
+            self.dead[slowest] = f'too slow ({medians[slowest]:.2f} s)'
             out.pop(slowest, None)
+            self.totals.clear()
         if not any(k in self.parts and k not in self.dead for k in ('survive', 'progress')):
             mem['handoff'] = 'all modules failed: ' + '; '.join(f'{k} {why}' for k, why in self.dead.items())
             return None
@@ -242,7 +252,8 @@ class Agent:
         self.recent = deque(maxlen=10)        # the player's last actions, as (tool, key) patterns
         self.restart_t, self.restart_delays = None, []
         self.over_times, self.memory['causes'] = [], []   # when attempts ended; causes the lessons named
-        self.diag_t, self.diagnoses, self.mtrial = 0.0, [], None
+        self.diag_t, self.diagnoses, self.mtrial, self.modules_t = 0.0, [], None, None
+        self.stops = []                       # (game time, status, reason) whenever a controller stopped
         self.patch_fails, self.patches = Counter(), Counter()
         self.resume_t = None                  # a game over waiting for play to resume, to time the restart
         self.variants, self.verdicts, self.stats = Counter(), Counter(), Counter()
@@ -250,6 +261,7 @@ class Agent:
         self.epoch = self.hard_epoch = 0      # the decision counter; its last rise not caused by a game over
         self.memory['plan'], self.plan_t = [], 0.0
         self.probe_keys, self.used_keys = [], Counter()   # keys the control check tried / keys played outside it
+        self.pending_probes, self.probe_t0 = [], 0.0
         self.probe_results = {}               # control label -> [(situation, screen share, share round the pointer)]
         self.memory.update(metrics=[], metric_i=0, mode=None, states=[])
         self.verify_t, self.over_seen, self.was_playing = None, False, False
@@ -333,6 +345,8 @@ class Agent:
             self._end_patch(t)
         if action is None and self.trial and t >= self.trial['end']:
             action = self._end_trial(t, image)
+        if self.pending_probes and not self.controller and not self.queue and not self.probes:
+            self._start_probes(t)
         probing = bool(self.probes)
         if action is None and self.probes:
             action = self._probe(t, image)
@@ -439,7 +453,7 @@ class Agent:
                 'analyst:verify', 'analyst', self.analyse, obs, 'verify', metric_i=m['metric_i']):
             self.verify_t = None
         if (e and e.get('kind') == 'modules' and not self.mtrial and t - self.diag_t >= DIAGNOSE_S
-                and self.runtime(e, t) >= DIAGNOSE_S):
+                and t - self.modules_t >= DIAGNOSE_S):   # game time with modules, not one set's run time
             self.diag_t = t
             self._diagnose_and_patch(obs, t)
         plan = m['plan']
@@ -545,23 +559,30 @@ class Agent:
                 self.events.append((t, f"subgoal {number} reached: {self.memory['plan'][number - 1]['goal'][:60]}"))
 
     def _got_analyst_probe(self, job, result, here, obs, t):
+        """The control check never stops a controller: it waits until none plays (and is dropped if one starts)."""
         if result and here and len(result.get('probe', [])) > 1:
-            self._stop(t, 'ok', 'paused for the control check')
-            self.probes = []
+            plan = []
             for label, action, *at in result['probe']:
                 act = action and Action(action['tool'], action.get('params') or {})
-                self.probes.append({'label': label, 'action': act, 'situation': 'alone', 'prep': None})
+                plan.append({'label': label, 'action': act, 'situation': 'alone', 'prep': None})
                 at = at[0] if at else None
                 if act and at and act.tool not in ('click', 'move', 'drag', 'scroll'):
-                    # a key may act only where the pointer is or on what is selected: try it there too
+                    # a key may act only where the pointer is or on what is selected: try it there too, but only
+                    # if alone it showed nothing (skipped in _probe otherwise)
                     xy = {'x': at[0], 'y': at[1]}
-                    self.probes += [{'label': label, 'action': act, 'situation': 'after a move to the target',
+                    plan += [{'label': label, 'action': act, 'situation': 'after a move to the target',
                                      'prep': Action('move', dict(xy)), 'at': at},
                                     {'label': label, 'action': act, 'situation': 'after a click on the target',
                                      'prep': Action('click', dict(xy)), 'at': at}]
-            self.queue, self.memory['probes'], self.probe_results = [], [], {}
-            self.probe_keys = list({p['label']: self.keys_of(p['action']) for p in self.probes if p['action']}.items())
-            self._bump()
+            self.probe_keys = list({p['label']: self.keys_of(p['action']) for p in plan if p['action']}.items())
+            self.pending_probes = plan
+            if not self.controller:
+                self._start_probes(t)
+
+    def _start_probes(self, t):
+        self.probes, self.pending_probes, self.probe_t0 = self.pending_probes, [], t
+        self.queue, self.memory['probes'], self.probe_results = [], [], {}
+        self._bump()
 
     def _got_analyst_verify(self, job, result, here, obs, t):
         """Switching the metric is costly when wrong, and the test is noisy: switch only after VERIFY_FAILS failed
@@ -712,6 +733,12 @@ class Agent:
     def _start(self, entry, t):
         if self.entry is not entry:
             self._stop(t, 'ok', f"replaced by #{entry['id']}")
+        if self.probes:   # a controller has priority over the control check: keep what it found so far
+            self.probes = []
+            self._probe_summary(t)
+        self.pending_probes = []
+        if entry.get('kind') == 'modules' and self.modules_t is None:
+            self.modules_t = t
         if entry.get('kind') == 'modules':   # every start gives switched-off modules a fresh chance
             entry['fn'] = ModuleSet({kind: self.library[i - 1] for kind, i in entry['parts'].items()}, self.disabled)
         self.controller, self.entry, self.controller_mem = entry['fn'], entry, {}
@@ -723,6 +750,7 @@ class Agent:
     def _stop(self, t, status, reason, wake=None):
         e = self.entry
         if e:
+            self.stops.append((round(t, 1), status, str(reason)[:50]))
             e['runtime'] = self.runtime(e, t)
             e['status'], e['reason'] = status, reason
             if status == 'ok' and e.get('stuck'):
@@ -892,7 +920,17 @@ class Agent:
 
     # --- control check ---
 
+    def _probe_works(self, label):
+        own = next((rs[0][1] for lb, rs in self.probe_results.items() if lb.startswith('no input')), 0.0)
+        return any(max(r[1], r[2]) - own >= PROBE_EFFECT for r in self.probe_results.get(label, []))
+
     def _probe(self, t, image):
+        while self.probes and self.probes[0]['situation'] != 'alone' and self._probe_works(self.probes[0]['label']):
+            self.probes.pop(0)   # it already works alone: no further situations needed
+        if not self.probes or t - self.probe_t0 > PROBE_BUDGET_S:
+            self.probes = []
+            self._probe_summary(t)
+            return None
         small = np.asarray(image.convert('L').resize((100, 100), Image.NEAREST), np.float32)
         probe = self.probes[0]
         if probe['prep'] is not None and 'prepped' not in probe:   # set up the situation first
