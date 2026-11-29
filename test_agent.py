@@ -40,7 +40,7 @@ class FakeModel(Agent):
     """Every role answers from the test: player replies (a list or a function), the others from attributes."""
     def __init__(self, replies):
         self.replies, self.seen = (replies if callable(replies) else list(replies)), []
-        self.write_code = self.variant_code = self.verdict = None
+        self.write_code = self.variant_code = self.repair_code = self.verdict = self.varied = self.repaired = None
         self.note = self.probe_plan = self.planned = self.metrics = None
         self.holds = True
         self.reached = []
@@ -59,7 +59,12 @@ class FakeModel(Agent):
         return self.write_code
 
     def vary(self, obs, entry, view):
+        self.varied = entry
         return self.variant_code
+
+    def repair(self, obs, entry, view):
+        self.repaired = entry
+        return self.repair_code
 
     def check(self, obs, view):
         return self.verdict(view) if callable(self.verdict) else self.verdict
@@ -166,18 +171,36 @@ assert agent.library and agent.library[0]['status'] == 'stored' and agent.contro
 print('stored ok')
 
 # 7. Stage 2, the checker: every CHECK_S while a controller plays. Its REPLACE goes through only once the number
-#    read stayed the same between two checks (the first, with one reading, is overruled); then the writer gets a
-#    goal and its controller takes over.
+#    read stayed the same between two checks (the first, with one reading, is overruled); then the controller is
+#    improved: an edit with the checker's reason plays as a trial against it.
 autopilot.CHECK_S = 1
 agent = FakeModel([{'controller': 'def control(frame, mem): return {"tool": "hold_keys", "params": {"keys": ["", "a"], "duration_ms": 200}}'}])
 agent.verdict = {'verdict': 'REPLACE', 'reason': 'it never aims', 'reading': 5.0}
-agent.write_code, agent.write_s = MOVE, 0.3
+agent.variant_code = MOVE
 actions = play(agent, 3.4)
 held = [a for a in actions if a.tool == 'hold_keys']
 assert held and all(a.params['keys'] == ['a'] for a in held), actions   # empty key dropped
 assert any(e.startswith('checker on #1: REPLACE') for e in texts(agent)), texts(agent)
 assert agent.verdicts['REPLACE overruled'] >= 1 and agent.verdicts['REPLACE when flat or falling'] >= 1, agent.verdicts
-assert agent.entry is agent.library[1] and agent.library[1]['goal'] == 'replace #1: it never aims', agent.library
+assert 'improving #1: it never aims' in texts(agent) and agent.varied['symptom'] == 'it never aims', texts(agent)
+assert agent.entry is agent.library[1] and agent.library[1]['parent'] == 1 and agent.writing is None, agent.library
+
+# 7a. An edit that crashes hands back to its parent; after EDIT_FAILS such edits the controller is written anew.
+agent = FakeModel([{'controller': MOVE}])
+agent.verdict = {'verdict': 'REPLACE', 'reason': 'it never aims', 'reading': 5.0}
+agent.variant_code, agent.write_code = 'def control(frame, mem): return 1 / 0', MOVE
+play(agent, 6.0)
+assert 'variant #2 crashed (ZeroDivisionError' in ' '.join(texts(agent)) and agent.library[1]['status'] == 'crashed', texts(agent)
+assert (agent.writing or '').startswith('replace #1') or any("writer's" in e for e in texts(agent)), texts(agent)
+assert agent._edit_fails(agent.library[0]) == 2 and agent.repaired is None, agent.library
+
+# 7d. A controller that crashes on its own is repaired with its error, at most REPAIRS times.
+agent = FakeModel([{'controller': 'def control(frame, mem): return 1 / 0'}])
+agent.repair_code = 'def control(frame, mem): return 1 / 0'
+play(agent, 3.0)
+assert 'ZeroDivisionError' in agent.repaired['error'] and 'repaired #1 as #2, started' in texts(agent), texts(agent)
+assert [e.get('repairs', 0) for e in agent.library] == [0, 1, 2] and agent.entry is None, agent.library
+print('improve ok')
 
 # 7b. A rising number is never replaced, whatever the checker says; unknown numbers neither.
 reading = iter(range(10, 1000, 10))
@@ -722,11 +745,10 @@ assert [c['type'] for c in content] == ['text'] + ['image_url'] * 6 + ['text'] a
 FakeServer.reply = 'Type: shooter\nProgress display: 380,0,420,40\nWhat counts: money'
 assert agent.analyse(o, 'note', agent._view(5.0)) == {'note': FakeServer.reply, 'display_box': (380, 0, 420, 40), 'metrics': []}
 FakeServer.reply = '```python\n# skill: aim\ndef control(frame, mem): return None\n```'
-assert agent.write(o, 'aim at ships', agent._view(5.0)).startswith('# skill: aim') and FakeServer.body['max_tokens'] == 1800
-FakeServer.reply = ('```python\n# perceive: finds me\nP = {}\ndef perceive(frame, mem): return {}\n```\n'
-                    '```python\n# progress: fires\nP = {}\ndef control(frame, mem, world): return {"keys": ["Space"]}\n```')
-written = agent.write(o, 'fire', agent._view(5.0))
-assert set(written) == {'perceive', 'progress'} and written['progress'].startswith('# progress: fires'), written
+assert agent.write(o, 'aim at ships', agent._view(5.0)).startswith('# skill: aim') and FakeServer.body['max_tokens'] == 1500
+assert 'perceive' not in FakeServer.body['messages'][0]['content']   # real time: one controller, no modules
+assert agent.repair(o, {'id': 2, 'desc': 'aim', 'code': 'x', 'error': 'ValueError()'}, agent._view(5.0)).startswith('# skill: aim')
+assert 'Error: ValueError()' in FakeServer.body['messages'][1]['content'][-1]['text']
 assert gemma.modules_of('```python\n# progress: x\ndef control(f, m, w): pass\n```') is None   # no perception
 agent.memory['mode'] = 'turn-based'
 FakeServer.reply = '```python\n# skill: step\ndef control(frame, mem): return None\n```'

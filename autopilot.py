@@ -69,6 +69,8 @@ START_MATCH = 0.03         # the start screen shows again if fewer than this sha
 START_LEFT = 0.10          # ... once the screen had differed from it by more than this share, so a menu that is a
                            # small overlay on the play field does not read as game over during play
 REPLAY_GAP_S = 0.6         # between replayed restart actions
+EDIT_FAILS = 2             # improvements of one controller that did worse in a row before one is written anew
+REPAIRS = 2                # a controller that crashes is fixed this often, then given up
 VARY_AFTER_S = 20          # a controller running this long gets a variant tried
 TRIAL_S = 25               # how long a variant plays before it is compared with its parent (3 checker readings)
 BEST_MIN_S = 5             # a controller must have played this long to be restarted as the best
@@ -198,6 +200,10 @@ class Agent:
 
     def vary(self, obs, entry, view):
         """The variant writer: code of a variant of `entry` (id, desc, code) that should do better, or None."""
+        return None
+
+    def repair(self, obs, entry, view):
+        """The repairer: `entry` (id, desc, code, error) with only the cause of its crash fixed, or None."""
         return None
 
     def check(self, obs, view):
@@ -525,9 +531,38 @@ class Agent:
             self.verdicts['REPLACE overruled'] += 1
         self.verdicts[f'{kind} when {trend}'] += 1
         self.events.append((t, f"checker on #{job['entry']}: {kind} ({verdict.get('reason', '')[:80]})"))
-        if kind == 'REPLACE' and self.entry is entry and self.writing is None:
-            self.writing = f"replace #{job['entry']}: {verdict.get('reason', '')}"
-            self._job('writer', 'writer', self.write, obs, self.writing)
+        if kind == 'REPLACE' and self.entry is entry and self.writing is None and not self.trial:
+            reason = verdict.get('reason', '')
+            # improve the controller that plays rather than write a new one; anew only after EDIT_FAILS worse edits
+            if entry.get('kind', 'controller') == 'controller' and self._edit_fails(entry) < EDIT_FAILS:
+                if self._job('variant', 'variant', self.vary, obs, {'id': entry['id'], 'desc': entry['desc'],
+                             'code': entry['code'], 'tries': 1, 'symptom': reason}, entry=entry['id']):
+                    self.events.append((t, f"improving #{entry['id']}: {reason[:80]}"))
+            else:
+                self.writing = f"replace #{job['entry']}: {reason}"
+                self._job('writer', 'writer', self.write, obs, self.writing)
+
+    def _edit_fails(self, entry):
+        """Edits of `entry` that played worse than it or crashed."""
+        return sum(x['parent'] == entry['id'] and (x['status'].startswith('worse') or x['status'] == 'crashed')
+                   for x in self.library)
+
+    def _got_repair(self, job, code, here, obs, t):
+        old = self.library[job['entry'] - 1]
+        if not code:
+            return
+        try:
+            entry = self._new_entry(code, t, scene=job['scene'], parent=old['id'], goal=old.get('goal'))
+        except Exception as e:
+            self.events.append((t, f"repair of #{old['id']} failed to load: {e!r}"))
+            return
+        entry['repairs'] = old.get('repairs', 0) + 1
+        if here and not self.trial and self.controller is None:
+            self._start(entry, t)
+            self.events.append((t, f"repaired #{old['id']} as #{entry['id']}, started"))
+        else:
+            entry['status'] = 'stored'
+            self.events.append((t, f"repaired #{old['id']} as #{entry['id']}, stored"))
 
     def _got_analyst_note(self, job, result, here, obs, t):
         if not result:
@@ -771,7 +806,17 @@ class Agent:
                     and isinstance(v, list) else v for k, v in d.items()})
                 choice['params'] = to_pixels(choice.get('params') or {}, *image.size)
         except Exception as e:
+            crashed, trial = self.entry, self.trial
+            if trial and trial['entry'] is crashed:   # a crashing edit: its parent worked, so it plays on
+                self.trial = None
+                self._stop(t, 'crashed', repr(e))
+                self.events.append((t, f"variant #{crashed['id']} crashed ({e!r:.80}): back to #{trial['parent']['id']}"))
+                self._start(trial['parent'], t)
+                return self._run_controller(t, image)
             self._stop(t, 'crashed', repr(e), wake=f'controller crashed: {e!r}')
+            if crashed.get('kind', 'controller') == 'controller' and crashed.get('repairs', 0) < REPAIRS:
+                self._job('repair', 'writer', self.repair, self._obs, {'id': crashed['id'], 'desc': crashed['desc'],
+                          'code': crashed['code'], 'error': repr(e)}, entry=crashed['id'])
             return None
         took = time.time() - start
         if isinstance(self.controller, ModuleSet):

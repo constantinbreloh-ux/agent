@@ -81,3 +81,10 @@ vLLM-Server (`--scheduling-policy priority`, Spieler priority 0, Rest 1), höchs
 Spieler (Aktion / KEEP / REUSE / WRITE: Ziel), Schreiber, Varianten-Schreiber, Prüfer (alle 10 s KEEP/REPLACE),
 Analyst (Notiz, Steuerungs-Check, Lehre). Ergebnisse tragen ihre Szene; falsche Szene → Library statt Start.
 Stufe 0: neuer Bildinhalt nur gegen die letzten 30 s. Stufe 3 (Turnier) folgt im nächsten Lauf.
+
+## Stand nach Lauf 21/22: Verbessern statt neu schreiben
+
+Module (Lauf 20/21) holten bei asteroid ~1/10 der Punkte von Version 12 (Lauf 22). Deshalb wieder ein Controller,
+der schrittweise verbessert wird: REPLACE des Prüfers → Bearbeitung mit dessen Grund (≤ ~10 Zeilen), als Probe gegen
+den alten; schlechter oder Absturz → zurück zum alten. Neu geschrieben erst nach 2 solchen Fehlschlägen.
+Ein abstürzender Controller wird mit der Fehlermeldung repariert (höchstens 2×). Menü/Neustart ist kein Ersatzgrund.

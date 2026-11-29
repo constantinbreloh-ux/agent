@@ -98,8 +98,8 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 'controller writes/min': round(len(writes) / (PLAY_SECONDS / 60), 1),
                 'attempts': len(agent.attempts) + 1, 'attempt s': [round(a) for a in agent.attempts],
                 'restart → playing s': agent.restart_delays, 'no-progress wakes': stuck,
-                'library (id, what, status, read progress/min)': [
-                    (e['id'], e['desc'][:40], e['status'], round(agent.gain(e)))
+                'library (id, from, what, status, read progress/min)': [
+                    (e['id'], e['parent'], e['desc'][:40], e['status'], round(agent.gain(e)))
                     for e in agent.library],
                 'roles': roles, 'player s alone / with others': (alone, shared),
                 'skip share while writing': round(agent.stats['skips while writing'] / agent.stats['steps while writing'], 2)

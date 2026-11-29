@@ -126,8 +126,12 @@ MODULE_WRITER = f'''You write controllers for a real-time browser game, for a te
 
 {MODULES}'''
 
-VARY = '''Below is a controller that works. Write a variant that should do clearly better at what counts, e.g.
-the same plus dodging, better aim, or a control it ignores.'''
+VARY = '''Below is the controller playing now. Improve it step by step, do not rewrite it: keep everything that
+works and change only what should make it clearly better at what counts (e.g. add dodging, better aim, a control it
+ignores, or what is wrong below), at most about 10 lines. Reply with the whole edited controller.'''
+
+REPAIR = '''Below is the controller playing now; it crashed with the error shown. Fix only the cause of that error and
+change nothing else: keep control(frame, mem) as it is. Reply with the whole fixed controller.'''
 
 PATCH = '''Below is a controller that works. Tune it to do clearly better at what counts by changing only its P
 values (colors, thresholds, distances, keys). Reply with one line only: P = {...}'''
@@ -139,7 +143,8 @@ State: <what the last image shows: menu, playing, paused, game_over, level_end o
 Dead: yes or no (the player visibly died or lost a life on these images)
 Verdict: KEEP or REPLACE
 Reason: <one line: what the controller does well or wrong, and what a better one should do>
-REPLACE only when it clearly fails at what counts; while it works, KEEP.'''
+REPLACE only when it clearly fails at what counts; while it works, KEEP. Restarting after a game over and
+clicking menus is not the controller's job: never REPLACE for that.'''
 
 PLANNER = '''You plan for a teammate who plays a strategy, puzzle or turn-based browser game in real time.
 Write 3 to 5 subgoals in order, each small enough to reach within a minute and checkable on the screen.
@@ -385,10 +390,8 @@ class Agent(AutoPilot):
         text = ((f"The controller playing now, #{playing['id']}:\n```python\n{playing['code']}```\n"
                  if playing and goal.startswith('replace') else '')
                 + f"Write a controller for this goal: {goal}")
-        if view['mode'] == 'turn-based':   # a game that waits for input keeps the single controller
-            return python_block(self.ask(obs, 'writer', goal[:60], WRITER, text, 1500, lead=self.context(obs, view)))
-        reply = self.ask(obs, 'writer', goal[:60], MODULE_WRITER, text, 1800, lead=self.context(obs, view))
-        return modules_of(reply) or python_block(reply)
+        # one controller, improved step by step: in runs 20-22 module sets scored far below it
+        return python_block(self.ask(obs, 'writer', goal[:60], WRITER, text, 1500, lead=self.context(obs, view)))
 
     def vary(self, obs, entry, view):
         text, lead = f"Controller #{entry['id']} ({entry['desc']}):\n```python\n{entry['code']}```\n", self.context(obs, view)
@@ -397,10 +400,15 @@ class Agent(AutoPilot):
         old = re.search(r'^P\s*=\s*\{.*\}\s*$', entry['code'], re.M)
         if entry.get('kind') in ('perceive', 'survive', 'progress') and not old:
             return None   # a module is only ever patched through its P values
-        if old and not entry.get('tries'):   # first a patch of its values: a few tokens instead of a whole controller
+        if old and (entry.get('kind') in ('perceive', 'survive', 'progress') or not (entry.get('tries') or entry.get('symptom'))):   # first a patch of its values: a few tokens instead of a whole controller
             new = re.search(r'^\s*P\s*=\s*\{.*\}', self.ask(obs, 'variant', f"P of #{entry['id']}", WRITER, text + PATCH, 150, lead=lead), re.M)
             return new and entry['code'].replace(old.group(0), new.group(0).strip())
         return python_block(self.ask(obs, 'variant', f"of #{entry['id']}", WRITER, text + VARY, 1500, lead=lead))
+
+    def repair(self, obs, entry, view):
+        text = f"Controller #{entry['id']} ({entry['desc']}):\n```python\n{entry['code']}```\nError: {entry['error']}\n"
+        return python_block(self.ask(obs, 'writer', f"repair #{entry['id']}", WRITER, text + REPAIR, 1500,
+                                     lead=self.context(obs, view)))
 
     def check(self, obs, view):
         playing = view['playing']
