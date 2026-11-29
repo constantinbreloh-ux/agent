@@ -237,8 +237,10 @@ class Agent(AutoPilot):
     in_flight = 0
     lock = threading.Lock()
 
-    def ask(self, obs, role, event, system, text, max_tokens, images=()):
-        content = []
+    def ask(self, obs, role, event, system, text, max_tokens, images=(), lead=''):
+        """lead: text that changes seldom (brief, note, checks, lessons). It goes before the images, which change
+        every call, so vLLM can reuse its cached prefix instead of computing it again."""
+        content = [{'type': 'text', 'text': lead}] if lead else []
         for jpeg in [*images, obs.image]:
             frame = Image.open(io.BytesIO(jpeg)).convert('RGB')
             frame.thumbnail((768, 768))
@@ -296,8 +298,7 @@ class Agent(AutoPilot):
 
     def think(self, obs, event, view):
         playing = view['playing']
-        text = (self.context(obs, view)
-                + f"Time left: {obs.info['remaining_s']:.0f} s.\n"
+        text = (f"Time left: {obs.info['remaining_s']:.0f} s.\n"
                 f"What just happened: {event}.\n"
                 f"Result of the last action: {obs.last_action}\n"
                 f"Measured on screen: {view['signals']}\n"
@@ -309,7 +310,7 @@ class Agent(AutoPilot):
                 + (f"The writer is writing: {view['writing']}\n" if view['writing'] else '')
                 + self.plan_text(view)
                 + "Your recent replies, oldest first:\n" + ('\n'.join(view['log'][-6:]) or 'none') + '\nYour reply:')
-        reply = self.ask(obs, 'player', event, PLAYER, text, 200)
+        reply = self.ask(obs, 'player', event, PLAYER, text, 200, lead=self.context(obs, view))
         progress = re.search(r'^\s*Progress:\s*(.+)$', reply, re.M)
         fix = re.search(r'^\s*Note:\s*(.+)$', reply, re.M)
         decision = parse(reply, obs.info['width'], obs.info['height'])
@@ -325,30 +326,29 @@ class Agent(AutoPilot):
 
     def write(self, obs, goal, view):
         playing = view['playing']
-        text = (self.context(obs, view)
-                + (f"The controller playing now, #{playing['id']}:\n```python\n{playing['code']}```\n"
-                   if playing and goal.startswith('replace') else '')
+        text = ((f"The controller playing now, #{playing['id']}:\n```python\n{playing['code']}```\n"
+                 if playing and goal.startswith('replace') else '')
                 + f"Write a controller for this goal: {goal}")
-        return python_block(self.ask(obs, 'writer', goal[:60], WRITER, text, 1500))
+        return python_block(self.ask(obs, 'writer', goal[:60], WRITER, text, 1500, lead=self.context(obs, view)))
 
     def vary(self, obs, entry, view):
-        text = self.context(obs, view) + f"Controller #{entry['id']} ({entry['desc']}):\n```python\n{entry['code']}```\n"
+        text, lead = f"Controller #{entry['id']} ({entry['desc']}):\n```python\n{entry['code']}```\n", self.context(obs, view)
         old = re.search(r'^P\s*=\s*\{.*\}\s*$', entry['code'], re.M)
         if old and not entry.get('tries'):   # first a patch of its values: a few tokens instead of a whole controller
-            new = re.search(r'^\s*P\s*=\s*\{.*\}', self.ask(obs, 'variant', f"P of #{entry['id']}", WRITER, text + PATCH, 150), re.M)
+            new = re.search(r'^\s*P\s*=\s*\{.*\}', self.ask(obs, 'variant', f"P of #{entry['id']}", WRITER, text + PATCH, 150, lead=lead), re.M)
             return new and entry['code'].replace(old.group(0), new.group(0).strip())
-        return python_block(self.ask(obs, 'variant', f"of #{entry['id']}", WRITER, text + VARY, 1500))
+        return python_block(self.ask(obs, 'variant', f"of #{entry['id']}", WRITER, text + VARY, 1500, lead=lead))
 
     def check(self, obs, view):
         playing = view['playing']
         if not playing:
             return None
         read = ', '.join(f'{v:g}' for _, v in playing['readings'][-5:]) or 'none yet'
-        text = (self.context(obs, view)
-                + f"Controller #{playing['id']} ({playing['desc']}) has played for {playing['seconds']:.0f} s. "
+        text = (f"Controller #{playing['id']} ({playing['desc']}) has played for {playing['seconds']:.0f} s. "
                 f"Numbers read so far: {read}. Measured on screen: {view['signals']}\n"
                 f"```python\n{playing['code']}```")
-        reply = self.ask(obs, 'checker', f"#{playing['id']}", CHECKER, text, 120, view['frames'][-6:-1])
+        reply = self.ask(obs, 'checker', f"#{playing['id']}", CHECKER, text, 120, view['frames'][-6:-1],
+                         lead=self.context(obs, view))
         verdict = re.search(r'Verdict:\s*(KEEP|REPLACE)', reply)
         reason = re.search(r'^\s*Reason:\s*(.+)$', reply, re.M)
         progress = re.search(r'^\s*Progress:\s*(.+)$', reply, re.M)
@@ -358,8 +358,8 @@ class Agent(AutoPilot):
 
     def plan(self, obs, view):
         done = [g['goal'] for g in view['plan'] if g['done']]
-        reply = self.ask(obs, 'planner', 'plan', PLANNER, self.context(obs, view)
-                         + ('Already reached: ' + '; '.join(done) + '\n' if done else '') + 'Your plan:', 300)
+        reply = self.ask(obs, 'planner', 'plan', PLANNER, ('Already reached: ' + '; '.join(done) + '\n' if done else '')
+                         + 'Your plan:', 300, lead=self.context(obs, view))
         plan = []
         for line in reply.splitlines():
             found = re.match(r'\s*\d+[.)]\s*(.+?)\s*(?:\|\s*check:\s*(.+))?$', line)
@@ -368,7 +368,8 @@ class Agent(AutoPilot):
         return {'plan': plan[:5]} if plan else None
 
     def check_plan(self, obs, view):
-        reply = self.ask(obs, 'checker', 'plan', PLAN_CHECK, self.brief(obs) + self.plan_text(view), 40, view['frames'][-4:-1])
+        reply = self.ask(obs, 'checker', 'plan', PLAN_CHECK, self.plan_text(view), 40, view['frames'][-4:-1],
+                         lead=self.brief(obs))
         found = re.search(r'Done:\s*(.*)', reply)
         return {'done': [int(n) for n in re.findall(r'\d+', found.group(1))] if found else []}
 
@@ -377,21 +378,24 @@ class Agent(AutoPilot):
         if task == 'note':
             revise = view['note'] is not None
             reply = self.ask(obs, 'analyst', 'note revised' if revise else 'note', REVISE if revise else NOTE,
-                             self.brief(obs) + ('Your note so far:\n' + self.note_text(view) if revise else ''), 250)
+                             'Your note so far:\n' + self.note_text(view) if revise else 'Your note:', 250,
+                             lead=self.brief(obs))
             return {'note': reply.strip(), 'display_box': display_box(reply), 'metrics': metrics_of(reply)}
         if task == 'probe':
             reply = self.ask(obs, 'analyst', 'control check', PROBE + '\n\n' + TOOLS,
-                             self.brief(obs) + 'Game note:\n' + self.note_text(view), 300)
+                             'Game note:\n' + self.note_text(view), 300, lead=self.brief(obs))
             return {'probe': parse_probe(reply, width, height)}
         if task == 'verify':
             metric = view['metric']
             read = ', '.join(f'{t:.0f} s: {p}' for t, p in view['progress'][-8:]) or 'none'
             reply = self.ask(obs, 'analyst', 'verify metric', VERIFY,
-                             self.brief(obs) + f"Assumed metric: {metric['metric']} (direction {metric['direction']})\n"
-                             f"Prediction: {metric['prediction']}\nNumbers read so far: {read}", 30, view['frames'][-6:-1])
+                             f"Assumed metric: {metric['metric']} (direction {metric['direction']})\n"
+                             f"Prediction: {metric['prediction']}\nNumbers read so far: {read}", 30, view['frames'][-6:-1],
+                             lead=self.brief(obs))
             return {'holds': bool(re.search(r'Holds:\s*yes', reply, re.I))}
         if task == 'lesson':
-            reply = self.ask(obs, 'analyst', 'lesson', LESSON, self.context(obs, view), 150, view['frames'][-6:-1])
+            reply = self.ask(obs, 'analyst', 'lesson', LESSON, 'Your reply:', 150, view['frames'][-6:-1],
+                             lead=self.context(obs, view))
             lesson = re.search(r'Lesson:\s*(.+)', reply)
             return {'lesson': (lesson.group(1) if lesson else reply).strip()[:200]}
         return None

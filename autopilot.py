@@ -37,7 +37,7 @@ from gga.protocol import Action
 CHECK_S = 10               # while a controller plays, the checker looks at it this often
 CONTROLLER_MAX_S = 0.1     # a controller call slower than this is switched off
 SCENE_DIFF = 0.5           # share of pixels that must differ from ~1 s ago for a scene change
-SCENE_COOLDOWN_S = 2
+SCENE_COOLDOWN_S = 1       # frames are kept meanwhile, so a quick return still counts
 SCENE_MATCH = 12           # mean abs difference of 16x16 gray thumbnails under which two screens are one scene
 NOVEL_SIZE = 64            # new screen content: 64x64 gray previews, measured on the 8 videos of runs 10 and 11
 NOVEL_PIXEL = 20           # a preview pixel changed if its gray value moved more than this
@@ -51,6 +51,9 @@ PROBE_EFFECT = 0.01        # a control works if it changes this much more of the
                            # the pointer) than the screen changes on its own
 PROBE_BUSY = 0.05          # a screen changing this much on its own makes a control's effect unclear
 VERIFY_S = 30              # the analyst tests the metric's prediction this long after the note names it
+VERIFY_FAILS = 2           # failed tests in a row before the next metric assumption is even considered
+MOVING_S = 60              # ... and only if the number read has not moved the predicted way for this long
+RESTART_WAIT_S = 3         # a replayed restart gets this long to leave the start screen before the player is asked
 MODE_WINDOW = 30           # idle seconds the mode is judged on, kept rolling: a game may wait at its start
 MODE_MIN = 5               # idle seconds needed before the mode is named at all
 MODE_STILL = 0.2           # turn-based if the screen changed in fewer than this share of idle seconds
@@ -167,7 +170,7 @@ class Agent:
         self.restart_t, self.restart_delays = None, []
         self.variants, self.verdicts, self.stats = Counter(), Counter(), Counter()
         self.first_scene_t = self.first_play_delay = None
-        self.epoch = 0                        # the decision counter
+        self.epoch = self.hard_epoch = 0      # the decision counter; its last rise not caused by a game over
         self.memory['plan'], self.plan_t = [], 0.0
         self.probe_keys, self.used_keys = [], Counter()   # keys the control check tried / keys played outside it
         self.probe_results = {}               # control label -> [(situation, screen share, share round the pointer)]
@@ -175,7 +178,10 @@ class Agent:
         self.verify_t, self.over_seen, self.was_playing = None, False, False
         self.idle_moves = deque(maxlen=MODE_WINDOW)   # per idle second: did the screen change on its own?
         self.prev_small = self.start_small = None     # last second's preview; the very first screen's
-        self.left_start = False
+        self.left_start = self.on_start = self.restart_pending = False
+        self.start_actions, self.start_exit = [], []   # actions taken on the first screen / the ones that left it
+        self.verify_fails = 0
+        self.memory['numbers'] = []                    # (game time, number) read for the current metric, by anyone
         self.last_input_t, self.program_left = -1.0, 0.0
 
     def _view(self, t, **extra):
@@ -233,7 +239,10 @@ class Agent:
                 decision = future.result()
                 self._update(decision.pop('updates', None) or {}, t, current=self.future_epoch == self.epoch)
                 self.stats['player replies'] += 1
-                if self.future_epoch != self.epoch:   # decided before the situation changed, e.g. a controller started
+                # a reply from before a change of situation is dropped, unless it was decided on a menu that
+                # still shows (a game over must not void the restart key chosen on the game-over screen)
+                kept = (self.future_epoch >= self.hard_epoch and self.future_screen == self._screen() and self._on_menu())
+                if self.future_epoch != self.epoch and not kept:
                     self.stats['player replies dropped'] += 1
                     self.events.append((t, f'dropped a player reply from decision #{self.future_epoch} (now #{self.epoch})'))
                 else:
@@ -250,12 +259,13 @@ class Agent:
             action, self.queue_t = self.queue.pop(0), t + REPLAY_GAP_S
         if action is None and self.controller:
             action = self._run_controller(t, image)
-        busy = self.controller or self.probes or self.queue or obs.program_left_s
+        restarting = self.restart_pending and t - self.restart_t < RESTART_WAIT_S
+        busy = self.controller or self.probes or self.queue or obs.program_left_s or restarting
         if not busy and self.future is None and not self.wake:
             self._wake(t, 'ready')   # nothing is playing: ask the player for the next move
         if self.wake and self.future is None:
             self.future = self.pool.submit(self.think, obs, self.wake, self._view(t))
-            self.future_epoch, self.wake = self.epoch, None
+            self.future_epoch, self.future_screen, self.wake = self.epoch, self._screen(), None
         self._schedule(obs, t)
         self._measure(t, action, obs, probing)
         return action or Action('skip')   # skip lets running inputs play on
@@ -264,8 +274,16 @@ class Agent:
         self.events.append((t, event))
         self.wake = self.wake or event
 
-    def _bump(self):
+    def _screen(self):
+        return 'start' if self.on_start else self.scene_id
+
+    def _on_menu(self):
+        return self.on_start or self.scene_id not in self.play_scenes
+
+    def _bump(self, game_over=False):
         self.epoch += 1
+        if not game_over:
+            self.hard_epoch = self.epoch
 
     @staticmethod
     def keys_of(action):
@@ -295,6 +313,8 @@ class Agent:
         if updates.get('progress'):
             text, number = updates['progress']
             m['progress'].append((t, text))
+            if number is not None:
+                m['numbers'].append((t, number))
             if number is not None and self.entry and current:   # read under this controller: compare by it
                 self.entry['readings'].append((t, number))
         self._state(t, updates.get('state'), 'player')
@@ -391,6 +411,7 @@ class Agent:
         if entry is not None:
             if verdict.get('reading') is not None:
                 entry['readings'].append((job['t'], verdict['reading']))   # when its screenshot was taken
+                self.memory['numbers'].append((job['t'], verdict['reading']))
             read = [v for _, v in entry['readings']]
             trend = 'unknown' if len(read) < 2 else 'rising' if self.sign() * (read[-1] - read[-2]) > 0 else 'flat or falling'
         # REPLACE only if the number stayed or fell between the last two checks, or on a visible death
@@ -414,6 +435,7 @@ class Agent:
         self.memory['display_box'], self.box = result.get('display_box'), None
         if result.get('metrics'):   # the metric is an assumption: the analyst tests its prediction later
             self.memory['metrics'], self.memory['metric_i'], self.verify_t = result['metrics'], 0, t + VERIFY_S
+            self.memory['numbers'], self.verify_fails = [], 0
         self.events.append((t, f"analyst wrote the note ({job['why']})"))
         if job['why'] != 'start' and not self.probed:   # the game itself runs now: plan the control check
             self.probed = True
@@ -455,15 +477,31 @@ class Agent:
             self._bump()
 
     def _got_analyst_verify(self, job, result, here, obs, t):
+        """Switching the metric is costly when wrong, and the test is noisy: switch only after VERIFY_FAILS failed
+        tests in a row, only if the number read has not moved the predicted way for MOVING_S, and never from a
+        readable number to plain survival."""
         m = self.memory
         if not result or result.get('holds') or job['metric_i'] != m['metric_i']:
+            self.verify_fails = 0
             self.events.append((t, f"metric prediction {'holds' if result and result.get('holds') else 'not tested'}"))
             return
-        if m['metric_i'] + 1 < len(m['metrics']):   # the prediction failed: the next assumption takes over
-            m['metric_i'] += 1
+        self.verify_fails += 1
+        recent = [(s, v) for s, v in m['numbers'] if s >= t - MOVING_S]
+        moving = (self.window_gain(recent, t - MOVING_S, t) or 0) > 0
+        following = m['metrics'][m['metric_i'] + 1] if m['metric_i'] + 1 < len(m['metrics']) else None
+        if self.verify_fails < VERIFY_FAILS or moving:
             self.verify_t = t + VERIFY_S
+            self.events.append((t, f'metric prediction failed {self.verify_fails}x; kept'
+                                   + (': the number moves the predicted way' if moving else ', tested again')))
+        elif following is None:
+            self.events.append((t, 'metric prediction failed; no other assumption'))
+        elif following['direction'] == 'survive' and recent:
+            self.events.append((t, 'metric prediction failed; kept: a number is readable, survival would drop it'))
+        else:   # the next assumption takes over
+            m['metric_i'] += 1
+            m['numbers'], self.verify_fails, self.verify_t = [], 0, t + VERIFY_S
             self.stats['metric switches'] += 1
-            self.events.append((t, f"metric prediction failed: now {self.metric()['metric']}"))
+            self.events.append((t, f"metric prediction failed {VERIFY_FAILS}x: now {self.metric()['metric']}"))
 
     def _got_analyst_lesson(self, job, result, here, obs, t):
         if result and result.get('lesson'):
@@ -499,6 +537,8 @@ class Agent:
             self._cap_moves(t, action)
         self.recent.append((action.tool, str(action.params.get('key') or action.params.get('keys') or '')))
         self.scene_actions.append(action)
+        if self.on_start:   # what is done on the first screen leads off it: kept to restart without the player
+            self.start_actions = (self.start_actions + [action])[-4:]
         return action
 
     def _cap_moves(self, t, action):
@@ -752,15 +792,22 @@ class Agent:
         """Many games return to their first screen when a run ends; a model-free way to see it, even when the
         pixel change is too small for a scene change."""
         if self.start_small is None:
-            self.start_small = small
+            self.start_small, self.on_start = small, True   # the first screen is, by definition, the start screen
             return
         differ = (np.abs(small - self.start_small) > NOVEL_PIXEL).mean()
-        if differ > START_LEFT:
+        self.on_start = differ < START_MATCH
+        if differ > START_LEFT and not self.left_start:   # play shows: what was done on the first screen led here
             self.left_start = True
-        elif self.left_start and differ < START_MATCH and not self.over_seen:
+            self.start_exit = self.start_actions or self.start_exit
+            self.start_actions = []
+            if self.restart_pending:   # a restart without the player: the play screen's controller plays again
+                self.restart_pending = False
+                self.attempt_t, self.over_seen = t, False
+                self._restart_controller(t)
+        elif self.left_start and self.on_start and not self.over_seen:
             self.left_start = False
             self._stop(t, 'ok', 'the start screen shows again')
-            self._bump()
+            self._bump(game_over=True)
             self._end_attempt(t, 'the start screen shows again', 'start screen')
 
     # --- scenes: screen changes, game over, restart ---
@@ -779,8 +826,10 @@ class Agent:
         small = frame[::8, ::8].mean(axis=2)
         self.scenes.append((t, small))
         while self.scenes[0][0] < t - 1:
+            if t - self.scene_t < SCENE_COOLDOWN_S:
+                break   # keep the frames: a change right after a change (a quick restart) must still be seen
             old = self.scenes.popleft()[1]
-            if t - self.scene_t < SCENE_COOLDOWN_S or len(self.scenes) < 2:
+            if len(self.scenes) < 2:
                 continue
             changed = (np.abs(small - old) > 24).mean()
             holds = (np.abs(small - self.scenes[-2][1]) > 24).mean() < 0.05
@@ -802,7 +851,7 @@ class Agent:
               and not self.over_seen):   # back on a menu or game-over screen after play: the run ended
             self.was_playing = False
             self._stop(t, 'ok', f'the model saw {state}')
-            self._bump()
+            self._bump(game_over=True)
             self._end_attempt(t, f'the model saw {states[-2][1]} and {state} after play', 'state')
 
     def _end_attempt(self, t, why, source):
@@ -814,11 +863,15 @@ class Agent:
         self.attempts.append(ended)
         self.attempt_t = self.restart_t = t
         self.stats[f'game over by {source}'] += 1
-        self.queue, self.queue_t = list(self.exits.get(self.scene_id, [])), t + REPLAY_GAP_S
-        self._job('analyst:lesson', 'analyst', self.analyse, self._obs, 'lesson')
-        self._wake(t, f'game over or next level: {why} after {ended:.0f} s'
-                      + (f'; replaying the {len(self.queue)} actions that led off this screen last time'
-                         if self.queue else ''))
+        replay = self.exits.get(self.scene_id) or (self.start_exit if self.on_start else [])
+        self.queue, self.queue_t = list(replay), t   # restart at once, without waiting for the player
+        self.restart_pending = bool(replay) and self.on_start
+        self._job('analyst:lesson', 'analyst', self.analyse, self._obs, 'lesson')   # beside the restart
+        message = f'game over or next level: {why} after {ended:.0f} s'
+        if replay:
+            self.events.append((t, message + f'; replaying the {len(replay)} actions that led off this screen'))
+        else:
+            self._wake(t, message)
 
     def _new_scene(self, t, image):
         old = self.scene_id
@@ -842,8 +895,17 @@ class Agent:
             self._end_attempt(t, f'play screen #{old} gave way to screen #{new}', 'pixels')
             return
         self.attempt_t, self.over_seen = t, False   # leaving a menu: a new attempt can end again
-        best = self._best(new, t)
-        if best:
-            self._start(best, t)
+        best = self._restart_controller(t)
         self._wake(t, f"the scene changed (screen #{new}, {'seen before' if known else 'new'})"
                       + (f"; your best controller for it, #{best['id']}, is playing again" if best else ''))
+
+    def _restart_controller(self, t):
+        """The best controller of this screen by the number read, else the last one that played here without
+        failing: a short life still deserves the controller that played it."""
+        best = self._best(self.scene_id, t) or next(
+            (e for e in reversed(self.library) if e['scene'] == self.scene_id and e['status'] == 'ok'
+             and 'fn' in e and self.runtime(e, t) >= BEST_MIN_S), None)
+        if best:
+            self._start(best, t)
+            self.events.append((t, f"controller #{best['id']} plays again"))
+        return best

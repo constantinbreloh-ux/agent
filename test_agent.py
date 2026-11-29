@@ -315,6 +315,67 @@ agent.memory['mode'] = 'real-time'
 assert len(agent._apply({'tool': 'sequence', 'params': {'steps': [move, pause] * 8}}, 2.0, None).params['steps']) == 16
 print('block B ok')
 
+# 8l. The metric switches only after 2 failed tests in a row, only if its number did not move the predicted way
+#     for 60 s, and never from a readable number to plain survival.
+agent = Agent()
+agent.step(obs(0.0), [])
+m = agent.memory
+m['metrics'] = [{'metric': 'money', 'direction': 'higher', 'prediction': 'p'},
+                {'metric': 'time', 'direction': 'lower', 'prediction': 'q'}]
+fail = {'holds': False}
+agent._got_analyst_verify({'metric_i': 0}, fail, True, None, 30.0)
+assert m['metric_i'] == 0 and agent.verify_fails == 1, (m['metric_i'], texts(agent))
+m['numbers'] = [(20.0, 10.0), (55.0, 40.0)]   # moving up, as predicted
+agent._got_analyst_verify({'metric_i': 0}, fail, True, None, 60.0)
+assert m['metric_i'] == 0 and 'moves the predicted way' in texts(agent)[-1], texts(agent)
+m['numbers'] = []
+agent._got_analyst_verify({'metric_i': 0}, fail, True, None, 90.0)
+assert m['metric_i'] == 1 and agent.stats['metric switches'] == 1, texts(agent)
+m['metric_i'], agent.verify_fails = 0, 0
+m['metrics'][1]['direction'] = 'survive'
+m['numbers'] = [(100.0, 40.0), (110.0, 40.0)]   # readable, but not moving
+agent._got_analyst_verify({'metric_i': 0}, fail, True, None, 115.0)
+agent._got_analyst_verify({'metric_i': 0}, fail, True, None, 116.0)
+assert m['metric_i'] == 0 and 'survival would drop it' in texts(agent)[-1], texts(agent)
+
+# 8m. A run that ends on the first screen restarts without the player: the action that left that screen
+#     replays at once, and when play shows again its controller plays again.
+autopilot.BEST_MIN_S = 0.5
+START, PLAYING = (0, 0, 0), (200, 200, 200)
+def starter(agent, event):
+    if agent.on_start:
+        return {'tool': 'press_key', 'params': {'key': 'Space'}}
+    return {'keep': True} if agent.library else {'controller': MOVE}
+agent = FakeModel(starter)
+play(agent, 1.6, color=START)
+play(agent, 3.4, start=1.6, color=PLAYING)
+assert agent.start_exit and agent.start_exit[-1].params == {'key': 'Space'} and agent.entry, (agent.start_exit, texts(agent))
+seen = len(agent.seen)
+actions = play(agent, 1.0, start=5.0, color=START)
+overs = agent.stats['game over by start screen'] + agent.stats['game over by pixels']   # a big change: pixels see it first
+assert overs == 1 and any(a.params.get('key') == 'Space' for a in actions), (agent.stats, actions)
+play(agent, 2.0, start=6.0, color=PLAYING)
+assert 'controller #1 plays again' in texts(agent) and agent.entry is agent.library[0], texts(agent)
+assert agent.restart_delays and agent.restart_delays[-1] < 2.5, agent.restart_delays
+assert not any(e.startswith('game over') for e in agent.seen[seen:]), agent.seen[seen:]   # the player was not asked
+autopilot.BEST_MIN_S = 5
+
+# 8n. A reply decided on a menu stays valid when only a game over changed the situation; any other change
+#     (here a controller start) still drops it.
+import concurrent.futures
+def reply_after(agent, change):
+    done = concurrent.futures.Future()
+    done.set_result({'tool': 'press_key', 'params': {'key': 'Space'}})
+    agent.future, agent.future_epoch, agent.future_screen = done, agent.epoch, agent._screen()
+    change()
+    return agent.step(obs(1.0), [])
+agent = Agent()
+agent.step(obs(0.0), [])
+assert agent.on_start and agent._on_menu()
+assert reply_after(agent, lambda: agent._bump(game_over=True)).params == {'key': 'Space'}
+assert reply_after(agent, lambda: agent._bump()).tool == 'skip' and agent.stats['player replies dropped'] == 1
+print('restart and metric ok')
+
 # 9. Menu -> (action) -> play -> (action) -> game over -> (action) -> play: one game over, an attempt longer
 #    than 0 s, and on the way back into play the best controller restarts without the player.
 autopilot.BEST_MIN_S = 0.5
@@ -347,7 +408,7 @@ play(agent, 1.6, start=9.0, color=OVER)
 play(agent, 1.6, start=10.6, color=PLAY)
 assert agent.queue == [] and agent.scene_id == 1, agent.queue
 overs = [e for e in texts(agent) if e.startswith('game over')]
-assert len(overs) == 2 and 'replaying the 4 actions that led off this screen' in overs[1], overs   # up to the last 4
+assert len(overs) == 2 and 'actions that led off this screen' in overs[1], overs   # up to the last 4
 print('replay ok')
 
 # 9c. A display that changes every second is a clock: not progress.
@@ -497,10 +558,12 @@ assert decision['tool'] == 'click' and decision['params'] == {'x': 0, 'y': 47}, 
 assert decision['updates']['progress'] == ('score 1,250', 1250.0) and decision['updates']['display_box'] == (0, 900, 999, 999), decision
 assert FakeServer.body['priority'] == 0, FakeServer.body   # the player goes first
 user = FakeServer.body['messages'][1]['content']
-assert user[0]['image_url']['url'].startswith('data:image/jpeg;base64,') and 'ready' in user[1]['text'], user
+assert [c['type'] for c in user] == ['text', 'image_url', 'text'], user   # the stable lead first, for the prefix cache
+assert user[0]['text'].startswith('Brief: d') and user[1]['image_url']['url'].startswith('data:image/jpeg;base64,'), user
+assert 'ready' in user[2]['text'] and 'Brief' not in user[2]['text'], user
 assert agent.replies[-1][5] == 'player' and agent.replies[-1][6] == 1 and agent.replies[-1][7] == 700, agent.replies[-1]
 assert decision['updates']['log'] == '[ready] {"tool":"click","params":{"x":0,"y":999}}', decision['updates']['log']
-assert 'Controller library' in user[1]['text'] and FakeServer.body['max_tokens'] == 200
+assert 'Controller library' in user[2]['text'] and FakeServer.body['max_tokens'] == 200
 agent.entry = {'id': 1, 'readings': []}
 agent._update(decision['updates'], 5.0)
 assert agent.entry['readings'] == [(5.0, 1250.0)] and agent.memory['display_box'] == (0, 900, 999, 999), agent.memory
@@ -510,12 +573,12 @@ agent.last_frames.extend([(i, o.image) for i in range(8)])
 FakeServer.reply = 'Lesson: a red shot hit the ship; dodge earlier'
 assert agent.analyse(o, 'lesson', agent._view(5.0)) == {'lesson': 'a red shot hit the ship; dodge earlier'}
 content = FakeServer.body['messages'][1]['content']
-assert [c['type'] for c in content] == ['image_url'] * 6 + ['text'] and FakeServer.body['priority'] == 1, content
+assert [c['type'] for c in content] == ['text'] + ['image_url'] * 6 + ['text'] and FakeServer.body['priority'] == 1, content
 FakeServer.reply = 'Type: shooter\nProgress display: 380,0,420,40\nWhat counts: money'
 assert agent.analyse(o, 'note', agent._view(5.0)) == {'note': FakeServer.reply, 'display_box': (380, 0, 420, 40), 'metrics': []}
 FakeServer.reply = '```python\n# skill: aim\ndef control(frame, mem): return None\n```'
 assert agent.write(o, 'aim at ships', agent._view(5.0)).startswith('# skill: aim') and FakeServer.body['max_tokens'] == 1500
-assert 'Controller library' not in FakeServer.body['messages'][1]['content'][-1]['text']   # only the player needs it
+assert not any('Controller library' in c.get('text', '') for c in FakeServer.body['messages'][1]['content'])   # only the player
 agent.controller, agent.controller_start = True, 1.0
 agent.entry = {'id': 3, 'desc': 'aim', 'code': 'def control(frame, mem): pass\n', 'readings': [(2.0, 10.0)]}
 FakeServer.reply = 'Progress: 40\nVerdict: REPLACE\nReason: it shoots at asteroids, not ships'
