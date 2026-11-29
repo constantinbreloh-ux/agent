@@ -374,6 +374,23 @@ agent.step(obs(0.0), [])
 assert agent.on_start and agent._on_menu()
 assert reply_after(agent, lambda: agent._bump(game_over=True)).params == {'key': 'Space'}
 assert reply_after(agent, lambda: agent._bump()).tool == 'skip' and agent.stats['player replies dropped'] == 1
+
+# 8o. Stage 0: a restart counts once play shows again, not when a controller acts on a menu; the best number read
+#     follows the metric's direction.
+agent = Agent()
+agent.step(obs(0.0), [])
+agent.was_playing = True
+agent._end_attempt(10.0, 'test', 'state')
+assert agent.restart_delays == [] and agent.resume_t == 10.0
+agent._state(12.5, 'menu', 'checker')
+assert agent.restart_delays == []
+agent._state(13.0, 'playing', 'player')
+assert agent.restart_delays == [3.0] and agent.resume_t is None, agent.restart_delays
+agent.memory['numbers'] = [(1, 40.0), (2, 90.0), (3, 70.0)]
+agent.memory['metrics'] = [{'metric': 'money', 'direction': 'higher', 'prediction': ''}]
+assert agent.best_reading() == 90.0
+agent.memory['metrics'][0]['direction'] = 'lower'
+assert agent.best_reading() == 40.0
 print('restart and metric ok')
 
 # 9. Menu -> (action) -> play -> (action) -> game over -> (action) -> play: one game over, an attempt longer

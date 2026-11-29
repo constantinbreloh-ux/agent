@@ -168,6 +168,7 @@ class Agent:
         self.novel_t = self.display_t = self.stuck_t = self.attempt_t = 0.0
         self.recent = deque(maxlen=10)        # the player's last actions, as (tool, key) patterns
         self.restart_t, self.restart_delays = None, []
+        self.resume_t = None                  # a game over waiting for play to resume, to time the restart
         self.variants, self.verdicts, self.stats = Counter(), Counter(), Counter()
         self.first_scene_t = self.first_play_delay = None
         self.epoch = self.hard_epoch = 0      # the decision counter; its last rise not caused by a game over
@@ -641,9 +642,6 @@ class Agent:
             reason = self.controller_mem.get('handoff', 'controller handed control back')
             self._stop(t, 'ok', reason, wake=reason)
             return None
-        if self.restart_t is not None:   # measures how fast play resumes after a game over
-            self.restart_delays.append(round(t - self.restart_t, 1))
-            self.restart_t = None
         return Action(choice['tool'], choice.get('params') or {})
 
     def _start_trial(self, code, t):
@@ -800,6 +798,7 @@ class Agent:
             self.left_start = True
             self.start_exit = self.start_actions or self.start_exit
             self.start_actions = []
+            self._resumed(t)
             if self.restart_pending:   # a restart without the player: the play screen's controller plays again
                 self.restart_pending = False
                 self.attempt_t, self.over_seen = t, False
@@ -847,12 +846,25 @@ class Agent:
         ended = ('game_over', 'menu')
         if state == 'playing':
             self.over_seen, self.was_playing = False, True
+            self._resumed(t)
         elif (state in ended and len(states) > 1 and states[-2][1] in ended and self.was_playing
               and not self.over_seen):   # back on a menu or game-over screen after play: the run ended
             self.was_playing = False
             self._stop(t, 'ok', f'the model saw {state}')
             self._bump(game_over=True)
             self._end_attempt(t, f'the model saw {states[-2][1]} and {state} after play', 'state')
+
+    def _resumed(self, t):
+        """A restart counts once play shows again (state playing, the start screen left, a menu left), not when
+        a controller merely acts: it may act on a menu."""
+        if self.resume_t is not None:
+            self.restart_delays.append(round(t - self.resume_t, 1))
+            self.resume_t = None
+
+    def best_reading(self):
+        """The best number read for the metric in force (lowest if lower is better), or None."""
+        values = [v for _, v in self.memory['numbers']]
+        return (min if self.sign() < 0 else max)(values) if values else None
 
     def _end_attempt(self, t, why, source):
         if self.over_seen:                # one game over, however many signals report it, until play resumes
@@ -861,7 +873,7 @@ class Agent:
         ended = t - self.attempt_t        # measured before the next attempt's clock starts
         self.over_seen = True
         self.attempts.append(ended)
-        self.attempt_t = self.restart_t = t
+        self.attempt_t = self.restart_t = self.resume_t = t
         self.stats[f'game over by {source}'] += 1
         replay = self.exits.get(self.scene_id) or (self.start_exit if self.on_start else [])
         self.queue, self.queue_t = list(replay), t   # restart at once, without waiting for the player
@@ -895,6 +907,7 @@ class Agent:
             self._end_attempt(t, f'play screen #{old} gave way to screen #{new}', 'pixels')
             return
         self.attempt_t, self.over_seen = t, False   # leaving a menu: a new attempt can end again
+        self._resumed(t)
         best = self._restart_controller(t)
         self._wake(t, f"the scene changed (screen #{new}, {'seen before' if known else 'new'})"
                       + (f"; your best controller for it, #{best['id']}, is playing again" if best else ''))

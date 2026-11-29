@@ -7,7 +7,8 @@ from gga.game import Game
 GAMES = ['asteroid_capitalist', 'blarglike', 'cavebots', 'off_line']
 PLAY_SECONDS = 120             # per game; in the competition a game runs for 10 minutes
 # Overfitting test: the same facts in other words. Note, mode and metric should come out the same; if they do
-# not, the agent depends on how a brief is phrased rather than on what it says.
+# not, the agent depends on how a brief is phrased rather than on what it says. A run of its own: REWORD = True.
+REWORD = False
 REWORDED = {
     'asteroid_capitalist': {
         'description': 'Shoot down the ships that compete with you and survive the journey back through a solar '
@@ -39,7 +40,8 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
         turns, refused, step_s, tools_used, keys = 0, [], [], Counter(), Counter()
         while not game.is_terminal():
             obs = game.get_observation()
-            obs.info.update(REWORDED.get(name, {}))
+            if REWORD:
+                obs.info.update(REWORDED.get(name, {}))
             began = time.time()
             action = agent.step(obs, tools)
             step_s.append(time.time() - began)
@@ -63,6 +65,14 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
         print('Events:', [(round(t, 1), e[:100]) for t, e in agent.events])
         try:
             writes = [r for r in replies if r[5] in ('writer', 'variant')]
+            # the main signal from now on: the best number read, scaled like the leaderboard (games.json reference;
+            # for a survival metric, the longest attempt)
+            sc = specs[name]['scoring']
+            best = agent.best_reading()
+            longest = max(agent.attempts + [obs.elapsed_s - agent.attempt_t])
+            value = longest if (agent.metric() or {}).get('direction') == 'survive' else best
+            floor = sc.get('floor', 0)
+            estimate = None if value is None else round(min(max((value - floor) / (sc['reference'] - floor), 0), 1), 3)
             def median(values):
                 values = list(values)
                 return round(statistics.median(values), 1) if values else None
@@ -74,14 +84,15 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
             shared = median(r[3] for r in replies if r[5] == 'player' and r[6] > 1)
             stuck = [(round(t), e[:60]) for t, e in agent.events if e.startswith('no progress')]
             row = {
-                'game': name, 'reworded brief': name in REWORDED, 'metric': specs[name]['scoring']['metric'], 'score': score,
+                'game': name, 'reworded brief': REWORD and name in REWORDED, 'metric': specs[name]['scoring']['metric'], 'score': score,
+                'best reading': best, 'longest attempt s': round(longest), 'estimated score': estimate,
                 'skip share': round(tools_used['skip'] / max(turns, 1), 2), 'refused': len(refused), 'refusals': refused[:3],
                 'step max ms': round(max(step_s) * 1000),
                 'replies': len(replies), 'reply s median': round(statistics.median(r[3] for r in replies), 1) if replies else None,
                 'tokens median': statistics.median(r[4] for r in replies) if replies else None,
                 'controller writes/min': round(len(writes) / (PLAY_SECONDS / 60), 1),
                 'attempts': len(agent.attempts) + 1, 'attempt s': [round(a) for a in agent.attempts],
-                'restart → controller s': agent.restart_delays, 'no-progress wakes': stuck,
+                'restart → playing s': agent.restart_delays, 'no-progress wakes': stuck,
                 'library (id, what, status, read progress/min)': [
                     (e['id'], e['desc'][:40], e['status'], round(agent.gain(e)))
                     for e in agent.library],

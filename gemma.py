@@ -36,8 +36,7 @@ running while you think: answer quickly and keep the game moving.
 {TOOLS}
 
 Your reply:
-Progress: <the current metric (below) as this screen shows it, e.g. "score 120", "alive, 3 lives",
-  "level 2", "timer 1:20", or "unknown">
+Progress: <just the number of the current metric (below) on this screen, e.g. 120; or unknown>
 State: <what this screen shows: menu, playing, paused, game_over, level_end or loading>
 Note: <only if a line of the game note is wrong: the corrected line, e.g. "Progress display: 0,930,999,999">
 Then exactly one of:
@@ -113,7 +112,8 @@ Controls: <the keys and mouse actions that matter, and what each does>
 Progress display: <x0,y0,x1,y1: the box on the 0-999 grid around the score, lives, level, money, timer or
   bar, usually at a screen edge; or none if this screen shows none>
 What counts: <what to maximize: survival, points, time, distance, levels, money, or what else>
-Metric: <the number on screen that measures it> | direction: higher, lower or survive | prediction: if <you
+Metric: <the NAME of the number on screen that measures it, not its value> | direction: higher, lower or
+  survive | prediction: if <you
   do or see something>, then <how that number changes>
 Metric 2: <a second guess at the metric, in the same form, in case the prediction of the first fails>
 Strategy: <from the direction: survive -> take few risks, never restart on purpose; higher or lower -> try
