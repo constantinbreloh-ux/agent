@@ -77,11 +77,53 @@ Rules:
 - Give control back when something happens it cannot handle.
 Reply with one python block only.'''
 
+MODULES = '''Here a controller is a small team of Python functions that play every 200 ms from the screen.
+Write these python blocks, in this order:
+
+```python
+# perceive: <one line: what it finds>
+P = {"me": [80, 200, 80], "danger": [200, 60, 60], "tolerance": 50}
+def perceive(frame, mem):
+    # frame: numpy uint8 array (1000, 1000, 3), RGB: the screen on the 0-999 grid; frame[y, x] is grid point (x, y).
+    # np.argwhere returns (y, x). Return what is where, as grid positions, e.g.
+    # {"me": (x, y) or None, "dangers": [(x, y), ...], "targets": [(x, y), ...], "items": [(x, y), ...]}
+    ...
+```
+```python
+# survive: <one line: how it keeps the player alive>
+P = {"near": 150, "up": "ArrowUp", "down": "ArrowDown", "left": "ArrowLeft", "right": "ArrowRight"}
+def control(frame, mem, world):
+    # world: what perceive returned. Return {"keys": [movement keys], "danger": True or False}.
+    # danger is True only while a danger is close and these keys must evade it.
+    # Only if the game moves the player with the mouse: also "x", "y" (grid) to move to.
+    ...
+```
+Write the survive block only if the game note names dangers.
+```python
+# progress: <one line: how it makes the metric grow>
+P = {"fire": "Space"}
+def control(frame, mem, world):
+    # Return {"keys": [keys to hold], "x": x, "y": y, "buttons": ["left"]}: aim, shoot, collect, act.
+    ...
+```
+Rules:
+- Each block starts with its "# perceive:", "# survive:" or "# progress:" line, the only comment, then P = {...}
+  on one line with every color, threshold, distance and key it uses; nothing else is hard-coded.
+- No other comments, docstrings or blank lines. Grid coordinates as they come from frame, never rescaled.
+- Act on what perceive finds. Fast: all three together well under 0.1 s; numpy masks, no Python loops over pixels.
+Reply with the python blocks only.'''
+
 WRITER = f'''You write controllers for a real-time browser game, for a teammate who plays meanwhile.
 
 {TOOLS}
 
 {CONTROLLER}'''
+
+MODULE_WRITER = f'''You write controllers for a real-time browser game, for a teammate who plays meanwhile.
+
+{TOOLS}
+
+{MODULES}'''
 
 VARY = '''Below is a controller that works. Write a variant that should do clearly better at what counts, e.g.
 the same plus dodging, better aim, or a control it ignores.'''
@@ -105,13 +147,14 @@ One per line, exactly: <n>. <subgoal> | check: <what the screen shows once it is
 PLAN_CHECK = '''Below is a plan of subgoals. The images show the last seconds of the game, the last one is now.
 Reply with one line: Done: <the numbers of the subgoals the screen shows as reached, e.g. 1, 2; or none>'''
 
-NOTE = '''Look at the screen and the brief, then write a short game note, exactly these eight lines:
+NOTE = '''Look at the screen and the brief, then write a short game note, exactly these nine lines:
 Type: <the kind of game, e.g. shooter, platformer, puzzle, racing, strategy, idle, card>
 Goal: <what you must do to win or do well>
 Controls: <the keys and mouse actions that matter, and what each does>
 Progress display: <x0,y0,x1,y1: the box on the 0-999 grid around the score, lives, level, money, timer or
   bar, usually at a screen edge; or none if this screen shows none>
 What counts: <what to maximize: survival, points, time, distance, levels, money, or what else>
+Dangers: <what can hurt you or end a run (enemies, shots, obstacles, falling, a draining bar), or none>
 Metric: <the NAME of the number on screen that measures it, not its value> | direction: higher, lower or
   survive | prediction: if <you
   do or see something>, then <how that number changes>
@@ -215,6 +258,17 @@ def display_box(text):
 def first_number(text):
     found = re.search(r'-?\d[\d,]*\.?\d*', text or '')
     return float(found.group(0).replace(',', '')) if found else None
+
+
+def modules_of(reply):
+    """The writer's blocks -> {"perceive": code, "survive": code, "progress": code} (survive optional), by the
+    first line of each block; None if perceive or both modules are missing."""
+    found = {}
+    for code in re.findall(r'```python\n(.*?)(?:```|$)', reply, re.S):
+        kind = re.match(r'\s*#\s*(perceive|survive|progress)\b', code)
+        if kind:
+            found[kind.group(1)] = code
+    return found if 'perceive' in found and ({'survive', 'progress'} & set(found)) else None
 
 
 def python_block(reply):
@@ -329,7 +383,10 @@ class Agent(AutoPilot):
         text = ((f"The controller playing now, #{playing['id']}:\n```python\n{playing['code']}```\n"
                  if playing and goal.startswith('replace') else '')
                 + f"Write a controller for this goal: {goal}")
-        return python_block(self.ask(obs, 'writer', goal[:60], WRITER, text, 1500, lead=self.context(obs, view)))
+        if view['mode'] == 'turn-based':   # a game that waits for input keeps the single controller
+            return python_block(self.ask(obs, 'writer', goal[:60], WRITER, text, 1500, lead=self.context(obs, view)))
+        reply = self.ask(obs, 'writer', goal[:60], MODULE_WRITER, text, 1800, lead=self.context(obs, view))
+        return modules_of(reply) or python_block(reply)
 
     def vary(self, obs, entry, view):
         text, lead = f"Controller #{entry['id']} ({entry['desc']}):\n```python\n{entry['code']}```\n", self.context(obs, view)

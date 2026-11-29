@@ -83,6 +83,70 @@ def to_pixels(params, width, height):
     return params
 
 
+ARROWS = {'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'}
+ENTRY_FN = {'controller': 'control', 'perceive': 'perceive', 'survive': 'control', 'progress': 'control'}
+
+
+class ModuleSet:
+    """Perception plus up to two modules, played as one controller.
+
+    perceive(frame, mem) -> world: what is where, once per tick, shared by the modules.
+    survive(frame, mem, world) -> {"keys": [movement keys], "danger": bool, optionally "x", "y"}
+    progress(frame, mem, world) -> {"keys": [...], "x": .., "y": .., "buttons": [...]}
+    The result is ONE sequence step of a tick: while survive reports danger it owns the movement keys (and the
+    pointer, if it gives one: games moved by the mouse); otherwise progress moves. Progress keeps its action keys
+    and buttons either way. Movement keys are the arrows and every key survive ever used. A module that crashes or
+    makes the tick too slow is switched off and the other plays on; a failing perception stops the set.
+    """
+
+    def __init__(self, parts):
+        self.parts = parts           # kind -> library entry
+        self.movement = set(ARROWS)
+        self.dead = {}               # kind -> why it was switched off in this run
+        self.danger = False
+
+    def __call__(self, frame, mem):
+        took = {}
+
+        def run(kind, *args):
+            began = time.time()
+            try:
+                return self.parts[kind]['fn'](frame, mem.setdefault(kind, {}), *args) or {}
+            finally:
+                took[kind] = time.time() - began
+
+        world = run('perceive')
+        out = {}
+        for kind in ('survive', 'progress'):
+            if kind in self.parts and kind not in self.dead:
+                try:
+                    out[kind] = run(kind, world)
+                except Exception as e:
+                    self.dead[kind] = f'crashed: {e!r}'
+        if sum(took.values()) > CONTROLLER_MAX_S:
+            slowest = max(took, key=took.get)
+            if slowest == 'perceive':
+                raise TimeoutError(f"perception too slow ({took['perceive']:.2f} s)")
+            self.dead[slowest] = f'too slow ({took[slowest]:.2f} s)'
+            out.pop(slowest, None)
+        if not any(k in self.parts and k not in self.dead for k in ('survive', 'progress')):
+            mem['handoff'] = 'all modules failed: ' + '; '.join(f'{k} {why}' for k, why in self.dead.items())
+            return None
+        survive, progress = out.get('survive', {}), out.get('progress', {})
+        self.danger = bool(survive.get('danger'))
+        self.movement |= set(survive.get('keys') or [])
+        own = list(progress.get('keys') or [])
+        if self.danger:
+            keys = list(survive.get('keys') or []) + [k for k in own if k not in self.movement]
+            pointer = survive if survive.get('x') is not None else progress
+        else:
+            keys, pointer = own, progress
+        step = {'keys': list(dict.fromkeys(keys))[:8], 'buttons': list(progress.get('buttons') or []), 'duration_ms': 200}
+        if pointer.get('x') is not None and pointer.get('y') is not None:
+            step['x'], step['y'] = pointer['x'], pointer['y']
+        return {'tool': 'sequence', 'params': {'steps': [step]}}
+
+
 def thumb(image):
     return np.asarray(image.convert('L').resize((16, 16)), dtype=np.float32).ravel()
 
@@ -201,6 +265,8 @@ class Agent:
     def library_text(self, t):
         lines = []
         for e in self.library:
+            if e['status'] == 'part':
+                continue   # shown through its set
             if e['status'] in ('ok', 'running', 'stored') or e['status'].startswith('worse'):
                 read = e['readings']
                 lines.append(f"#{e['id']} [screen {e['scene']}] {e['desc']}: played {self.runtime(e, t):.0f} s, "
@@ -350,7 +416,8 @@ class Agent:
         if e and t - self.controller_t >= CHECK_S and self._job('checker', 'checker', self.check, obs, entry=e['id']):
             self.controller_t = t   # also during a trial: its readings decide it
         tries = e and sum(x['parent'] == e['id'] for x in self.library)
-        if (e and not self.trial and self.runtime(e, t) >= VARY_AFTER_S and t >= e.get('vary_t', 0)
+        if (e and e.get('kind', 'controller') == 'controller' and not self.trial and self.runtime(e, t) >= VARY_AFTER_S
+                and t >= e.get('vary_t', 0)
                 and self._job('variant', 'variant', self.vary, obs,
                               {'id': e['id'], 'desc': e['desc'], 'code': e['code'], 'tries': tries}, entry=e['id'])):
             e['vary_t'] = t + 30
@@ -384,7 +451,8 @@ class Agent:
         if not code:
             return
         try:
-            entry = self._new_entry(code, t, scene=job['scene'], goal=goal)
+            entry = (self._new_set(code, t, scene=job['scene'], goal=goal) if isinstance(code, dict)
+                     else self._new_entry(code, t, scene=job['scene'], goal=goal))
         except Exception as e:
             self._wake(t, f'the controller written for "{goal}" failed to load: {e!r}')
             return
@@ -523,7 +591,8 @@ class Agent:
             self._got_analyst_probe(None, decision, True, None, t)
             return self._probe(t, image) if self.probes else None
         if 'reuse' in decision:
-            entry = next((e for e in self.library if e['id'] == decision['reuse'] and 'fn' in e), None)
+            entry = next((e for e in self.library if e['id'] == decision['reuse'] and 'fn' in e
+                          and e.get('kind', 'controller') in ('controller', 'modules')), None)
             if entry is None:
                 raise ValueError(f"there is no working controller #{decision['reuse']}")
             self._start(entry, t)
@@ -556,20 +625,37 @@ class Agent:
 
     # --- controllers and their library ---
 
-    def _new_entry(self, code, t, scene=None, parent=None, goal=None):
+    def _new_entry(self, code, t, scene=None, parent=None, goal=None, kind='controller'):
         first = code.strip().splitlines()[0] if code.strip() else ''
         entry = {'id': len(self.library) + 1, 'scene': self.scene_id if scene is None else scene, 'code': code,
-                 'parent': parent, 'goal': goal,
+                 'parent': parent, 'goal': goal, 'kind': kind,
                  'desc': first.lstrip('#').replace('skill:', '').strip() if first.startswith('#') else first[:60],
                  'runtime': 0.0, 'readings': [], 'status': 'new', 'reason': ''}
         self.library.append(entry)
         namespace = {'np': np}
         try:
             exec(code, namespace)   # trusted: only our own model writes this code
-            entry['fn'] = namespace['control']
+            entry['fn'] = namespace[ENTRY_FN[kind]]
         except Exception as e:
             entry['status'], entry['reason'] = 'crashed', repr(e)
             raise
+        return entry
+
+    def _new_set(self, codes, t, scene=None, goal=None):
+        """A set of modules: one library entry per module (kind perceive / survive / progress), and one entry of
+        kind 'modules' that plays them together and that starts, stops, is read and is ranked like a controller."""
+        if 'perceive' not in codes or not ({'survive', 'progress'} & set(codes)):
+            raise ValueError('a module set needs perceive and at least one of survive, progress')
+        parts = {kind: self._new_entry(code, t, scene=scene, goal=goal, kind=kind) for kind, code in codes.items()}
+        for part in parts.values():
+            part['status'] = 'part'
+        entry = {'id': len(self.library) + 1, 'scene': self.scene_id if scene is None else scene, 'kind': 'modules',
+                 'parts': {kind: part['id'] for kind, part in parts.items()}, 'parent': None, 'goal': goal,
+                 'code': '\n'.join(part['code'] for part in parts.values()),
+                 'desc': ' + '.join(f"{kind} #{part['id']}" for kind, part in parts.items()),
+                 'runtime': 0.0, 'readings': [], 'status': 'new', 'reason': ''}
+        entry['fn'] = ModuleSet(parts)
+        self.library.append(entry)
         return entry
 
     def runtime(self, entry, t):
@@ -603,6 +689,8 @@ class Agent:
     def _start(self, entry, t):
         if self.entry is not entry:
             self._stop(t, 'ok', f"replaced by #{entry['id']}")
+        if entry.get('kind') == 'modules':   # every start gives switched-off modules a fresh chance
+            entry['fn'] = ModuleSet({kind: self.library[i - 1] for kind, i in entry['parts'].items()})
         self.controller, self.entry, self.controller_mem = entry['fn'], entry, {}
         self._bump()
         self.play_scenes.add(self.scene_id)
@@ -635,7 +723,9 @@ class Agent:
             self._stop(t, 'crashed', repr(e), wake=f'controller crashed: {e!r}')
             return None
         took = time.time() - start
-        if took > CONTROLLER_MAX_S:
+        if isinstance(self.controller, ModuleSet):
+            self._module_report(t)
+        elif took > CONTROLLER_MAX_S:
             self._stop(t, 'too slow', f'{took:.2f} s per call', wake=f'controller too slow ({took:.2f} s per call), stopped')
             return None
         if choice is None:
@@ -643,6 +733,16 @@ class Agent:
             self._stop(t, 'ok', reason, wake=reason)
             return None
         return Action(choice['tool'], choice.get('params') or {})
+
+    def _module_report(self, t):
+        fn = self.controller
+        self.stats['module ticks'] += 1
+        self.stats['danger ticks'] += fn.danger
+        for kind, why in fn.dead.items():
+            part = self.library[self.entry['parts'][kind] - 1]
+            if part['status'] == 'part':
+                part['status'], part['reason'] = ('too slow' if why.startswith('too slow') else 'crashed'), why
+                self.events.append((t, f"{kind} #{part['id']} switched off ({why}); the rest of #{self.entry['id']} plays on"))
 
     def _start_trial(self, code, t):
         parent = self.entry

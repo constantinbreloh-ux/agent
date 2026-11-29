@@ -393,6 +393,50 @@ agent.memory['metrics'][0]['direction'] = 'lower'
 assert agent.best_reading() == 40.0
 print('restart and metric ok')
 
+# 8p. Stage 1, modules: perception once per tick, survive owns the movement keys while it reports danger,
+#     progress keeps its action keys, buttons and pointer; a module that crashes is switched off and the other
+#     plays on; a failing perception stops the set; parts are not playable alone.
+PERCEIVE = '# perceive: me\nP = {}\ndef perceive(frame, mem): return {"me": (500, 500)}'
+SURVIVE = '''# survive: dodge
+P = {}
+def control(frame, mem, world):
+    mem['n'] = mem.get('n', 0) + 1
+    return {"keys": ["ArrowLeft"], "danger": mem['n'] % 2 == 0}'''
+PROGRESS = '# progress: aim and fire\nP = {}\ndef control(frame, mem, world): return {"keys": ["ArrowRight", "Space"], "x": 100, "y": 200, "buttons": ["left"]}'
+agent = Agent()
+agent.step(obs(0.0), [])
+entry = agent._new_set({'perceive': PERCEIVE, 'survive': SURVIVE, 'progress': PROGRESS}, 0.0)
+assert [e['kind'] for e in agent.library] == ['perceive', 'survive', 'progress', 'modules'], agent.library
+frame, mem = None, {}
+calm = entry['fn'](frame, mem)['params']['steps'][0]
+assert calm == {'keys': ['ArrowRight', 'Space'], 'buttons': ['left'], 'duration_ms': 200, 'x': 100, 'y': 200}, calm
+danger = entry['fn'](frame, mem)['params']['steps'][0]
+assert danger['keys'] == ['ArrowLeft', 'Space'] and (danger['x'], danger['y']) == (100, 200), danger   # ArrowRight is movement
+MOUSE = '# survive: flee\nP = {}\ndef control(frame, mem, world): return {"keys": [], "danger": True, "x": 900, "y": 900}'
+mouse = agent._new_set({'perceive': PERCEIVE, 'survive': MOUSE, 'progress': PROGRESS}, 0.0)
+step = mouse['fn'](frame, {})['params']['steps'][0]
+assert (step['x'], step['y']) == (900, 900) and step['buttons'] == ['left'], step   # mouse-moved game: survive steers
+
+agent = FakeModel([{'write': 'play'}])
+agent.write_code = {'perceive': PERCEIVE, 'survive': '# survive: broken\nP = {}\ndef control(frame, mem, world): 1/0',
+                    'progress': PROGRESS}
+actions = play(agent, 2.0)
+assert agent.entry and agent.entry['kind'] == 'modules', texts(agent)
+assert any('survive #2 switched off' in e for e in texts(agent)) and agent.library[1]['status'] == 'crashed', texts(agent)
+assert actions[-1].tool == 'sequence' and actions[-1].params['steps'][0]['keys'] == ['ArrowRight', 'Space'], actions[-1]
+assert agent.stats['module ticks'] > 3, agent.stats
+try:
+    agent._apply({'reuse': 3}, 3.0, None)   # a part alone is not playable
+    raise AssertionError('should fail')
+except ValueError:
+    pass
+
+agent = FakeModel([{'write': 'play'}])
+agent.write_code = {'perceive': '# perceive: broken\nP = {}\ndef perceive(frame, mem): 1/0', 'progress': PROGRESS}
+play(agent, 1.6)
+assert agent.library[-1]['kind'] == 'modules' and agent.library[-1]['status'] == 'crashed', agent.library[-1]
+print('modules ok')
+
 # 9. Menu -> (action) -> play -> (action) -> game over -> (action) -> play: one game over, an attempt longer
 #    than 0 s, and on the way back into play the best controller restarts without the player.
 autopilot.BEST_MIN_S = 0.5
@@ -594,7 +638,16 @@ assert [c['type'] for c in content] == ['text'] + ['image_url'] * 6 + ['text'] a
 FakeServer.reply = 'Type: shooter\nProgress display: 380,0,420,40\nWhat counts: money'
 assert agent.analyse(o, 'note', agent._view(5.0)) == {'note': FakeServer.reply, 'display_box': (380, 0, 420, 40), 'metrics': []}
 FakeServer.reply = '```python\n# skill: aim\ndef control(frame, mem): return None\n```'
-assert agent.write(o, 'aim at ships', agent._view(5.0)).startswith('# skill: aim') and FakeServer.body['max_tokens'] == 1500
+assert agent.write(o, 'aim at ships', agent._view(5.0)).startswith('# skill: aim') and FakeServer.body['max_tokens'] == 1800
+FakeServer.reply = ('```python\n# perceive: finds me\nP = {}\ndef perceive(frame, mem): return {}\n```\n'
+                    '```python\n# progress: fires\nP = {}\ndef control(frame, mem, world): return {"keys": ["Space"]}\n```')
+written = agent.write(o, 'fire', agent._view(5.0))
+assert set(written) == {'perceive', 'progress'} and written['progress'].startswith('# progress: fires'), written
+assert gemma.modules_of('```python\n# progress: x\ndef control(f, m, w): pass\n```') is None   # no perception
+agent.memory['mode'] = 'turn-based'
+FakeServer.reply = '```python\n# skill: step\ndef control(frame, mem): return None\n```'
+assert agent.write(o, 'step', agent._view(5.0)).startswith('# skill: step') and FakeServer.body['max_tokens'] == 1500
+agent.memory['mode'] = None
 assert not any('Controller library' in c.get('text', '') for c in FakeServer.body['messages'][1]['content'])   # only the player
 agent.controller, agent.controller_start = True, 1.0
 agent.entry = {'id': 3, 'desc': 'aim', 'code': 'def control(frame, mem): pass\n', 'readings': [(2.0, 10.0)]}

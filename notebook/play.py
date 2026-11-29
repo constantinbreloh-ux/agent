@@ -122,6 +122,11 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                     (len(c), median(r[3] for r in c), median(r[4] for r in c)) for c in (
                         [r for r in replies if r[5] == 'variant' and r[1].startswith('variant: P of')],
                         [r for r in replies if r[5] == 'variant' and not r[1].startswith('variant: P of')])],
+                'modules (id, kind, status, s)': [(e['id'], e['kind'], e['status'], round(agent.runtime(e, obs.elapsed_s)))
+                                                  for e in agent.library if e.get('kind', 'controller') != 'controller'],
+                'danger share': round(agent.stats['danger ticks'] / agent.stats['module ticks'], 2)
+                if agent.stats['module ticks'] else None,
+                'game over per min': round(len(agent.attempts) / max(obs.elapsed_s / 60, 1e-9), 2),
                 'variants': dict(agent.variants), 'display box': agent.memory.get('display_box'),
                 'display ticks like a clock': agent.ticking,
                 'probes': agent.memory.get('probes'), 'note': agent.memory.get('note'),
