@@ -420,7 +420,8 @@ class Agent:
             m['progress'].append((seen, text))
             if number is not None:
                 m['numbers'].append((seen, number))
-            if number is not None and self.entry and current and self._settled(self.entry, seen):
+            if (number is not None and self.entry and current and self._settled(self.entry, seen)
+                    and updates.get('state') in (None, 'playing', 'paused')):   # a menu's number is no play
                 self.entry['readings'].append((seen, number))   # read under this controller: compare by it
         self._state(t, updates.get('state'), 'player')
         if updates.get('note_fix'):
@@ -521,7 +522,7 @@ class Agent:
         trend = 'unknown'
         if entry is not None:
             if verdict.get('reading') is not None:
-                if self._settled(entry, job['t']):   # when its screenshot was taken
+                if self._settled(entry, job['t']) and verdict.get('state') in (None, 'playing', 'paused'):
                     entry['readings'].append((job['t'], verdict['reading']))
                 self.memory['numbers'].append((job['t'], verdict['reading']))
             read = [v for _, v in entry['readings']]
@@ -537,7 +538,8 @@ class Agent:
         self.verdicts[f'{kind} when {trend}'] += 1
         self.events.append((t, f"checker on #{job['entry']}: {kind} ({verdict.get('reason', '')[:80]})"))
         if (verdict.get('dead') and self.trial and self.trial['entry'] is entry and self.entry is entry
-                and self._settled(entry, job['t'])):   # a death right after the switch is the parent's
+                and self._settled(entry, job['t'])   # a death right after the switch is the parent's
+                and self._early_death(job['t'] - self.attempt_t)):   # dying as usual says nothing about it
             parent = self._fail_trial(t, 'it lost a life')
             self._start(parent, t)
             self.events.append((t, f"controller #{parent['id']} plays again"))
@@ -964,14 +966,20 @@ class Agent:
         """Whether what shows at t is the doing of `entry`: SETTLE_S after its latest start."""
         return 'since' not in entry or t >= entry['since'] + SETTLE_S
 
-    def _fail_trial(self, t, why):
-        """A variant on trial whose player died or whose run ended is worse than its parent, whatever it read."""
+    def _early_death(self, alive):
+        """Whether an attempt that lasted `alive` s ended sooner than attempts usually do (median of 2 or more)."""
+        return len(self.attempts) < 2 or alive < statistics.median(self.attempts)
+
+    def _fail_trial(self, t, why, alive=None):
+        """A variant on trial whose player died or whose run ended is worse than its parent, whatever it read,
+        if it died sooner than an attempt usually lasts (alive: how long this attempt had lasted)."""
         trial, self.trial = self.trial, None
         if not trial:
             return None
         variant = trial['entry']
-        if t < trial['start'] + SETTLE_S:   # too soon to be its doing: no verdict on it
-            return trial['parent']
+        if t < trial['start'] + SETTLE_S or (alive is not None and not self._early_death(alive)):
+            self.events.append((t, f"variant #{variant['id']} on trial: {why}, no sooner than usual; no verdict"))
+            return trial['parent']   # too soon to be its doing, or a death as usual: no verdict on it
         if self.entry is variant:
             self._stop(t, f"worse than #{trial['parent']['id']}", why)
         elif variant['status'] in ('ok', 'running', 'no progress'):   # already stopped by the game over
@@ -1214,11 +1222,11 @@ class Agent:
             return
         ended = t - self.attempt_t        # measured before the next attempt's clock starts
         self.over_seen = True
+        self._fail_trial(t, 'the run ended', alive=ended)
         self.attempts.append(ended)
         self.over_times.append(t)
         self.attempt_t = self.restart_t = self.resume_t = t
         self.stats[f'game over by {source}'] += 1
-        self._fail_trial(t, 'the run ended')
         replay = self.exits.get(self.scene_id) or (self.start_exit if self.on_start else [])
         self.queue, self.queue_t = list(replay), t   # restart at once, without waiting for the player
         self.restart_pending = bool(replay) and self.on_start

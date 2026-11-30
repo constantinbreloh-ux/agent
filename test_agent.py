@@ -258,6 +258,21 @@ assert agent.trial is None and agent.library[2]['status'] == 'running' and agent
 autopilot.SETTLE_S = 0
 
 # 7h. The gain per minute is measured per attempt: the number's reset at a game over is no loss.
+# 7i. A death fails a trial only if it came sooner than attempts usually last; a menu's number is no play.
+agent = FakeModel([])
+agent._obs = obs(1.0)
+parent = agent._new_entry(MOVE, 1.0)
+agent._start(parent, 10.0)
+agent.attempts, agent.attempt_t = [7.0, 8.0, 6.0], 10.0
+agent._start_trial(MOVE, 12.0)
+agent._got_checker({'entry': 2, 't': 18.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 3, 'dead': True}, True, None, 19.0)
+assert agent.trial and agent.entry is agent.library[1], texts(agent)   # died after 8 s, as usual: plays on
+agent._got_checker({'entry': 2, 't': 20.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 0, 'state': 'menu'}, True, None, 21.0)
+assert agent.library[1]['readings'] == [(18.0, 3)], agent.library[1]['readings']
+agent.attempt_t = 17.0
+agent._got_checker({'entry': 2, 't': 22.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 4, 'dead': True}, True, None, 23.0)
+assert agent.trial is None and agent.library[1]['status'] == 'worse than #1', texts(agent)   # died after 5 s: sooner
+
 agent = Agent()
 agent.over_times = [30.0]
 readings = [(0.0, 0), (20.0, 400), (35.0, 0), (55.0, 300)]
