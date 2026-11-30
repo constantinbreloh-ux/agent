@@ -244,6 +244,7 @@ class Agent:
         self.library = []
         self.last_frames = deque(maxlen=12)   # (game time, jpeg), one a second
         self.attempts = []                    # durations of ended attempts
+        self.deaths = []                      # ... of those that ended in a death, not a round's end
         self.controller = self.entry = self.trial = None
         self.probes, self.queue, self.queue_t = [], [], 0
         self.wake = 'new game'
@@ -537,7 +538,7 @@ class Agent:
             self.verdicts['REPLACE overruled'] += 1
         self.verdicts[f'{kind} when {trend}'] += 1
         self.events.append((t, f"checker on #{job['entry']}: {kind} ({verdict.get('reason', '')[:80]})"))
-        if (verdict.get('dead') and self.trial and self.trial['entry'] is entry and self.entry is entry
+        if (verdict.get('dead') and verdict.get('state') != 'level_end' and self.trial and self.trial['entry'] is entry and self.entry is entry
                 and self._settled(entry, job['t'])   # a death right after the switch is the parent's
                 and self._early_death(job['t'] - self.attempt_t)):   # dying as usual says nothing about it
             parent = self._fail_trial(t, 'it lost a life')
@@ -968,16 +969,16 @@ class Agent:
 
     def _early_death(self, alive):
         """Whether an attempt that lasted `alive` s ended sooner than attempts usually do (median of 2 or more)."""
-        return len(self.attempts) < 2 or alive < statistics.median(self.attempts)
+        return len(self.deaths) < 2 or alive < statistics.median(self.deaths)
 
-    def _fail_trial(self, t, why, alive=None):
+    def _fail_trial(self, t, why, alive=None, judge=True):
         """A variant on trial whose player died or whose run ended is worse than its parent, whatever it read,
         if it died sooner than an attempt usually lasts (alive: how long this attempt had lasted)."""
         trial, self.trial = self.trial, None
         if not trial:
             return None
         variant = trial['entry']
-        if t < trial['start'] + SETTLE_S or (alive is not None and not self._early_death(alive)):
+        if not judge or t < trial['start'] + SETTLE_S or (alive is not None and not self._early_death(alive)):
             self.events.append((t, f"variant #{variant['id']} on trial: {why}, no sooner than usual; no verdict"))
             return trial['parent']   # too soon to be its doing, or a death as usual: no verdict on it
         if self.entry is variant:
@@ -1188,7 +1189,7 @@ class Agent:
             return
         states = self.memory['states']
         states.append((round(t, 1), state, source))
-        ended = ('game_over', 'menu')
+        ended = ('game_over', 'menu', 'level_end')
         if state == 'playing':
             resumed = self.over_seen
             self.over_seen, self.was_playing = False, True
@@ -1200,7 +1201,9 @@ class Agent:
             self.was_playing = False
             self._stop(t, 'ok', f'the model saw {state}')
             self._bump(game_over=True)
-            self._end_attempt(t, f'the model saw {states[-2][1]} and {state} after play', 'state')
+            round_end = 'level_end' in (state, states[-2][1])   # a round that simply ended: nobody died
+            self._end_attempt(t, f'the model saw {states[-2][1]} and {state} after play',
+                              'round end' if round_end else 'state')
         elif state in ended and self.was_playing and not self.over_seen and self.entry:
             self.controller_t = t - CHECK_S   # one sighting: the checker looks again at once, not in CHECK_S
 
@@ -1222,8 +1225,11 @@ class Agent:
             return
         ended = t - self.attempt_t        # measured before the next attempt's clock starts
         self.over_seen = True
-        self._fail_trial(t, 'the run ended', alive=ended)
+        self._fail_trial(t, 'the round ended' if source == 'round end' else 'the run ended', alive=ended,
+                         judge=source != 'round end')   # a round that simply ended judges no one
         self.attempts.append(ended)
+        if source != 'round end':
+            self.deaths.append(ended)
         self.over_times.append(t)
         self.attempt_t = self.restart_t = self.resume_t = t
         self.stats[f'game over by {source}'] += 1

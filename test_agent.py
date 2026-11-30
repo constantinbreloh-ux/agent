@@ -263,7 +263,8 @@ agent = FakeModel([])
 agent._obs = obs(1.0)
 parent = agent._new_entry(MOVE, 1.0)
 agent._start(parent, 10.0)
-agent.attempts, agent.attempt_t = [7.0, 8.0, 6.0], 10.0
+agent.attempts = agent.deaths = [7.0, 8.0, 6.0]
+agent.attempt_t = 10.0
 agent._start_trial(MOVE, 12.0)
 agent._got_checker({'entry': 2, 't': 18.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 3, 'dead': True}, True, None, 19.0)
 assert agent.trial and agent.entry is agent.library[1], texts(agent)   # died after 8 s, as usual: plays on
@@ -272,6 +273,17 @@ assert agent.library[1]['readings'] == [(18.0, 3)], agent.library[1]['readings']
 agent.attempt_t = 17.0
 agent._got_checker({'entry': 2, 't': 22.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 4, 'dead': True}, True, None, 23.0)
 assert agent.trial is None and agent.library[1]['status'] == 'worse than #1', texts(agent)   # died after 5 s: sooner
+
+# 7j. A round that simply ends (level_end) ends the attempt but is no death: a trial gets no verdict.
+agent = FakeModel([])
+agent._obs = obs(1.0)
+parent = agent._new_entry(MOVE, 1.0)
+agent._start(parent, 10.0)
+agent._start_trial(MOVE, 20.0)
+for when, state in ((21.0, 'playing'), (30.0, 'level_end'), (31.0, 'menu')):
+    agent._state(when, state, 'checker')
+assert agent.trial is None and agent.library[1]['status'] == 'ok' and not agent.deaths, (agent.library, texts(agent))
+assert agent.stats['game over by round end'] == 1 and len(agent.attempts) == 1, agent.stats
 
 agent = Agent()
 agent.over_times = [30.0]

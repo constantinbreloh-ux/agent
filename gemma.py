@@ -38,6 +38,8 @@ running while you think: answer quickly and keep the game moving.
 Your reply:
 Progress: <just the number of the current metric (below) on this screen, e.g. 120; or unknown>
 State: <what this screen shows: menu, playing, paused, game_over, level_end or loading>
+  (a screen with a result but no "game over" - "you earned", "level complete", a score summary - is level_end:
+  the round ended, nobody died)
 Note: <only if a line of the game note is wrong: the corrected line, e.g. "Progress display: 0,930,999,999">
 Then exactly one of:
 - one action as JSON on one line, from the tools above
@@ -140,7 +142,9 @@ CHECKER = '''You check a controller that plays a real-time browser game. The ima
 first; the last image is now. Reply in exactly five lines:
 Progress: <the current metric's number on the last image, or unknown>
 State: <what the last image shows: menu, playing, paused, game_over, level_end or loading>
-Dead: yes or no (the player visibly died or lost a life on these images)
+  (a screen with a result but no "game over" - "you earned", "level complete", a score summary - is level_end:
+  the round ended, nobody died)
+Dead: yes or no (the player visibly died or lost a life on these images; a round that simply ended is no)
 Verdict: KEEP or REPLACE
 Reason: <one line: what the controller does well or wrong, and what a better one should do>
 REPLACE only when it clearly fails at what counts; while it works, KEEP. Restarting after a game over and
@@ -187,8 +191,8 @@ Holds: yes or no - whether the screen and the numbers read agree with the predic
 
 LESSON = '''A run of a real-time browser game just ended (or a level changed). The images show the last seconds
 before it, oldest first; the last image is now. Reply in two lines:
-Lesson: <what ended the run, and what to do differently next time>
-Cause: hit by danger, overwhelmed / too slow progress, or other'''
+Lesson: <what ended the run - a death, or the round or level simply ending - and what would score more next time>
+Cause: hit by danger, overwhelmed / too slow progress, round ended, or other'''
 
 
 def parse(reply, width, height):
@@ -470,6 +474,6 @@ class Agent(AutoPilot):
             lesson = re.search(r'Lesson:\s*(.+)', reply)
             cause = (re.search(r'Cause:\s*(.+)', reply) or re.search('$', '')).group(0).lower()
             return {'lesson': (lesson.group(1) if lesson else reply).strip()[:200],
-                    'cause': 'danger' if 'hit' in cause or 'danger' in cause else
+                    'cause': 'round' if 'round' in cause or 'level' in cause else 'danger' if 'hit' in cause or 'danger' in cause else
                              'progress' if 'overwhelm' in cause or 'slow' in cause else 'other'}
         return None

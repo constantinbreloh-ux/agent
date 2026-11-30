@@ -133,6 +133,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 'diagnoses (s, module, why)': agent.diagnoses, 'patches': dict(agent.patches),
                 'danger share': round(agent.stats['danger ticks'] / agent.stats['module ticks'], 2)
                 if agent.stats['module ticks'] else None,
+                'round ends (level_end, no death)': agent.stats['game over by round end'],
                 'game over per min': round(len(agent.attempts) / max(obs.elapsed_s / 60, 1e-9), 2),
                 'controller share': round(sum(v for k, v in tools_used.items() if k.startswith('controller')) / max(turns, 1), 2),
                 'controller stops per min': round(len(agent.stops) / max(obs.elapsed_s / 60, 1e-9), 2),
