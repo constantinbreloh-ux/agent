@@ -39,7 +39,7 @@ Your reply:
 Progress: <just the number of the current metric (below) on this screen, e.g. 120; or unknown>
 State: <what this screen shows: menu, playing, paused, game_over, level_end or loading>
   (a screen with a result but no "game over" - "you earned", "level complete", a score summary - is level_end:
-  the round ended, nobody died)
+  the round ended, nobody died; so is a menu that shows the result of the run just played)
 Note: <only if a line of the game note is wrong: the corrected line, e.g. "Progress display: 0,930,999,999">
 Then exactly one of:
 - one action as JSON on one line, from the tools above
@@ -143,7 +143,7 @@ first; the last image is now. Reply in exactly five lines:
 Progress: <the current metric's number on the last image, or unknown>
 State: <what the last image shows: menu, playing, paused, game_over, level_end or loading>
   (a screen with a result but no "game over" - "you earned", "level complete", a score summary - is level_end:
-  the round ended, nobody died)
+  the round ended, nobody died; so is a menu that shows the result of the run just played)
 Dead: yes or no (the player visibly died or lost a life on these images; a round that simply ended is no)
 Verdict: KEEP or REPLACE
 Reason: <one line: what the controller does well or wrong, and what a better one should do>

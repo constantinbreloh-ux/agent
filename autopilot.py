@@ -69,6 +69,8 @@ TURN_MOVES = 5             # in a game that waits for input, at most this many m
 START_MATCH = 0.03         # the start screen shows again if fewer than this share of preview pixels differ
 START_LEFT = 0.10          # ... once the screen had differed from it by more than this share, so a menu that is a
                            # small overlay on the play field does not read as game over during play
+HELP_S = 6                 # at game start the code tries likely start inputs this long, without the model
+HELP_EVERY_S = 0.4         # ... one every this often, so each gets a moment to show its effect
 REPLAY_GAP_S = 0.6         # between replayed restart actions
 EDIT_FAILS = 2             # improvements of one controller that did worse in a row before one is written anew
 REPAIRS = 2                # a controller that crashes is fixed this often, then given up
@@ -166,6 +168,22 @@ class ModuleSet:
         if pointer.get('x') is not None and pointer.get('y') is not None:
             step['x'], step['y'] = pointer['x'], pointer['y']
         return {'tool': 'sequence', 'params': {'steps': [step]}}
+
+
+START_WORDS = r'(?:start|play|begin|restart|continue)'
+
+
+def start_candidates(controls, width, height):
+    """Likely inputs that start a game: keys the controls name for starting, then Space and Enter, then clicks
+    down the middle of the screen, where play buttons usually are."""
+    keys = []
+    for m in re.finditer(r'\b(space(?:bar)?|enter|return|[a-z0-9])\b(?:\s+key)?\s*(?:to|=|:|-)\s*' + START_WORDS, controls, re.I):
+        word = m.group(1).lower()
+        keys.append('Space' if word.startswith('space') else 'Enter' if word in ('enter', 'return') else word)
+    keys = list(dict.fromkeys(keys + ['Space', 'Enter']))
+    clicks = [to_pixels({'x': 500, 'y': y}, width, height) for y in (500, 600, 700, 400, 800, 300)]
+    return ([Action('press_key', {'key': k, 'hold_ms': 100}) for k in keys]
+            + [Action('click', c) for c in clicks])
 
 
 def thumb(image):
@@ -277,6 +295,7 @@ class Agent:
         self.idle_moves = deque(maxlen=MODE_WINDOW)   # per idle second: did the screen change on its own?
         self.prev_small = self.start_small = None     # last second's preview; the very first screen's
         self.left_start = self.on_start = self.restart_pending = False
+        self.helper, self.helper_t, self.left_start_t = None, 0.0, None   # the start helper; when play first showed
         self.start_actions, self.start_exit = [], []   # actions taken on the first screen / the ones that left it
         self.verify_fails = 0
         self.memory['numbers'] = []                    # (game time, number) read for the current metric, by anyone
@@ -355,6 +374,8 @@ class Agent:
             self._end_patch(t)
         if action is None and self.trial and t >= self.trial['end']:
             action = self._end_trial(t, image)
+        if action is None and not self.left_start and t < HELP_S and not self.controller and not self.queue:
+            action = self._help_start(t, obs, image)
         if self.pending_probes and not self.controller and not self.queue and not self.probes:
             self._start_probes(t)
         probing = bool(self.probes)
@@ -1132,6 +1153,18 @@ class Agent:
                         self._job('planner', 'planner', self.plan, self._obs)
         self.prev_small = small
 
+    def _help_start(self, t, obs, image):
+        """Until play first shows: one likely start input every HELP_EVERY_S, the model's turn meanwhile."""
+        if self.helper is None:
+            self.helper = start_candidates((getattr(obs, 'info', None) or {}).get('controls', ''), *image.size)
+        if t < self.helper_t or not self.helper:
+            return None
+        self.helper_t = t + HELP_EVERY_S
+        action = self.helper.pop(0)
+        self.start_actions = [action]   # if the screen leaves now, this is what left it
+        self.events.append((t, f'start helper: {action.tool} {action.params}'))
+        return action
+
     def _start_screen(self, t, small):
         """Many games return to their first screen when a run ends; a model-free way to see it, even when the
         pixel change is too small for a scene change."""
@@ -1142,6 +1175,8 @@ class Agent:
         self.on_start = differ < START_MATCH
         if differ > START_LEFT and not self.left_start:   # play shows: what was done on the first screen led here
             self.left_start = True
+            if self.left_start_t is None:
+                self.left_start_t = round(t, 1)
             self.start_exit = self.start_actions or self.start_exit
             self.start_actions = []
             self._resumed(t)

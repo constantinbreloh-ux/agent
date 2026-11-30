@@ -23,6 +23,7 @@ sys.modules['gga.protocol'] = protocol
 import autopilot  # noqa: E402
 from autopilot import Agent  # noqa: E402
 autopilot.SETTLE_S = 0   # the tests play seconds, not minutes; 7g tests the settling time itself
+autopilot.HELP_S = 0     # no start helper in the tests that check what the player does; 7k tests it
 
 CONTROLLER = '''
 def control(frame, mem):
@@ -284,6 +285,18 @@ for when, state in ((21.0, 'playing'), (30.0, 'level_end'), (31.0, 'menu')):
     agent._state(when, state, 'checker')
 assert agent.trial is None and agent.library[1]['status'] == 'ok' and not agent.deaths, (agent.library, texts(agent))
 assert agent.stats['game over by round end'] == 1 and len(agent.attempts) == 1, agent.stats
+
+# 7k. The start helper tries a start input every HELP_EVERY_S until play shows, and keeps the one that left.
+autopilot.HELP_S = 6
+agent = FakeModel([])
+actions = [agent.step(obs(i * 0.2), []) for i in range(5)]
+tried = [a for a in actions if a.tool != 'skip']
+assert [a.params.get('key') for a in tried[:2]] == ['Space', 'Enter'] and len(tried) == 3, actions
+agent.step(obs(1.2, color=(200, 200, 200)), [])
+agent.step(obs(1.4, color=(200, 200, 200)), [])
+assert agent.left_start_t is not None and agent.start_exit == [tried[-1]], (agent.left_start_t, agent.start_exit)
+assert agent.step(obs(1.6, color=(200, 200, 200)), []).tool == 'skip'   # play shows: the helper is done
+autopilot.HELP_S = 0
 
 agent = Agent()
 agent.over_times = [30.0]

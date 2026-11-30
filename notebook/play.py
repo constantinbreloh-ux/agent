@@ -105,6 +105,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 'skip share while writing': round(agent.stats['skips while writing'] / agent.stats['steps while writing'], 2)
                 if agent.stats['steps while writing'] else None,
                 'first scene change → first action s': agent.first_play_delay,
+                'start screen left after s': agent.left_start_t,
                 'checker verdicts': dict(agent.verdicts),
                 'player replies dropped share': round(agent.stats['player replies dropped'] / agent.stats['player replies'], 2)
                 if agent.stats['player replies'] else None,
