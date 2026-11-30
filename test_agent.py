@@ -298,6 +298,9 @@ agent.step(obs(1.2, color=(200, 200, 200)), [])
 agent.step(obs(1.4, color=(200, 200, 200)), [])
 assert agent.left_start_t is not None and agent.start_exit == [tried[-1]], (agent.left_start_t, agent.start_exit)
 assert agent.step(obs(1.6, color=(200, 200, 200)), []).tool == 'skip'   # play shows: the helper is done
+for i in range(9, 20):   # back on the start screen without any play seen: a menu, not a game over
+    agent.step(obs(i * 0.2), [])
+assert agent.start_exit == [] and not agent.attempts and not agent.queue, (agent.start_exit, agent.attempts)
 autopilot.HELP_S = 0
 
 agent = Agent()

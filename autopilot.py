@@ -292,10 +292,12 @@ class Agent:
         self.probe_results = {}               # control label -> [(situation, screen share, share round the pointer)]
         self.memory.update(metrics=[], metric_i=0, mode=None, states=[])
         self.verify_t, self.over_seen, self.was_playing = None, False, False
+        self.ever_played = False              # the game was seen playing at least once
         self.idle_moves = deque(maxlen=MODE_WINDOW)   # per idle second: did the screen change on its own?
         self.prev_small = self.start_small = None     # last second's preview; the very first screen's
         self.left_start = self.on_start = self.restart_pending = False
         self.helper, self.helper_t, self.left_start_t = None, 0.0, None   # the start helper; when play first showed
+        self.helper_exit, self.helper_last = False, None   # the start exit is the helper's guess; its last input
         self.start_actions, self.start_exit = [], []   # actions taken on the first screen / the ones that left it
         self.verify_fails = 0
         self.memory['numbers'] = []                    # (game time, number) read for the current metric, by anyone
@@ -1166,7 +1168,7 @@ class Agent:
             return None
         self.helper_t = t + HELP_EVERY_S
         action = self.helper.pop(0)
-        self.start_actions = [action]   # if the screen leaves now, this is what left it
+        self.start_actions, self.helper_last = [action], action   # if the screen leaves now, this is what left it
         self.events.append((t, f'start helper: {action.tool} {action.params}'))
         return action
 
@@ -1182,6 +1184,7 @@ class Agent:
             self.left_start = True
             if self.left_start_t is None:
                 self.left_start_t = round(t, 1)
+            self.helper_exit = bool(self.start_actions) and self.start_actions[-1] is self.helper_last
             self.start_exit = self.start_actions or self.start_exit
             self.start_actions = []
             self._resumed(t)
@@ -1189,6 +1192,9 @@ class Agent:
                 self.restart_pending = False
                 self.attempt_t, self.over_seen = t, False
                 self._restart_controller(t)
+        elif self.left_start and self.on_start and not self.over_seen and not self.ever_played and self.helper_exit:
+            self.left_start, self.start_exit, self.helper_exit = False, [], False   # the helper's guess led to a menu
+            self.events.append((t, 'back on the start screen before any play: the input that left it is forgotten'))
         elif self.left_start and self.on_start and not self.over_seen:
             self.left_start = False
             self._stop(t, 'ok', 'the start screen shows again')
@@ -1232,7 +1238,7 @@ class Agent:
         ended = ('game_over', 'menu', 'level_end')
         if state == 'playing':
             resumed = self.over_seen
-            self.over_seen, self.was_playing = False, True
+            self.over_seen, self.was_playing, self.ever_played = False, True, True
             self._resumed(t)
             if resumed and self.controller is None and not self.queue:   # play again after a game over the
                 self._restart_controller(t)                                # pixels missed: the best plays on
