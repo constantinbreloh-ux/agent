@@ -211,6 +211,30 @@ for state in ('playing', 'menu', 'game_over'):
 assert agent.over_seen and agent.controller is None, agent.memory['states']
 agent._state(3.0, 'playing', 'player')
 assert agent.entry is best and 'controller #1 plays again' in texts(agent), texts(agent)
+
+# 7f. A variant on trial whose player dies hands back to its parent at once; so does a game over during the trial.
+agent = FakeModel([{'controller': MOVE}])
+agent.verdict = lambda view: {'verdict': 'KEEP', 'reason': 'x', 'reading': 5.0,
+                              'dead': bool(agent.trial), 'state': 'playing'}
+autopilot.VARY_AFTER_S = 0.5
+agent.variant_code = MOVE.replace('500, "y"', '400, "y"')
+play(agent, 4.0)
+autopilot.VARY_AFTER_S = 20   # CHECK_S stays 1 for 7b
+assert 'variant #2 on trial: it lost a life; back to #1' in texts(agent), texts(agent)
+assert agent.library[1]['status'] == 'worse than #1' and agent._edit_fails(agent.library[0]) >= 1, agent.library
+agent = FakeModel([])
+agent._obs = obs(1.0)
+parent = agent._new_entry(MOVE, 1.0)
+parent.update(status='ok', readings=[(1.0, 10), (9.0, 90)], runtime=8.0)
+agent._start(parent, 10.0)
+agent._start_trial(MOVE, 10.0)
+agent._state(11.0, 'playing', 'checker')
+agent._state(12.0, 'menu', 'checker')
+assert agent.controller_t <= 12.0 - autopilot.CHECK_S and not agent.over_seen   # one sighting: look again at once
+agent._state(13.0, 'menu', 'player')
+assert agent.trial is None and agent.library[1]['status'] == 'worse than #1', agent.library
+agent._state(15.0, 'playing', 'player')
+assert agent.entry is parent, (agent.entry, texts(agent))
 print('improve ok')
 
 # 7b. A rising number is never replaced, whatever the checker says; unknown numbers neither.

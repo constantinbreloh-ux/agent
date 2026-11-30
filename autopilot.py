@@ -531,6 +531,11 @@ class Agent:
             self.verdicts['REPLACE overruled'] += 1
         self.verdicts[f'{kind} when {trend}'] += 1
         self.events.append((t, f"checker on #{job['entry']}: {kind} ({verdict.get('reason', '')[:80]})"))
+        if verdict.get('dead') and self.trial and self.trial['entry'] is entry and self.entry is entry:
+            parent = self._fail_trial(t, 'it lost a life')
+            self._start(parent, t)
+            self.events.append((t, f"controller #{parent['id']} plays again"))
+            return
         if kind == 'REPLACE' and self.entry is entry and self.writing is None and not self.trial:
             reason = verdict.get('reason', '')
             # improve the controller that plays rather than write a new one; anew only after EDIT_FAILS worse edits
@@ -944,6 +949,20 @@ class Agent:
         self.controller_t = t - CHECK_S   # the checker reads the number at once, and then every CHECK_S
         self.events.append((t, f"trying variant #{entry['id']} of #{parent['id']}"))
 
+    def _fail_trial(self, t, why):
+        """A variant on trial whose player died or whose run ended is worse than its parent, whatever it read."""
+        trial, self.trial = self.trial, None
+        if not trial:
+            return None
+        variant = trial['entry']
+        if self.entry is variant:
+            self._stop(t, f"worse than #{trial['parent']['id']}", why)
+        elif variant['status'] in ('ok', 'running', 'no progress'):   # already stopped by the game over
+            variant['status'], variant['reason'] = f"worse than #{trial['parent']['id']}", why
+        self.variants['dropped'] += 1
+        self.events.append((t, f"variant #{variant['id']} on trial: {why}; back to #{trial['parent']['id']}"))
+        return trial['parent']
+
     def _end_trial(self, t, image):
         trial, self.trial = self.trial, None
         variant, parent = trial['entry'], trial['parent']
@@ -1157,6 +1176,8 @@ class Agent:
             self._stop(t, 'ok', f'the model saw {state}')
             self._bump(game_over=True)
             self._end_attempt(t, f'the model saw {states[-2][1]} and {state} after play', 'state')
+        elif state in ended and self.was_playing and not self.over_seen and self.entry:
+            self.controller_t = t - CHECK_S   # one sighting: the checker looks again at once, not in CHECK_S
 
     def _resumed(self, t):
         """A restart counts once play shows again (state playing, the start screen left, a menu left), not when
@@ -1180,6 +1201,7 @@ class Agent:
         self.over_times.append(t)
         self.attempt_t = self.restart_t = self.resume_t = t
         self.stats[f'game over by {source}'] += 1
+        self._fail_trial(t, 'the run ended')
         replay = self.exits.get(self.scene_id) or (self.start_exit if self.on_start else [])
         self.queue, self.queue_t = list(replay), t   # restart at once, without waiting for the player
         self.restart_pending = bool(replay) and self.on_start
