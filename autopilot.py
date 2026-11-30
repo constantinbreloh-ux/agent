@@ -71,6 +71,15 @@ START_LEFT = 0.10          # ... once the screen had differed from it by more th
                            # small overlay on the play field does not read as game over during play
 HELP_S = 6                 # at game start the code tries likely start inputs this long, without the model
 HELP_EVERY_S = 0.4         # ... one every this often, so each gets a moment to show its effect
+# Package A-E (brainstorming, run 29): one switch each, so each can be turned off alone
+HELP_VERIFY = True         # A: a start input counts only if play follows; a still menu after it is backed out of
+LAYERS = True              # B: measure controller vs player per attempt; the clearly better one gets priority
+LAYER_MIN = 2              # ... attempts per layer before choosing
+LAYER_EDGE = 1.2           # ... how much better counts as clearly
+PREFETCH_S = 0.5           # C: wake the player when the sequence playing has this little left (0: when it ends)
+CONSTRAINTS = True         # D: a resource two lessons name as run out becomes a constraint in the note
+UNSTICK_S = 6              # E: a screen frozen this long despite inputs gets click, Enter, Space, Escape (0: off)
+UNSTICK_EVERY_S = 30       # ... at most this often
 REPLAY_GAP_S = 0.6         # between replayed restart actions
 EDIT_FAILS = 2             # improvements of one controller that did worse in a row before one is written anew
 REPAIRS = 2                # a controller that crashes is fixed this often, then given up
@@ -186,6 +195,22 @@ def start_candidates(controls, width, height):
             + [Action('click', c) for c in clicks])
 
 
+NOT_RESOURCES = {'the', 'a', 'an', 'my', 'its', 'his', 'time', 'lives', 'life', 'bounds', 'screen', 'control', 'it',
+                 'them', 'reach', 'range', 'sight', 'view', 'place', 'line', 'track', 'order', 'luck', 'moves', 'turns'}
+
+
+def resource_of(lesson):
+    """D: the resource a lesson names as run out or missing ('battery reached 0', 'not enough iron'), or None."""
+    for pattern in (r'(\w+)\s+(?:reached|hit|dropped to|fell to|ran down to|went to|was at)\s+(?:0|zero)\b',
+                    r'\b(?:ran|run|running) out of (?:the |your )?(\w+)',
+                    r'\b(?:not enough|no more|lack of|too little|out of) (?:the |your )?(\w+)',
+                    r'(\w+) (?:was|is|ran|got|became) (?:empty|depleted|exhausted|used up|drained)'):
+        m = re.search(pattern, lesson, re.I)
+        if m and m.group(1).lower() not in NOT_RESOURCES and not m.group(1).isdigit():
+            return m.group(1).lower()
+    return None
+
+
 def thumb(image):
     return np.asarray(image.convert('L').resize((16, 16)), dtype=np.float32).ravel()
 
@@ -298,6 +323,11 @@ class Agent:
         self.left_start = self.on_start = self.restart_pending = False
         self.helper, self.helper_t, self.left_start_t = None, 0.0, None   # the start helper; when play first showed
         self.helper_exit, self.helper_last = False, None   # the start exit is the helper's guess; its last input
+        self.help_until, self.help_back, self.left_at, self.help_prev = HELP_S, None, None, None   # A
+        self.layers, self.prefer, self.att_steps = {'controller': [], 'player': []}, None, Counter()   # B
+        self.play_numbers = []                # (time, number) read while the state was playing
+        self.memory['constraints'], self.resources = [], Counter()   # D
+        self.still_small, self.still_t, self.unstick_t, self.unstick_pending = None, 0.0, -UNSTICK_EVERY_S, False   # E
         self.start_actions, self.start_exit = [], []   # actions taken on the first screen / the ones that left it
         self.verify_fails = 0
         self.memory['numbers'] = []                    # (game time, number) read for the current metric, by anyone
@@ -314,7 +344,7 @@ class Agent:
                                   'seconds': t - self.controller_start, 'readings': list(e['readings'])},
                 'frames': [jpeg for _, jpeg in self.last_frames],
                 'plan': [dict(g) for g in m['plan']], 'mode': m['mode'],
-                'metric': self.metric(), **extra}
+                'metric': self.metric(), 'constraints': list(m['constraints']), 'prefer': self.prefer, **extra}
 
     def library_text(self, t):
         lines = []
@@ -376,7 +406,7 @@ class Agent:
             self._end_patch(t)
         if action is None and self.trial and t >= self.trial['end']:
             action = self._end_trial(t, image)
-        if action is None and not self.left_start and t < HELP_S and not self.controller and not self.queue:
+        if action is None and not self.left_start and t < self.help_until and not self.controller and not self.queue:
             action = self._help_start(t, obs, image)
         if self.pending_probes and not self.controller and not self.queue and not self.probes:
             self._start_probes(t)
@@ -388,7 +418,7 @@ class Agent:
         if action is None and self.controller:
             action = self._run_controller(t, image)
         restarting = self.restart_pending and t - self.restart_t < RESTART_WAIT_S
-        busy = self.controller or self.probes or self.queue or obs.program_left_s or restarting
+        busy = self.controller or self.probes or self.queue or obs.program_left_s > PREFETCH_S or restarting
         if not busy and self.future is None and not self.wake:
             self._wake(t, 'ready')   # nothing is playing: ask the player for the next move
         if self.wake and self.future is None:
@@ -421,6 +451,12 @@ class Agent:
 
     def _measure(self, t, action, obs, probing):
         self.stats['steps'] += 1
+        if self.controller:
+            self.att_steps['controller'] += 1
+        else:
+            self.stats['steps without controller'] += 1
+            if (action is not None and action.tool != 'skip') or obs.program_left_s:
+                self.att_steps['player'] += 1
         if action is not None:
             self.last_input_t = t
         if not probing:
@@ -444,6 +480,8 @@ class Agent:
             m['progress'].append((seen, text))
             if number is not None:
                 m['numbers'].append((seen, number))
+                if updates.get('state') in ('playing', 'paused', None):
+                    self.play_numbers.append((seen, number))
             if (number is not None and self.entry and current and self._settled(self.entry, seen)
                     and updates.get('state') in (None, 'playing', 'paused')):   # a menu's number is no play
                 self.entry['readings'].append((seen, number))   # read under this controller: compare by it
@@ -549,6 +587,8 @@ class Agent:
                 if self._settled(entry, job['t']) and verdict.get('state') in (None, 'playing', 'paused'):
                     entry['readings'].append((job['t'], verdict['reading']))
                 self.memory['numbers'].append((job['t'], verdict['reading']))
+                if verdict.get('state') in ('playing', 'paused', None):
+                    self.play_numbers.append((job['t'], verdict['reading']))
             read = [v for _, v in entry['readings']]
             trend = 'unknown' if len(read) < 2 else 'rising' if self.sign() * (read[-1] - read[-2]) > 0 else 'flat or falling'
         # REPLACE only if the number stayed or fell between the last two checks, or on a visible death
@@ -686,6 +726,14 @@ class Agent:
     def _got_analyst_lesson(self, job, result, here, obs, t):
         if result and result.get('lesson'):
             self.memory['lessons'].append(result['lesson'])
+            resource = CONSTRAINTS and resource_of(result['lesson'])
+            if resource:
+                self.resources[resource] += 1
+                line = (f'Constraint: keep {resource} above about 30 %; refill or collect it before it runs low. '
+                        f'If you need {resource} to act, collect it first.')
+                if self.resources[resource] == 2 and line not in self.memory['constraints']:
+                    self.memory['constraints'].append(line)
+                    self.events.append((t, f'two lessons name {resource} as run out: a constraint now'))
         if result and result.get('cause'):
             self.memory['causes'].append((t, result['cause']))   # danger / progress / other: votes in the diagnosis
 
@@ -1100,6 +1148,8 @@ class Agent:
         small = np.asarray(image.convert('L').resize((NOVEL_SIZE, NOVEL_SIZE)), np.float32)
         self._mode(t, small)
         self._start_screen(t, small)
+        if UNSTICK_S:
+            self._unstick(t, small, image)
         while self.recent_thumbs and self.recent_thumbs[0][0] < t - NOVEL_WINDOW_S:
             self.recent_thumbs.popleft()
         if not self.recent_thumbs or min((np.abs(th - small) > NOVEL_PIXEL).mean()
@@ -1141,6 +1191,26 @@ class Agent:
                               + (f", e.g. these controls you have not used yet: {', '.join(unused)}" if unused
                                  else ', e.g. controls from your note you have not used yet'))
 
+    def _unstick(self, t, small, image):
+        """E: a screen that has not changed at all for UNSTICK_S although inputs went in, with nothing else
+        playing: click the middle, Enter, Space, Escape, then the player is asked. At most every UNSTICK_EVERY_S."""
+        if self.still_small is None or (np.abs(small - self.still_small) > 4).any():
+            self.still_small, self.still_t = small, t
+            if self.unstick_pending:
+                self.unstick_pending = False
+                self.stats['unstick changed the screen'] += 1
+            return
+        self.stats['frozen s'] += 1
+        if (t - self.still_t >= UNSTICK_S and self.last_input_t > self.still_t and not self.controller
+                and not self.program_left and not self.queue and not self._helping(t)
+                and t - self.unstick_t >= UNSTICK_EVERY_S):
+            self.unstick_t, self.unstick_pending = t, True
+            self.stats['unstick runs'] += 1
+            self.queue, self.queue_t = [Action('click', to_pixels({'x': 500, 'y': 500}, *image.size))] + [
+                Action('press_key', {'key': k, 'hold_ms': 100}) for k in ('Enter', 'Space', 'Escape')], t
+            self._wake(t, f'the screen has not changed for {t - self.still_t:.0f} s although you gave inputs; '
+                          'tried a click in the middle, Enter, Space and Escape')
+
     def _mode(self, t, small):
         """Turn-based or real-time, from the seconds in which nothing was put in: a game that keeps still then
         waits for input. Judged on a rolling window, since many games wait at their start, and only a hint."""
@@ -1158,7 +1228,7 @@ class Agent:
     def _helping(self, t):
         """Whether the start helper still has the first screen: then only its inputs reach the game, so the one
         that left the screen is known."""
-        return not self.left_start and t < HELP_S and (self.helper is None or bool(self.helper) or t < self.helper_t)
+        return not self.left_start and t < self.help_until and (self.helper is None or bool(self.helper) or t < self.helper_t)
 
     def _help_start(self, t, obs, image):
         """Until play first shows: one likely start input every HELP_EVERY_S, the model's turn meanwhile."""
@@ -1171,6 +1241,22 @@ class Agent:
         self.start_actions, self.helper_last = [action], action   # if the screen leaves now, this is what left it
         self.events.append((t, f'start helper: {action.tool} {action.params}'))
         return action
+
+    def _verify_help(self, t, small):
+        """A: the helper's input left the start screen. If what shows keeps still and the model calls it a menu
+        (credits, settings, help), it was the wrong input: Escape back, else the same input again; the helper
+        then tries its next candidate."""
+        still = self.help_prev is not None and (np.abs(small - self.help_prev) > NOVEL_PIXEL).mean() < NOVEL_SHARE
+        menu = next((s for when, s, _ in reversed(self.memory['states']) if when >= self.left_at), None) == 'menu'
+        if self.help_back is None and still and menu:
+            self.help_back = t
+            self.queue, self.queue_t = [Action('press_key', {'key': 'Escape', 'hold_ms': 100})], t
+            self.help_until = max(self.help_until, t + 3)   # time for the next candidates
+            self.stats['helper back-outs'] += 1
+            self.events.append((t, 'start helper: a still menu, not play; backing out with Escape'))
+        elif self.help_back is not None and self.help_back > 0 and t - self.help_back >= 1:
+            self.help_back = -1   # Escape did not bring the start screen back: the same input once more
+            self.queue, self.queue_t = [self.helper_last], t
 
     def _start_screen(self, t, small):
         """Many games return to their first screen when a run ends; a model-free way to see it, even when the
@@ -1185,6 +1271,7 @@ class Agent:
             if self.left_start_t is None:
                 self.left_start_t = round(t, 1)
             self.helper_exit = bool(self.start_actions) and self.start_actions[-1] is self.helper_last
+            self.left_at, self.help_back = t, None
             self.start_exit = self.start_actions or self.start_exit
             self.start_actions = []
             self._resumed(t)
@@ -1193,13 +1280,17 @@ class Agent:
                 self.attempt_t, self.over_seen = t, False
                 self._restart_controller(t)
         elif self.left_start and self.on_start and not self.over_seen and not self.ever_played and self.helper_exit:
-            self.left_start, self.start_exit, self.helper_exit = False, [], False   # the helper's guess led to a menu
+            self.left_start, self.start_exit, self.helper_exit, self.help_back = False, [], False, None
             self.events.append((t, 'back on the start screen before any play: the input that left it is forgotten'))
+        elif (HELP_VERIFY and self.left_start and self.helper_exit and not self.ever_played and not self.over_seen
+              and not self.on_start):
+            self._verify_help(t, small)
         elif self.left_start and self.on_start and not self.over_seen:
             self.left_start = False
             self._stop(t, 'ok', 'the start screen shows again')
             self._bump(game_over=True)
             self._end_attempt(t, 'the start screen shows again', 'start screen')
+        self.help_prev = small
 
     # --- scenes: screen changes, game over, restart ---
 
@@ -1276,6 +1367,8 @@ class Agent:
         self.attempts.append(ended)
         if source != 'round end':
             self.deaths.append(ended)
+        if LAYERS:
+            self._judge_layers(t, ended)
         self.over_times.append(t)
         self.attempt_t = self.restart_t = self.resume_t = t
         self.stats[f'game over by {source}'] += 1
@@ -1288,6 +1381,29 @@ class Agent:
             self.events.append((t, message + f'; replaying the {len(replay)} actions that led off this screen'))
         else:
             self._wake(t, message)
+
+    def _judge_layers(self, t, ended):
+        """B: file the attempt under the layer that played most of it; once both have LAYER_MIN attempts, the
+        clearly better one (longer attempts if survival counts, else more gain per minute) gets priority."""
+        steps, self.att_steps = self.att_steps, Counter()
+        if not steps:
+            return
+        layer = 'controller' if steps['controller'] > steps['player'] else 'player'
+        self.layers[layer].append((round(ended, 1), self.window_gain(self.play_numbers, t - ended, t)))
+        c, p = self.layers['controller'], self.layers['player']
+        if len(c) < LAYER_MIN or len(p) < LAYER_MIN:
+            return
+        gains = [g for _, g in c + p if g is not None]
+        survive = (self.metric() or {}).get('direction') == 'survive' or not gains
+        def value(rs):
+            return statistics.median(d if survive else (g or 0) for d, g in rs)
+        vc, vp = value(c), value(p)
+        prefer = ('player' if vp > 0 and vp >= LAYER_EDGE * max(vc, 0) and vp > vc else
+                  'controller' if vc > 0 and vc >= LAYER_EDGE * max(vp, 0) and vc > vp else self.prefer)
+        if prefer != self.prefer:
+            self.prefer = prefer
+            self.events.append((t, f"{prefer} plays better here ({'s per attempt' if survive else 'gain/min'}: "
+                                   f"controller {vc:.0f}, player {vp:.0f}): it gets priority"))
 
     def _new_scene(self, t, image):
         old = self.scene_id
@@ -1319,6 +1435,8 @@ class Agent:
     def _restart_controller(self, t):
         """The best controller of this screen by the number read, else the last one that played here without
         failing: a short life still deserves the controller that played it."""
+        if self.prefer == 'player':   # B: the player plays better here; a controller only when it asks for one
+            return None
         best = self._best(self.scene_id, t) or next(
             (e for e in reversed(self.library) if e['scene'] == self.scene_id and e['status'] == 'ok'
              and 'fn' in e and self.runtime(e, t) >= BEST_MIN_S), None)

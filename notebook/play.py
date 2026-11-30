@@ -106,6 +106,12 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 if agent.stats['steps while writing'] else None,
                 'first scene change → first action s': agent.first_play_delay,
                 'start screen left after s': agent.left_start_t,
+                'A start exit, helper back-outs': (str(agent.start_exit)[:120], agent.stats['helper back-outs']),
+                'B layers (attempt s, gain/min)': {k: v for k, v in agent.layers.items()}, 'B layer chosen': agent.prefer,
+                'C idle share without controller': round(agent.stats['idle steps'] / max(agent.stats['steps without controller'], 1), 2),
+                'D constraints': agent.memory['constraints'],
+                'E frozen s, unstick runs, changed after': (agent.stats['frozen s'], agent.stats['unstick runs'],
+                                                            agent.stats['unstick changed the screen']),
                 'checker verdicts': dict(agent.verdicts),
                 'player replies dropped share': round(agent.stats['player replies dropped'] / agent.stats['player replies'], 2)
                 if agent.stats['player replies'] else None,

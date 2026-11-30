@@ -348,7 +348,10 @@ class Agent(AutoPilot):
                    else 'Hint: the screen moves on its own: the game runs in real time.\n' if view['mode'] else '')
                 + ('Control check, what each control changed on screen:\n' + '\n'.join(view['probes']) + '\n'
                    if view['probes'] else '')
-                + ('Lessons from earlier runs: ' + ' | '.join(view['lessons'][-3:]) + '\n' if view['lessons'] else ''))
+                + ('Lessons from earlier runs: ' + ' | '.join(view['lessons'][-3:]) + '\n' if view['lessons'] else '')
+                + ''.join(c + '\n' for c in view.get('constraints') or [])
+                + ('Measured: you play this game better yourself than the controllers so far: play with actions and '
+                   'sequences; write a controller only if you clearly need one.\n' if view.get('prefer') == 'player' else ''))
 
     @staticmethod
     def plan_text(view):

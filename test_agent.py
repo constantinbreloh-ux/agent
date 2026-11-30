@@ -303,6 +303,42 @@ for i in range(9, 20):   # back on the start screen without any play seen: a men
 assert agent.start_exit == [] and not agent.attempts and not agent.queue, (agent.start_exit, agent.attempts)
 autopilot.HELP_S = 0
 
+# 7l. Package A-E.
+import numpy as np
+from PIL import Image
+still = np.zeros((64, 64), np.float32)
+# A: the helper's input led to a still screen the model calls a menu: Escape, then the same input again.
+agent = Agent()
+agent.left_start, agent.helper_exit, agent.left_at, agent.help_prev = True, True, 1.0, still
+agent.helper_last = 'the click'
+agent.memory['states'].append((2.0, 'menu', 'player'))
+agent._verify_help(3.0, still)
+assert agent.queue[0].params['key'] == 'Escape' and agent.stats['helper back-outs'] == 1, agent.queue
+agent.queue = []
+agent._verify_help(4.2, still)
+assert agent.queue == ['the click'] and agent.help_back == -1, agent.queue
+# B: two attempts per layer; the player's last twice as long: it gets priority, no controller restarts.
+agent = Agent()
+for layer, secs in (('controller', 5), ('controller', 6), ('player', 20), ('player', 22)):
+    agent.att_steps[layer] = 10
+    agent._judge_layers(30.0, secs)
+assert agent.prefer == 'player' and agent._restart_controller(31.0) is None, (agent.layers, agent.prefer)
+# D: the same resource named twice by lessons becomes a constraint.
+agent = Agent()
+for _ in range(2):
+    agent._got_analyst_lesson({}, {'lesson': 'The run ended because the battery reached 0'}, True, None, 5.0)
+assert len(agent.memory['constraints']) == 1 and 'battery' in agent.memory['constraints'][0], agent.memory['constraints']
+# E: a frozen screen despite inputs gets the fixed list once, and a change afterwards is counted.
+agent = Agent()
+agent.last_input_t = 2.0
+image = Image.new('RGB', (64, 48))
+for i in range(9):
+    agent._unstick(float(i), still, image)
+assert [a.tool for a in agent.queue] == ['click', 'press_key', 'press_key', 'press_key'] and agent.stats['unstick runs'] == 1
+agent._unstick(9.0, still + 50, image)
+assert agent.stats['unstick changed the screen'] == 1, agent.stats
+print('package ok')
+
 agent = Agent()
 agent.over_times = [30.0]
 readings = [(0.0, 0), (20.0, 400), (35.0, 0), (55.0, 300)]
