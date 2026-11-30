@@ -2,6 +2,7 @@
 
 python kaggle_run.py           build, push as a new version, wait, download output to runs/<version>/
 python kaggle_run.py --fetch   only wait for and download the latest version
+python kaggle_run.py --baseline  same for the baseline notebook (gga_baseline.ipynb -> gga-baseline)
 python kaggle_run.py --wheels  build the vLLM wheels once (CPU, internet on), into the notebook gga-vllm-wheels
 
 Auth: the session proxy injects the real Kaggle token; the token below is only a placeholder.
@@ -18,7 +19,9 @@ from kagglesdk.kernels.types.kernels_api_service import (
     ApiGetKernelRequest, ApiGetKernelSessionStatusRequest, ApiListKernelSessionOutputRequest, ApiSaveKernelRequest)
 
 USER = 'constantinbreloh'
-SLUG = 'gga-autopilot'
+BASELINE = '--baseline' in sys.argv
+SLUG = 'gga-baseline' if BASELINE else 'gga-autopilot'
+NOTEBOOK = 'gga_baseline.ipynb' if BASELINE else 'gga_autopilot.ipynb'
 TEMPLATE = 'gga-starter-gemma-4-31b-on-transformers'   # copy inputs, GPU and image from this notebook
 WHEELS = 'gga-vllm-wheels'                            # its output is attached as an input
 here = Path(__file__).parent
@@ -33,10 +36,10 @@ def request(cls, **fields):
 
 
 def push():
-    subprocess.run([sys.executable, str(here / 'make_notebook.py')], check=True)
+    subprocess.run([sys.executable, str(here / 'make_notebook.py'), *(['--baseline'] if BASELINE else [])], check=True)
     t = api.get_kernel(request(ApiGetKernelRequest, user_name=USER, kernel_slug=TEMPLATE)).metadata
     r = api.save_kernel(request(
-        ApiSaveKernelRequest, slug=f'{USER}/{SLUG}', new_title='GGA AutoPILOT', text=(here / 'gga_autopilot.ipynb').read_text(),
+        ApiSaveKernelRequest, slug=f'{USER}/{SLUG}', new_title='GGA Baseline' if BASELINE else 'GGA AutoPILOT', text=(here / NOTEBOOK).read_text(),
         language='python', kernel_type='notebook', is_private=True, enable_gpu=True, enable_internet=False,
         machine_shape=t.machine_shape, docker_image=t.docker_image, competition_data_sources=t.competition_data_sources,
         model_data_sources=t.model_data_sources, dataset_data_sources=t.dataset_data_sources,
