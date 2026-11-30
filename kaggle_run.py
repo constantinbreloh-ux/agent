@@ -76,7 +76,7 @@ def wait(slug=SLUG):
 
 
 def fetch(version, slug=SLUG):
-    out = here / 'runs' / (str(version) if slug == SLUG else f'{slug}-{version}')
+    out = here / 'runs' / (str(version) if slug == 'gga-autopilot' else f'{slug}-{version}')
     out.mkdir(parents=True, exist_ok=True)
     r = api.list_kernel_session_output(request(ApiListKernelSessionOutputRequest, user_name=USER, kernel_slug=slug))
     (out / 'log.txt').write_text(r.log or '')
