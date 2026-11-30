@@ -256,6 +256,13 @@ agent._start_trial(MOVE, 30.0)
 agent._fail_trial(31.0, 'the run ended')   # a game over just after the switch: no verdict on the variant
 assert agent.trial is None and agent.library[2]['status'] == 'running' and agent.variants['dropped'] == 1, agent.library
 autopilot.SETTLE_S = 0
+
+# 7h. The gain per minute is measured per attempt: the number's reset at a game over is no loss.
+agent = Agent()
+agent.over_times = [30.0]
+readings = [(0.0, 0), (20.0, 400), (35.0, 0), (55.0, 300)]
+assert round(agent.window_gain(readings, float('-inf'), float('inf'))) == 1050, agent.window_gain(readings, 0, 99)
+assert agent.window_gain([(10.0, 5), (40.0, 0)], 0, 99) is None   # one reading per attempt: no gain known
 print('improve ok')
 
 # 7b. A rising number is never replaced, whatever the checker says; unknown numbers neither.
@@ -533,7 +540,8 @@ assert diagnosed([90, 120, 150, 170, 190], [30, 30, 20, 20, 10], rising, alive=1
 assert diagnosed([], [], flat, alive=60) == 'progress'                                           # no deaths, number flat
 assert diagnosed([], [], rising, alive=60) is None                                                # lives and grows: nothing
 assert diagnosed([150, 190], [40, 10], flat, alive=40, direction='survive') == 'survive'          # survival weighs deaths double
-assert diagnosed([150, 190], [40, 10], flat, alive=40, direction='higher') == 'progress'          # points weigh a flat number double
+assert diagnosed([150, 190], [40, 10], [(191.0, 100.0), (199.0, 100.0)], alive=40, direction='higher') == 'progress'   # points weigh flat double
+# (a gain is measured within one attempt: flat readings must not straddle the game over at 190)
 assert diagnosed([], [], rising, alive=10, causes=[(195.0, 'danger')]) == 'survive'              # a lesson votes
 assert diagnosed([], [], flat, alive=60, fails={'progress': 2}) == 'survive'                     # two patches failed: the other's turn
 

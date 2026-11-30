@@ -23,6 +23,7 @@ changes, a control check or a replay starts); a player reply from an older count
 on or the agent stayed on for PLAY_S; leaving one ends an attempt. Menus remember the actions that led off
 them and the conductor replays them; a play screen that shows again restarts its best controller.
 """
+import bisect
 import io
 import json
 import re
@@ -764,11 +765,15 @@ class Agent:
 
     def window_gain(self, readings, start, end):
         """Per minute, how the number read improved between start and end; None without two readings there."""
-        inside = [(s, v) for s, v in readings if start <= s <= end]
-        if len(inside) < 2:
+        # per attempt: the number's reset at a game over is not a loss of whoever played then
+        attempts = {}
+        for s, v in readings:
+            if start <= s <= end:
+                attempts.setdefault(bisect.bisect(self.over_times, s), []).append((s, v))
+        runs = [(r[-1][1] - r[0][1], r[-1][0] - r[0][0]) for r in attempts.values() if len(r) > 1]
+        if not runs:
             return None
-        (t0, v0), (t1, v1) = inside[0], inside[-1]
-        return self.sign() * (v1 - v0) * 60 / max(t1 - t0, 1)
+        return self.sign() * sum(d for d, _ in runs) * 60 / max(sum(s for _, s in runs), 1)
 
     def _best(self, scene, t):
         good = [e for e in self.library if e['scene'] == scene and e['status'] == 'ok'
