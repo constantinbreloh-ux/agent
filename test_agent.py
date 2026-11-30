@@ -22,6 +22,7 @@ sys.modules['gga.protocol'] = protocol
 
 import autopilot  # noqa: E402
 from autopilot import Agent  # noqa: E402
+autopilot.SETTLE_S = 0   # the tests play seconds, not minutes; 7g tests the settling time itself
 
 CONTROLLER = '''
 def control(frame, mem):
@@ -235,6 +236,26 @@ agent._state(13.0, 'menu', 'player')
 assert agent.trial is None and agent.library[1]['status'] == 'worse than #1', agent.library
 agent._state(15.0, 'playing', 'player')
 assert agent.entry is parent, (agent.entry, texts(agent))
+
+# 7g. What shows right after a switch is the last controller's doing: no reading, death or game over counts
+#     for the new one within SETTLE_S, and the parent is compared without its own first SETTLE_S.
+autopilot.SETTLE_S = 3
+agent = FakeModel([])
+agent._obs = obs(1.0)
+parent = agent._new_entry(MOVE, 1.0)
+agent._start(parent, 10.0)
+agent._got_checker({'entry': 1, 't': 11.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 5}, True, None, 12.0)
+agent._got_checker({'entry': 1, 't': 14.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 6}, True, None, 15.0)
+assert parent['readings'] == [(14.0, 6)], parent['readings']
+agent._start_trial(MOVE, 20.0)
+agent._got_checker({'entry': 2, 't': 21.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 7, 'dead': True}, True, None, 22.0)
+assert agent.trial and agent.entry is agent.library[1] and not agent.library[1]['readings'], texts(agent)
+agent._got_checker({'entry': 2, 't': 24.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 7, 'dead': True}, True, None, 25.0)
+assert agent.trial is None and agent.entry is parent and agent.library[1]['status'] == 'worse than #1', texts(agent)
+agent._start_trial(MOVE, 30.0)
+agent._fail_trial(31.0, 'the run ended')   # a game over just after the switch: no verdict on the variant
+assert agent.trial is None and agent.library[2]['status'] == 'running' and agent.variants['dropped'] == 1, agent.library
+autopilot.SETTLE_S = 0
 print('improve ok')
 
 # 7b. A rising number is never replaced, whatever the checker says; unknown numbers neither.

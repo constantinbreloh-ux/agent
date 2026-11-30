@@ -72,6 +72,7 @@ REPLAY_GAP_S = 0.6         # between replayed restart actions
 EDIT_FAILS = 2             # improvements of one controller that did worse in a row before one is written anew
 REPAIRS = 2                # a controller that crashes is fixed this often, then given up
 VARY_AFTER_S = 20          # a controller running this long gets a variant tried
+SETTLE_S = 3               # after a controller starts, what shows is still the last one's doing: not its own
 TRIAL_S = 25               # how long a variant plays before it is compared with its parent (3 checker readings)
 BEST_MIN_S = 5             # a controller must have played this long to be restarted as the best
 PLAY_S = 20                # a screen the agent stays on this long is a play screen, not a menu
@@ -334,7 +335,8 @@ class Agent:
             future, self.future = self.future, None
             try:
                 decision = future.result()
-                self._update(decision.pop('updates', None) or {}, t, current=self.future_epoch == self.epoch)
+                self._update(decision.pop('updates', None) or {}, t, current=self.future_epoch == self.epoch,
+                             seen=self.future_t)
                 self.stats['player replies'] += 1
                 # a reply from before a change of situation is dropped, unless it was decided on a menu that
                 # still shows (a game over must not void the restart key chosen on the game-over screen)
@@ -366,7 +368,7 @@ class Agent:
             self._wake(t, 'ready')   # nothing is playing: ask the player for the next move
         if self.wake and self.future is None:
             self.future = self.pool.submit(self.think, obs, self.wake, self._view(t))
-            self.future_epoch, self.future_screen, self.wake = self.epoch, self._screen(), None
+            self.future_epoch, self.future_screen, self.future_t, self.wake = self.epoch, self._screen(), t, None
         self._schedule(obs, t)
         self._measure(t, action, obs, probing)
         return action or Action('skip')   # skip lets running inputs play on
@@ -406,18 +408,19 @@ class Agent:
         if self.first_scene_t is not None and self.first_play_delay is None and action is not None:
             self.first_play_delay = round(t - self.first_scene_t, 1)
 
-    def _update(self, updates, t, current=True):
-        """Results a role reported about the game, merged here in the conductor."""
+    def _update(self, updates, t, current=True, seen=None):
+        """Results a role reported about the game, merged here in the conductor. seen: when its screenshot was taken."""
+        seen = t if seen is None else seen
         m = self.memory
         if updates.get('log'):
             m['log'] = (m['log'] + [updates['log']])[-20:]
         if updates.get('progress'):
             text, number = updates['progress']
-            m['progress'].append((t, text))
+            m['progress'].append((seen, text))
             if number is not None:
-                m['numbers'].append((t, number))
-            if number is not None and self.entry and current:   # read under this controller: compare by it
-                self.entry['readings'].append((t, number))
+                m['numbers'].append((seen, number))
+            if number is not None and self.entry and current and self._settled(self.entry, seen):
+                self.entry['readings'].append((seen, number))   # read under this controller: compare by it
         self._state(t, updates.get('state'), 'player')
         if updates.get('note_fix'):
             m['fixes'].append(updates['note_fix'])
@@ -517,7 +520,8 @@ class Agent:
         trend = 'unknown'
         if entry is not None:
             if verdict.get('reading') is not None:
-                entry['readings'].append((job['t'], verdict['reading']))   # when its screenshot was taken
+                if self._settled(entry, job['t']):   # when its screenshot was taken
+                    entry['readings'].append((job['t'], verdict['reading']))
                 self.memory['numbers'].append((job['t'], verdict['reading']))
             read = [v for _, v in entry['readings']]
             trend = 'unknown' if len(read) < 2 else 'rising' if self.sign() * (read[-1] - read[-2]) > 0 else 'flat or falling'
@@ -531,7 +535,8 @@ class Agent:
             self.verdicts['REPLACE overruled'] += 1
         self.verdicts[f'{kind} when {trend}'] += 1
         self.events.append((t, f"checker on #{job['entry']}: {kind} ({verdict.get('reason', '')[:80]})"))
-        if verdict.get('dead') and self.trial and self.trial['entry'] is entry and self.entry is entry:
+        if (verdict.get('dead') and self.trial and self.trial['entry'] is entry and self.entry is entry
+                and self._settled(entry, job['t'])):   # a death right after the switch is the parent's
             parent = self._fail_trial(t, 'it lost a life')
             self._start(parent, t)
             self.events.append((t, f"controller #{parent['id']} plays again"))
@@ -945,9 +950,14 @@ class Agent:
         entry = self._new_entry(code, t, parent=parent['id'])
         self._start(entry, t)
         parent['status'] = 'ok'   # paused, not failed
-        self.trial = {'entry': entry, 'parent': parent, 'start': t, 'end': t + TRIAL_S}
-        self.controller_t = t - CHECK_S   # the checker reads the number at once, and then every CHECK_S
+        self.trial = {'entry': entry, 'parent': parent, 'start': t, 'end': t + SETTLE_S + TRIAL_S,
+                      'parent_since': parent.get('since', t)}
+        self.controller_t = t - CHECK_S + SETTLE_S   # the first reading once the switch has settled
         self.events.append((t, f"trying variant #{entry['id']} of #{parent['id']}"))
+
+    def _settled(self, entry, t):
+        """Whether what shows at t is the doing of `entry`: SETTLE_S after its latest start."""
+        return 'since' not in entry or t >= entry['since'] + SETTLE_S
 
     def _fail_trial(self, t, why):
         """A variant on trial whose player died or whose run ended is worse than its parent, whatever it read."""
@@ -955,6 +965,8 @@ class Agent:
         if not trial:
             return None
         variant = trial['entry']
+        if t < trial['start'] + SETTLE_S:   # too soon to be its doing: no verdict on it
+            return trial['parent']
         if self.entry is variant:
             self._stop(t, f"worse than #{trial['parent']['id']}", why)
         elif variant['status'] in ('ok', 'running', 'no progress'):   # already stopped by the game over
@@ -971,7 +983,7 @@ class Agent:
         # the number read per minute: the variant's TRIAL_S against the parent's last 30 s before it
         start = trial['start']
         ours = self.window_gain(variant['readings'], start, t)
-        theirs = self.window_gain(parent['readings'], start - 30, start)
+        theirs = self.window_gain(parent['readings'], max(start - 30, trial['parent_since'] + SETTLE_S), start)
         if ours is not None and ours > 0 and (theirs is None or ours > (1.2 * theirs if theirs > 0 else theirs)):
             self.variants['kept'] += 1
             self.events.append((t, f"variant #{variant['id']} beats #{parent['id']} ({ours:+.0f} vs {theirs}/min): kept"))
