@@ -352,7 +352,7 @@ class Agent:
             self._stop(t, 'refused', error, wake=f"the game refused the controller's action: {error}")
 
         action = None
-        if self.future and self.future.done():
+        if self.future and self.future.done() and not self._helping(t):   # the helper's turn: the reply waits
             future, self.future = self.future, None
             try:
                 decision = future.result()
@@ -1152,6 +1152,11 @@ class Agent:
                     if mode == 'turn-based' and not self.memory['plan']:
                         self._job('planner', 'planner', self.plan, self._obs)
         self.prev_small = small
+
+    def _helping(self, t):
+        """Whether the start helper still has the first screen: then only its inputs reach the game, so the one
+        that left the screen is known."""
+        return not self.left_start and t < HELP_S and (self.helper is None or bool(self.helper) or t < self.helper_t)
 
     def _help_start(self, t, obs, image):
         """Until play first shows: one likely start input every HELP_EVERY_S, the model's turn meanwhile."""

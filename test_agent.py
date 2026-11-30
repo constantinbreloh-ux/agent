@@ -288,8 +288,10 @@ assert agent.stats['game over by round end'] == 1 and len(agent.attempts) == 1, 
 
 # 7k. The start helper tries a start input every HELP_EVERY_S until play shows, and keeps the one that left.
 autopilot.HELP_S = 6
-agent = FakeModel([])
+agent = FakeModel([{'tool': 'click', 'params': {'x': 1, 'y': 1}}])
+agent.think_s = 0.01
 actions = [agent.step(obs(i * 0.2), []) for i in range(5)]
+assert not any(a.tool == 'click' and a.params == {'x': 1, 'y': 1} for a in actions), actions   # the reply waits
 tried = [a for a in actions if a.tool != 'skip']
 assert [a.params.get('key') for a in tried[:2]] == ['Space', 'Enter'] and len(tried) == 3, actions
 agent.step(obs(1.2, color=(200, 200, 200)), [])
