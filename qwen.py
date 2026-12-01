@@ -7,11 +7,12 @@ import re
 import threading
 import time
 import urllib.request
+from collections import Counter
 
 import numpy as np
 from PIL import Image
 
-from autopilot import GRID, JEFF_READ, Agent as AutoPilot, objects, to_pixels
+from autopilot import GRID, JEFF_READ, Agent as AutoPilot, to_pixels
 
 SERVER = 'http://localhost:8000/v1/chat/completions'
 
@@ -149,9 +150,13 @@ Rules:
   with pixels every call and with these answers where they help: dodge while danger, fire while lined_up.
   A controller without ASK, or one that never reads mem["jeff"], is rejected.
 - Use the coordinates from frame as they are: frame already is the grid, never rescale them.
-- Motion: objects(frame, mem) lists what moves: [{"x", "y", "w", "h", "vx", "vy", "color", "age"}] (grid
-  units, velocity per second, color [r, g, b]). mem["now"] is the game time in s, mem["dt"] the s since the last
-  call, mem["prev"] the last call's frame. Lead moving targets and dodge by where things will be, not where they are.
+- Motion: objects(frame, mem) lists what moves: [{"x", "y", "w", "h", "vx", "vy", "color", "age", "kind"}] (grid
+  units, velocity per second, color [r, g, b]). kind: "self" (what the keys steer), "enemy", "hazard", "pickup",
+  "shot", "other", or "unknown" until named. mem["self"] is the player's own thing, kept while it stands still, with
+  "blocked": directions it was steered but did not move (a wall). mem["area"] = [x0, y0, x1, y1]: where things
+  moved so far. mem["now"] is the game time in s, mem["dt"] the s since the last call, mem["prev"] the last frame.
+  Find yourself and targets by kind, never by a guessed color; never aim at self. Lead moving targets and dodge by
+  where things will be; never dodge into a blocked side or the area's edge: go the other way or along the edge.
 - Act on what you detect: aim at the targets you found, move away from the threats you found.
 - Serve what counts in this game (the game note): survive, score, go fast or get far.
 - Fast, well under 0.1 s per call: numpy color masks, never Python loops over pixels.
@@ -284,6 +289,12 @@ DEVELOP_THINK_TOKENS = 10500   # run B: 2500 (+1500 code) ran out mid-thought in
 MISSING_ASK = '''
 Your controller below breaks a rule: every controller needs the ASK = {...} line (1 to 3 yes/no questions) and
 must read the answers from mem["jeff"] to decide. Reply with the whole controller again, fixed.'''
+
+KINDS = '''You name what moves in a real-time browser game. The first and the last image are the screen now; the
+images between are crops, in order, each around one thing that moves. For each crop write one line, exactly:
+<n>: self, enemy, hazard, pickup, shot or other
+self = what the player steers; enemy = an opponent to shoot or that attacks; hazard = something to avoid;
+pickup = something to collect; shot = a projectile; other = background, effects, text. Use the brief.'''
 
 LOCATE = '''Find the named thing on the screenshot. Reply with its centre as x,y on a 0-999 grid (x: left to right,
 y: top to bottom), e.g. 412,230, and nothing else.'''
@@ -561,7 +572,8 @@ def motion(seen, calls, shown=10):
         speed = np.hypot([o['vx'] for o in g], [o['vy'] for o in g])
         xs, ys = [o['x'] for o in g], [o['y'] for o in g]
         color = [round(float(np.mean([o['color'][c] for o in g]))) for c in range(3)]
-        lines.append(f"  {color}: {len(g)} sightings ({100 * len(g) / max(calls, 1):.0f} per 100 screens), size ~"
+        kind = Counter(o.get('kind', 'unknown') for o in g).most_common(1)[0][0]
+        lines.append(f"  {color} ({kind}): {len(g)} sightings ({100 * len(g) / max(calls, 1):.0f} per 100 screens), size ~"
                      f"{med('w'):.0f}x{med('h'):.0f}, velocity vx {med('vx'):.0f}, vy {med('vy'):.0f} (median; speed "
                      f"{np.percentile(speed, 10):.0f}-{np.percentile(speed, 90):.0f}), x {np.percentile(xs, 5):.0f}-"
                      f"{np.percentile(xs, 95):.0f}, y {np.percentile(ys, 5):.0f}-{np.percentile(ys, 95):.0f}")
@@ -780,6 +792,13 @@ class Agent(AutoPilot):
         text += palette(frames) + attempts[-1].get('motion', '') + DEVELOP
         return self.controller_code(obs, 'developer', f'after attempt {len(attempts)}', text,
                                     self.brief(obs), think=True, images=frames)
+
+    def classify(self, obs, crops, view):
+        reply = self.ask(obs, 'classifier', f'{len(crops)} things', KINDS, f'Crops 1 to {len(crops)}:',
+                         8 * len(crops) + 8, crops, lead=self.brief(obs))
+        named = {int(n): k.lower() for n, k in re.findall(r'(\d+)\s*[:.)]\s*(self|enemy|hazard|pickup|shot|other)',
+                                                          reply, re.I)}
+        return [named.get(i, 'other') for i in range(1, len(crops) + 1)]
 
     def check(self, obs, view):
         playing = view['playing']

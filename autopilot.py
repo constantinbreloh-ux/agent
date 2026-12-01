@@ -52,6 +52,9 @@ NOVEL_SHARE = 0.005        # new if at least this share of pixels differs from e
 NOVEL_WINDOW_S = 30        # new against the screens of the last this many seconds, not the whole game
 DISPLAY_DIFF = 6           # mean abs change in the progress display box that counts as the display changing
 STUCK_S = 15               # no progress signal this long: wake the player
+SAME_ACTIONS = 3           # the player's same input this often on a still menu: tell it; twice as often: try others
+KINDS_AT_ONCE = 4          # things the classifier names in one call
+DANGER = ('enemy', 'hazard')
 PROBE_WAIT = 4             # decision points (200 ms) to watch after each control-check action
 PROBE_PREP = 2             # decision points to wait after the move or click that sets up a situation
 PROBE_EFFECT = 0.01        # a control works if it changes this much more of the screen (or of the area round
@@ -122,16 +125,24 @@ TRACK_DIFF = 60            # ... a cell differs from the background by this much
 TRACK_ALPHA = 0.1          # ... the background follows the screen by this share a call (~2 s at 5 calls a second)
 TRACK_SHIFT = 3            # ... a scrolling screen is followed up to this many cells a call
 TRACK_MAX = 30             # ... the largest this many things are reported
+SELF_AFTER = 3             # ... a thing that moved with the keys this many calls more often than against is "self"
+KIND_BIN = 32              # ... things are classified by color, in bins of this many values per channel
+STEER = {'arrowleft': (-1, 0), 'a': (-1, 0), 'keya': (-1, 0), 'arrowright': (1, 0), 'd': (1, 0), 'keyd': (1, 0),
+         'arrowup': (0, -1), 'w': (0, -1), 'keyw': (0, -1), 'arrowdown': (0, 1), 's': (0, 1), 'keys': (0, 1)}
 
 
 def objects(frame, mem):
     """The things that move on the screen, for controllers: a list of {"x", "y", "w", "h", "vx", "vy", "color",
-    "age"} on the 0-999 grid, velocity in grid units per second, color [r, g, b], age = calls tracked. Things are
-    what differs from a background that follows the screen slowly (one standing still fades into it in a few
-    seconds); a scrolling screen is followed first. State lives in mem["_track"]; time comes from mem["now"].
+    "age", "kind"} on the 0-999 grid, velocity in grid units per second, color [r, g, b], age = calls tracked.
+    kind: "self" (moved with the steering keys, mem["_track"]["keys"]), else what mem["kinds"] says for its color
+    (enemy, hazard, pickup, shot, other), else "unknown". Things are what differs from a background that follows
+    the screen slowly (one standing still fades into it in a few seconds); a scrolling screen is followed first.
+    Also sets mem["self"] (the last self seen, with "blocked": steered directions it did not move in) and
+    mem["area"] (x0, y0, x1, y1 where things moved so far). State lives in mem["_track"]; time from mem["now"].
     shortcut: where a thing stood at the first call shows as a still ghost for ~2 s; filter by age or speed if needed"""
     tr, now = mem.setdefault('_track', {}), mem.get('now', 0.0)
     if tr.get('t') == now and 'last' in tr:
+        mem['self'], mem['area'] = tr.get('self'), tr.get('area')
         return tr['last']   # asked twice in one call
     c = TRACK_CELL
     small = frame[c // 2::c, c // 2::c].astype(np.float32)
@@ -191,8 +202,26 @@ def objects(frame, mem):
         o, p = found[i], tr['objs'][j]
         o['vx'] = round(0.5 * (o['x'] - p['x']) / dt + 0.5 * p['vx'], 1)
         o['vy'] = round(0.5 * (o['y'] - p['y']) / dt + 0.5 * p['vy'], 1)
-        o['age'] = p['age'] + 1
+        o['age'], o['px'], o['py'], o['steered'] = p['age'] + 1, p['x'], p['y'], p.get('steered', 0)
+    steer = [STEER[k] for k in tr.get('keys', ()) if k in STEER]
+    ex, ey = sum(d[0] for d in steer), sum(d[1] for d in steer)
+    kinds = mem.get('kinds', {})
+    for o in found:
+        moved = (o['x'] - o.pop('px', o['x']), o['y'] - o.pop('py', o['y']))
+        if o['age'] > 1 and (ex or ey):   # with the keys or against them, on the steered axes
+            agree = [np.sign(m) == np.sign(e) and abs(m) > 2 for m, e in zip(moved, (ex, ey)) if e]
+            o['steered'] = o.get('steered', 0) + (1 if all(agree) else -1)
+        o['kind'] = kinds.get(tuple(v // KIND_BIN for v in o['color']), 'unknown')
+        if o.get('steered', 0) >= SELF_AFTER:
+            o['kind'] = 'self'
+            o['blocked'] = [name for name, (dx, dy) in (('left', (-1, 0)), ('right', (1, 0)), ('up', (0, -1)),
+                                                        ('down', (0, 1)))
+                            if (dx and np.sign(ex) == dx and abs(moved[0]) <= 2) or (dy and np.sign(ey) == dy and abs(moved[1]) <= 2)]
+            tr['self'] = o
+        area = tr.get('area') or [o['x'], o['y'], o['x'], o['y']]
+        tr['area'] = [min(area[0], o['x']), min(area[1], o['y']), max(area[2], o['x']), max(area[3], o['y'])]
     tr['objs'] = tr['last'] = found
+    mem['self'], mem['area'] = tr.get('self'), tr.get('area')
     return found
 
 
@@ -333,6 +362,11 @@ class Agent:
         """Jeff: True if the screen in obs shows `condition` now. One short call; it must answer quickly."""
         return False
 
+    def classify(self, obs, crops, view):
+        """Names what each crop (JPEG bytes around a thing that moves) is for the player: a list of self, enemy,
+        hazard, pickup, shot or other, in order. Or None."""
+        return None
+
     def write(self, obs, goal, view):
         """The writer: code defining control(frame, mem) -> action dict (grid coordinates) or None to hand
         back, for `goal`. frame is the screen scaled to GRID x GRID, RGB numpy. Or None."""
@@ -397,6 +431,10 @@ class Agent:
         self.signal_t, self.recent_thumbs, self.box = -1, deque(), None
         self.novel_t = self.display_t = self.stuck_t = self.attempt_t = 0.0
         self.recent = deque(maxlen=10)        # the player's last actions, as (tool, key) patterns
+        self.same = (None, None, 0)           # the player's last input (rounded), its screen, how often in a row
+        self.kinds, self.kinds_asked = {}, set()   # color bin -> what the classifier named it
+        self.track_mem = {'_track': {}, 'kinds': self.kinds}   # objects() every step, shared with controllers
+        self.moving, self.held, self.warned_danger = [], set(), False
         self.restart_t, self.restart_delays = None, []
         self.over_times, self.memory['causes'] = [], []   # when attempts ended; causes the lessons named
         self.diag_t, self.diagnoses, self.mtrial, self.modules_t = 0.0, [], None, None
@@ -475,6 +513,9 @@ class Agent:
         self.last_t, self._obs = t, obs   # _obs: for jobs started deep inside the conductor
         self.program_left = obs.program_left_s
         image = Image.open(io.BytesIO(obs.image)).convert('RGB')
+        self.track_mem['now'] = t   # what moves, every step: for the player's signals, the classifier, controllers
+        self.moving = objects(np.asarray(image.resize((GRID, GRID), Image.NEAREST)), self.track_mem)
+        self._classify(obs, t, image)
         self._check_scene(t, np.asarray(image), image)
         self._signals(t, image, obs.image)
         if self.controller and obs.last_action.get('ok') is False:   # the game refused its last action
@@ -541,7 +582,49 @@ class Agent:
             self.future_epoch, self.future_screen, self.future_t, self.wake = self.epoch, self._screen(), t, None
         self._schedule(obs, t)
         self._measure(t, action, obs, probing)
+        self.track_mem['_track']['keys'] = self._steering(action)
         return action or Action('skip')   # skip lets running inputs play on
+
+    def _steering(self, action):
+        """The keys down while the next screen comes, lower case: what objects() checks "self" against."""
+        if action is None:
+            return set(self.held)
+        p = action.params
+        if action.tool == 'key_down':
+            self.held.add(str(p.get('key', '')).lower())
+        elif action.tool == 'key_up':
+            self.held.discard(str(p.get('key', '')).lower())
+        keys = [p.get('key')] if action.tool == 'press_key' else [k for st in p.get('steps', []) for k in st.get('keys', [])]
+        return self.held | {str(k).lower() for k in keys if k}
+
+    def _classify(self, obs, t, image):
+        """Things tracked a while whose color has no name yet: the classifier names up to KINDS_AT_ONCE."""
+        new = {}
+        for o in self.moving:
+            b = tuple(v // KIND_BIN for v in o['color'])
+            if o['age'] >= 3 and o['kind'] == 'unknown' and b not in self.kinds_asked and len(new) < KINDS_AT_ONCE:
+                new.setdefault(b, o)
+        if not new:
+            return
+        crops = []
+        for o in new.values():
+            box = to_pixels({'x': o['x'] - o['w'] // 2 - 20, 'y': o['y'] - o['h'] // 2 - 20,
+                             'x2': o['x'] + o['w'] // 2 + 20, 'y2': o['y'] + o['h'] // 2 + 20}, *image.size)
+            out = io.BytesIO()
+            image.crop((max(box['x'], 0), max(box['y'], 0), box['x2'], box['y2'])).save(out, 'JPEG', quality=90)
+            crops.append(out.getvalue())
+        if self._job('kinds', 'classifier', self.classify, obs, crops, bins=list(new)):
+            self.kinds_asked.update(new)
+
+    def _got_kinds(self, job, kinds, here, obs, t):
+        for b, kind in zip(job['bins'], kinds or []):
+            self.kinds[b] = kind
+        named = ', '.join(f'{[v * KIND_BIN + KIND_BIN // 2 for v in b]} {k}' for b, k in zip(job['bins'], kinds or []))
+        self.events.append((t, f'classifier: {named}'))
+        if any(k in DANGER for k in kinds or []) and not self.controller and self.writing is None and not self.warned_danger:
+            self.warned_danger = True   # run 35, off_line: the player dodged itself, 1-2 s late, and was hit
+            self._wake(t, f'things that hurt move on the screen ({named}): ask the writer for a controller that '
+                          'dodges them (WRITE); a player answering every second is too slow to dodge')
 
     def _wake(self, t, event):
         self.events.append((t, event))
@@ -936,10 +1019,47 @@ class Agent:
         if action.tool == 'sequence' and self.memory['mode'] == 'turn-based':
             self._cap_moves(t, action)
         self.recent.append((action.tool, str(action.params.get('key') or action.params.get('keys') or '')))
+        action = self._same_again(t, action, image)
         self.scene_actions.append(action)
         if self.on_start:   # what is done on the first screen leads off it: kept to restart without the player
             self.start_actions = (self.start_actions + [action])[-4:]
         return action
+
+    def _moving_text(self):
+        """What moves now, by kind, for the player: run 35 (off_line) never used that orange hurts."""
+        kinds = Counter(o['kind'] for o in self.moving if o['age'] >= 3)
+        me = self.track_mem['_track'].get('self')
+        return ((('; moving now: ' + ', '.join(f'{n} {k}' for k, n in kinds.most_common())) if kinds else '')
+                + (f"; you (self) were last seen at {me['x']},{me['y']}" if me else ''))
+
+    def _same_again(self, t, action, image):
+        """Run 35: on menus the player clicked the same spot 67 times (asteroid_capitalist) and for 2 min
+        (cavebots), just off the button. The same input on the same menu screen SAME_ACTIONS times: tell the
+        player; twice as often: try Escape, Enter and clicks above and below instead."""
+        pattern = action.tool + re.sub(r'\d+', lambda m: str(round(int(m[0]), -1)), json.dumps(action.params, sort_keys=True))
+        states = self.memory['states']
+        menu = self._on_menu() or bool(states and states[-1][1] in ('menu', 'game_over', 'level_end'))
+        last, screen, n = self.same
+        n = n + 1 if pattern == last and screen == self._screen() and menu and action.tool not in ('wait', 'skip') else 1
+        self.same = (pattern, self._screen(), n)
+        if n == SAME_ACTIONS:
+            self._wake(t, f'{action.tool} {json.dumps(action.params)[:80]} went in {n} times on this screen and '
+                          'changed nothing: it does not hit what you mean. Aim at the middle of the button you mean, '
+                          'or use other input (a key, Escape, another button)')
+        if n < 2 * SAME_ACTIONS:
+            return action
+        p = action.params
+        x, y = p.get('x'), p.get('y')
+        if x is None and p.get('steps'):
+            x, y = p['steps'][0].get('x'), p['steps'][0].get('y')
+        others = [Action('press_key', {'key': 'Escape'}), Action('press_key', {'key': 'Enter'})]
+        if x is not None and y is not None:
+            others += [Action('click', {'x': x, 'y': min(max(round(y + d * image.size[1]), 0), image.size[1] - 1)})
+                       for d in (0.08, -0.08, 0.16, -0.16)]
+        other = others[(n - 2 * SAME_ACTIONS) % len(others)]
+        self.stats['same input replaced'] += 1
+        self.events.append((t, f'same input {n} times on a still menu: {other.tool} {other.params} instead'))
+        return other
 
     def _cap_moves(self, t, action):
         """Keep the first TURN_MOVES moves (steps that hold a key or button) and the pause right after the last."""
@@ -1064,6 +1184,7 @@ class Agent:
         mem = self.controller_mem   # time for speeds: calls are about, not exactly, 200 ms apart
         mem['dt'] = round(t - mem['now'], 3) if 'now' in mem and t > mem['now'] else 0.2
         mem['now'] = t
+        mem['_track'], mem['kinds'] = self.track_mem['_track'], self.kinds   # this step's objects(), already found
         start = time.time()
         try:
             # shortcut: an endless loop in control() hangs step(); move it to a subprocess if models write those
@@ -1357,7 +1478,8 @@ class Agent:
             + (f'{count} of your last 10 actions were {pattern[0]} {pattern[1]}; ' if repeating else '')
             + (f"controls tried only in the control check: {', '.join(unused)}; " if unused else '')
             + f'attempt {len(self.attempts) + 1}, running {t - self.attempt_t:.0f} s'
-            + (', earlier attempts lasted ' + ', '.join(f'{a:.0f} s' for a in self.attempts[-5:]) if self.attempts else ''))
+            + (', earlier attempts lasted ' + ', '.join(f'{a:.0f} s' for a in self.attempts[-5:]) if self.attempts else '')
+            + self._moving_text())
         # a changing progress display always counts as progress, repeated actions or not
         quiet = t - self.novel_t >= STUCK_S and (not box or self.ticking or t - self.display_t >= STUCK_S)
         if quiet and t - self.stuck_t >= STUCK_S and not self.probes:

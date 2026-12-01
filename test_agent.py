@@ -1053,6 +1053,8 @@ assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': False} and
 assert agent.replies[-2][1].endswith('after attempt 1') and agent.replies[-1][1].endswith('(no thinking)')
 assert agent.replies[-1][8] == '?', agent.replies[-1]   # the fake server sends no finish_reason
 server.RequestHandlerClass = FakeServer
+FakeServer.reply = '1: hazard\n2: Self'
+assert agent.classify(o, [o.image, o.image], None) == ['hazard', 'self'] and FakeServer.body['max_tokens'] == 24
 # the developer builds on the best attempt, learns what the score counts and gets the colors as control() sees them
 FakeServer.reply = '```python\n# skill: x\nASK = {"a": "b?"}\ndef control(frame, mem): return mem.get("jeff")\n```'
 worse = {**attempt, 'raw': 2.0, 'code': '# skill: run left\ndef control(f, m): pass\n'}
@@ -1097,6 +1099,49 @@ plain._start(entry, 1.0)
 plain._run_controller(1.0, Image.new('RGB', (64, 48)))
 plain._run_controller(1.3, Image.new('RGB', (64, 48)))
 assert plain.controller_mem['seen'] == ([], 1.3, 0.3, True, None), plain.controller_mem['seen']
+
+# objects(): the thing that moves with the steering keys is "self"; a wall shows as "blocked"; colors get kinds
+track = {'kinds': {(3, 2, 1): 'hazard'}}
+for k in range(12):
+    f = np.zeros((1000, 1000, 3), np.uint8)
+    f[:] = (20, 20, 40)
+    x = min(300 + 40 * k, 620)   # steered right; from k = 8 on it stands at a wall
+    f[800:840, x:x + 40] = (60, 200, 60)
+    f[100 + 50 * k:140 + 50 * k, 200:240] = (120, 70, 40)   # falls by itself
+    track['now'] = 0.2 * k
+    track.setdefault('_track', {})['keys'] = {'arrowright'}
+    found = autopilot.objects(f, track)
+    if k == 7:
+        mine = [o for o in found if o['kind'] == 'self']
+        assert len(mine) == 1 and mine[0]['color'] == [60, 200, 60], found
+assert [o['kind'] for o in found if o['color'] == [120, 70, 40]] == ['hazard'], found
+assert track['self']['color'] == [60, 200, 60] and track['self']['blocked'] == ['right'], track['self']
+assert track['area'][2] >= 620 and track['area'][1] <= 220, track['area']
+assert 'self' in qwen.motion([{**o, 'kind': 'self'} for o in mine] * 6, 10)
+
+# the same click on a still menu: the player hears it after SAME_ACTIONS, then the conductor tries other input
+other_agent = FakeModel(lambda a, event: {'tool': 'click', 'params': {'x': 10, 'y': 10}})
+actions = play(other_agent, 4.0)
+assert any('changed nothing' in e for e in texts(other_agent)), texts(other_agent)
+others = [a for a in actions if a.tool == 'press_key' or (a.tool == 'click' and a.params['y'] != 10)]
+assert others and others[0].params == {'key': 'Escape'} and other_agent.stats['same input replaced'] >= 1, actions
+
+# things that move get named once per color; dangerous ones make the player ask for a dodging controller
+class Classifier(FakeModel):
+    def classify(self, obs, crops, view):
+        self.crops = crops
+        return ['hazard'] * len(crops)
+other_agent = Classifier(lambda a, event: {'tool': 'wait', 'params': {'duration_ms': 100}})
+for k in range(12):
+    img = Image.new('RGB', (64, 48), (20, 20, 40))
+    img.paste((250, 150, 50), (5 + 4 * k, 20, 13 + 4 * k, 28))
+    out = io.BytesIO()
+    img.save(out, 'JPEG', quality=95)
+    other_agent.step(types.SimpleNamespace(elapsed_s=0.2 * k, image=out.getvalue(), program_left_s=0.0, last_action={}), [])
+    time.sleep(0.05)
+assert any(e.startswith('classifier:') and 'hazard' in e for e in texts(other_agent)), texts(other_agent)
+assert any(e.startswith('things that hurt move') for e in texts(other_agent)) and 'hazard' in other_agent.kinds.values(), texts(other_agent)
+assert 'moving now:' in other_agent.memory['signals'] and Image.open(io.BytesIO(other_agent.crops[0])).size[0] > 4
 
 # Test variants. Output protocol: the same action as a command line and as a sentence; WRITE written as a JSON tool.
 qwen.VARIANT.update(proto='line')

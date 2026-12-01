@@ -7,14 +7,10 @@
 #            with the best raw score gives the game's template (templates.json), for phase C to test.
 import dataclasses
 import importlib.util
-import io
 import json
 import re
 import time
 from pathlib import Path
-
-import numpy as np
-from PIL import Image
 
 PHASE = 'B'
 MINUTES = {'A': 2, 'B': 1}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
@@ -67,7 +63,7 @@ def play(name, part, seed=None):
     Agent.seed = seed
     game = Game(name)
     game.initialize({'minutes': MINUTES})
-    tools, steps, refused, timeline, obs, shots, track, seen = game.tools(), 0, 0, [], None, [], {}, []
+    tools, steps, refused, timeline, obs, shots, seen = game.tools(), 0, 0, [], None, [], []
     while not game.is_terminal():
         obs = game.get_observation()
         action = agent.step(obs, tools)
@@ -75,9 +71,7 @@ def play(name, part, seed=None):
         steps += 1
         if obs.elapsed_s >= SHOT_S * len(shots):
             shots.append(obs.image)   # the developer sees the whole attempt, not only its end
-        track['now'] = obs.elapsed_s   # what moves and how fast, as objects() sees it, for the developer
-        frame = np.asarray(Image.open(io.BytesIO(obs.image)).convert('RGB').resize((GRID, GRID), Image.NEAREST))
-        seen += [o for o in objects(frame, track) if o['age'] >= 3]
+        seen += [o for o in agent.moving if o['age'] >= 3]   # what moved, as objects() saw it, for the developer
         refused += not result['ok'] and not game.is_terminal()
         if steps % 25 == 0 and game.best_value is not None and (not timeline or timeline[-1][1] != game.best_value):
             timeline.append((round(obs.elapsed_s), game.best_value))   # when the best score rose, every 5 s
