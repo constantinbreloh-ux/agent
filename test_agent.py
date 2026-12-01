@@ -1025,10 +1025,22 @@ FakeServer.reply = ('```python\n# skill: aim\nASK = {"near": "is a ship near?"}\
 attempt = {'raw': 5.0, 'timeline': [(10, 2.0), (40, 5.0)], 'events': ['12 s: game over'], 'code': 'def control(f, m): pass\n',
            'jeff': {'near': '0 of 9'}}
 assert agent.develop(o, [o.image] * 5, [attempt]).startswith('# skill: aim')
-assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and FakeServer.body['max_tokens'] == 4000
+assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and FakeServer.body['max_tokens'] == 12000
 asked = FakeServer.body['messages'][1]['content']
 assert 'Attempt 1: score 5.0' in asked[-2]['text'] and "'near': '0 of 9'" in asked[-2]['text'] and '40 s: 5.0' in asked[-2]['text']
-assert [c['type'] for c in asked].count('image_url') == 5, [c['type'] for c in asked]   # 3 older + the current twice
+assert [c['type'] for c in asked].count('image_url') == 7, [c['type'] for c in asked]   # all 5 frames + the current twice
+# thinking that ran out before the code (run B: 36 of 39 calls) gets one more try without thinking
+replies = ['', FakeServer.reply]
+class Ordered(FakeServer):
+    def do_POST(self):
+        FakeServer.reply = replies.pop(0)
+        FakeServer.do_POST(self)
+server.RequestHandlerClass = Ordered
+assert agent.develop(o, [o.image] * 5, [attempt]).startswith('# skill: aim') and not replies
+assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': False} and FakeServer.body['max_tokens'] == 1500
+assert agent.replies[-2][1].endswith('after attempt 1') and agent.replies[-1][1].endswith('(no thinking)')
+assert agent.replies[-1][8] == '?', agent.replies[-1]   # the fake server sends no finish_reason
+server.RequestHandlerClass = FakeServer
 
 # Test variants. Output protocol: the same action as a command line and as a sentence; WRITE written as a JSON tool.
 qwen.VARIANT.update(proto='line')

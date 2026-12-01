@@ -14,6 +14,8 @@ from pathlib import Path
 PHASE = 'B'
 MINUTES = {'A': 2, 'B': 1}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
 ATTEMPTS = 4
+GAMES = ['blast_13kb', 'boing_kat', 'dodge_that_shit']   # small check of the developer fix; None = all of train
+SHOT_S = 5   # one screenshot every 5 s of an attempt for the developer: 12 a minute, ~400 tokens each
 
 tool = next(Path('/kaggle/input').rglob('tools/extra_games.py'))
 loader = importlib.util.spec_from_file_location('extra_games', tool)
@@ -30,18 +32,25 @@ def save(name, data):
     json.dump(data, open(f'/kaggle/working/{name}', 'w'), indent=1)   # after every game: survives a crash
 
 
+def replies_text(first):
+    return ''.join(f'=== {r[0]:.1f} s, {r[1]} ({r[3]:.1f} s, {r[4]} tokens, ended: {r[8]})\n{r[2]}\n\n'
+                   for r in Agent.replies[first:])
+
+
 def play(name, part, seed=None):
     """One game. Returns its result row, what the developer needs to know about it, and its last observation."""
     began, first = time.time(), len(Agent.replies)
     Agent.seed = seed
     game = Game(name)
     game.initialize({'minutes': MINUTES})
-    tools, steps, refused, timeline, obs = game.tools(), 0, 0, [], None
+    tools, steps, refused, timeline, obs, shots = game.tools(), 0, 0, [], None, []
     while not game.is_terminal():
         obs = game.get_observation()
         action = agent.step(obs, tools)
         result = game.handle_tool(action.tool, action.params)
         steps += 1
+        if obs.elapsed_s >= SHOT_S * len(shots):
+            shots.append(obs.image)   # the developer sees the whole attempt, not only its end
         refused += not result['ok'] and not game.is_terminal()
         if steps % 25 == 0 and game.best_value is not None and (not timeline or timeline[-1][1] != game.best_value):
             timeline.append((round(obs.elapsed_s), game.best_value))   # when the best score rose, every 5 s
@@ -49,8 +58,7 @@ def play(name, part, seed=None):
             print(f'memory: {name} step {steps}, notebook RSS {rss_mb()} MB', flush=True)
     game.stop()
     Agent.seed = None
-    log.write(f'##### {part} {name}\n' + ''.join(f'=== {r[0]:.1f} s, {r[1]} ({r[3]:.1f} s, {r[4]} tokens)\n{r[2]}\n\n'
-                                                 for r in Agent.replies[first:])
+    log.write(f'##### {part} {name}\n' + replies_text(first)
               # run A: 283 failed player calls on captain_katamov left no reply; the events say why
               + '=== events\n' + '\n'.join(f'{t:.1f} s: {e}' for t, e in agent.events if e != 'ready') + '\n\n')
     log.flush()
@@ -65,7 +73,7 @@ def play(name, part, seed=None):
                                                  agent.stats['jeff sensor calls']),
            'wall s': round(time.time() - began), 'notebook RSS MB': rss_mb()}
     print(json.dumps(row), flush=True)
-    developer = {'raw': game.best_value, 'timeline': timeline,
+    developer = {'raw': game.best_value, 'timeline': timeline, 'frames': shots,
                  'events': [f'{t:.0f} s: {e[:120]}' for t, e in agent.events
                             if e != 'ready' and not e.startswith('start helper')],
                  'code': played and played['code'],
@@ -82,7 +90,7 @@ if PHASE == 'A':
             results.append(play(name, part)[0])
             save('learn.json', results)
 else:
-    for name in SPLIT['train']:
+    for name in GAMES or SPLIT['train']:
         attempts, seed = [], None
         for k in range(ATTEMPTS):
             row, developer, last = play(name, 'train', seed)
@@ -90,8 +98,11 @@ else:
             attempts.append(developer)
             save('learn.json', results)
             if k + 1 < ATTEMPTS and last is not None:
-                began = time.time()
-                seed = agent.develop(last, [jpeg for _, jpeg in agent.last_frames], attempts) or seed
+                began, first = time.time(), len(Agent.replies)
+                frames = attempts[-1]['frames'] + [jpeg for _, jpeg in agent.last_frames][-3:]
+                seed = agent.develop(last, frames, attempts) or seed
+                log.write(f'##### developer {name} after attempt {k + 1}\n' + replies_text(first))   # run B logged none
+                log.flush()
                 print(f'developer for {name} after attempt {k + 1}: {time.time() - began:.0f} s, '
                       f'{"new controller" if seed else "no controller"}', flush=True)
         best = max(range(ATTEMPTS), key=lambda i: (attempts[i]['raw'] is not None, attempts[i]['raw'] or 0))

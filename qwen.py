@@ -271,8 +271,9 @@ Cause: hit by danger, overwhelmed / too slow progress, round ended, or other'''
 DEVELOP = '''You develop the controller for this game between short attempts; the next attempt starts it the moment play
 shows, and the score above is the only measure that counts. Keep what raised the score, change what lost it or did
 nothing. A question the watcher answers always yes or always no tells nothing: ask a better one. The screenshots are
-the end of the last attempt, the last one is now. Reply with the whole improved controller.'''
-DEVELOP_THINK_TOKENS = 2500   # the developer thinks first: offline between attempts, so time is cheap
+the last attempt, oldest first: one every 5 s, then its last seconds; the last one is now. Reply with the whole
+improved controller.'''
+DEVELOP_THINK_TOKENS = 10500   # run B: 2500 (+1500 code) ran out mid-thought in 36 of 39 calls; offline, time is cheap
 
 MISSING_ASK = '''
 Your controller below breaks a rule: every controller needs the ASK = {...} line (1 to 3 yes/no questions) and
@@ -518,20 +519,26 @@ def python_block(reply):
 
 
 def chat(messages, max_tokens, priority=0, think=False):
-    """One reply from the SGLang server: (text, tokens generated, prompt tokens). Lower priority is served first
+    """One reply from the SGLang server: (text, tokens generated, prompt tokens, how it ended). The end is the
+    finish reason ('stop', or 'length' at max_tokens) and, with thinking, the length of the thinking in characters,
+    which the server's reasoning parser keeps out of the text. Lower priority is served first
     (the server runs with --schedule-low-priority-values-first). Thinking is off for every role in play; only the
     developer of learning runs thinks, between attempts, where no game waits."""
     body = json.dumps({'model': 'qwen', 'messages': messages, 'max_tokens': max_tokens, 'temperature': 0,
                        'priority': priority, 'chat_template_kwargs': {'enable_thinking': think}}).encode()
     request = urllib.request.Request(SERVER, body, {'Content-Type': 'application/json'})
-    with urllib.request.urlopen(request, timeout=85) as response:
+    # thinking runs between attempts, where no 90 s decision limit applies: 12000 tokens take about 75 s at 160/s
+    with urllib.request.urlopen(request, timeout=300 if think else 85) as response:
         out = json.load(response)
-    return (out['choices'][0]['message']['content'] or '', out['usage']['completion_tokens'],
-            out['usage'].get('prompt_tokens'))
+    choice = out['choices'][0]
+    end = choice.get('finish_reason') or '?'
+    if think:
+        end += f", thought {len(choice['message'].get('reasoning_content') or '')} chars"
+    return choice['message']['content'] or '', out['usage']['completion_tokens'], out['usage'].get('prompt_tokens'), end
 
 
 class Agent(AutoPilot):
-    replies = []   # every call: (game time, role: event, reply, seconds, tokens, role, calls at once, prompt tokens)
+    replies = []   # every call: (game time, role: event, reply, seconds, tokens, role, calls at once, prompt tokens, end)
     in_flight = 0
     lock = threading.Lock()
 
@@ -555,14 +562,14 @@ class Agent(AutoPilot):
             together = Agent.in_flight
         began = time.time()
         try:
-            reply, tokens, prompt_tokens = chat([{'role': 'system', 'content': system}, {'role': 'user', 'content': content}],
+            reply, tokens, prompt_tokens, end = chat([{'role': 'system', 'content': system}, {'role': 'user', 'content': content}],
                                  max_tokens, priority=0 if role in ('player', 'jeff', 'locate') else 1,   # play goes first
                                  think=think)
         finally:
             with Agent.lock:
                 Agent.in_flight -= 1
         Agent.replies.append((obs.elapsed_s, f'{role}: {event}', reply, time.time() - began, tokens, role, together,
-                              prompt_tokens))
+                              prompt_tokens, end))
         return reply
 
     @staticmethod
@@ -686,6 +693,8 @@ class Agent(AutoPilot):
         names what is missing; the conductor rejects it if it still lacks them."""
         budget = 1500 + (DEVELOP_THINK_TOKENS if think else 0)   # thinking spends tokens before the code
         code = python_block(self.ask(obs, role, event, WRITER, text, budget, images, lead=lead, think=think))
+        if think and not code:   # run B: 36 of 39 developer calls thought until max_tokens and wrote no code
+            code = python_block(self.ask(obs, role, event + ' (no thinking)', WRITER, text, 1500, images, lead=lead))
         if code and not JEFF_READ.search(code):
             code = python_block(self.ask(obs, role, event + ' (no Jeff check)', WRITER, text + MISSING_ASK
                                          + f'\n```python\n{code}```', budget, images, lead=lead, think=think)) or code
@@ -702,7 +711,7 @@ class Agent(AutoPilot):
                      + (f"  controller it played:\n```python\n{a['code']}```\n" if a['code'] else '  no controller played\n')
                      + (f"  watcher's yes answers per ASK question: {a['jeff']}\n" if a['jeff'] else ''))
         return self.controller_code(obs, 'developer', f'after attempt {len(attempts)}', text + DEVELOP,
-                                    self.brief(obs), think=True, images=frames[-3:])
+                                    self.brief(obs), think=True, images=frames)
 
     def check(self, obs, view):
         playing = view['playing']

@@ -81,7 +81,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
             score = game.get_score()   # local runs only: the game's own counter, normalized 0..1 like the leaderboard
             replies = Agent.replies[first_reply:]
             log.write(f'##### {name}\n')   # written first: an error in the measurements below must not lose it
-            for elapsed, event, reply, secs, tokens, role, together, prompt_tokens in replies:
+            for elapsed, event, reply, secs, tokens, role, together, prompt_tokens, _ in replies:
                 log.write(f'=== {elapsed:.1f} s, {event} ({secs:.1f} s, {tokens} tokens, {together} at once)\n{reply}\n\n')
             log.flush()
             print('Events:', [(round(t, 1), e[:100]) for t, e in agent.events])
