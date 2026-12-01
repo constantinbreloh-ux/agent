@@ -862,6 +862,17 @@ assert qwen.parse('{"tool":"drag","params":{"x":0,"y":0,"x2":999,"y2":999}}', 64
 assert qwen.parse('Progress: 3\nWHEN: the coin box is lit | {"tool":"click","params":{"x":999,"y":0}}', 641, 481) == \
     {'when': 'the coin box is lit', 'tool': 'click', 'params': {'x': 640, 'y': 0}}
 assert '{"tool":"press_key","params":{"key":"Space"}}' in qwen.PLAYER   # the f-string kept the example's braces
+# a sequence cut off mid-reply keeps its complete steps (run 30: 16% of the player's replies)
+cut = 'Progress: 0\n{"tool": "sequence", "params": {"steps": [{"keys": ["a"], "duration_ms": 400}, {"keys": ["b"], "x": 999, "duration_ms": 400}, {"keys": ["c"], "x": 25'
+assert qwen.parse(cut, 641, 481) == {'tool': 'sequence', 'params': {'steps': [{'keys': ['a'], 'duration_ms': 400},
+                                                                              {'keys': ['b'], 'x': 640, 'duration_ms': 400}]}}
+assert qwen.parse('WHEN: x | ' + cut.split('\n')[1], 1, 1)['params']['steps'][0] == {'keys': ['a'], 'duration_ms': 400}
+for broken in ('{"tool": "sequence", "params": {"steps": [{"keys": ["a"', '{"tool": "click", "params": {"x": 5'):
+    try:
+        qwen.parse(broken, 1, 1)
+        raise AssertionError('should fail: ' + broken)
+    except ValueError:
+        pass
 try:
     qwen.parse('I will press space', 1, 1)
     raise AssertionError('should fail')
@@ -904,12 +915,12 @@ assert decision['updates']['progress'] == ('score 1,250', 1250.0) and decision['
 assert FakeServer.body['priority'] == 0, FakeServer.body   # the player goes first
 assert FakeServer.body['model'] == 'qwen' and FakeServer.body['chat_template_kwargs'] == {'enable_thinking': False}, FakeServer.body
 user = FakeServer.body['messages'][1]['content']
-assert [c['type'] for c in user] == ['text', 'image_url', 'text'], user   # the stable lead first, for the prefix cache
-assert user[0]['text'].startswith('Brief: d') and user[1]['image_url']['url'].startswith('data:image/jpeg;base64,'), user
-assert 'ready' in user[2]['text'] and 'Brief' not in user[2]['text'], user
+assert [c['type'] for c in user] == ['image_url', 'text', 'text', 'image_url'], user   # the screen first and last
+assert user[0] == user[3] and user[0]['image_url']['url'].startswith('data:image/jpeg;base64,'), user
+assert user[1]['text'].startswith('Brief: d') and 'ready' in user[2]['text'] and 'Brief' not in user[2]['text'], user
 assert agent.replies[-1][5] == 'player' and agent.replies[-1][6] == 1 and agent.replies[-1][7] == 700, agent.replies[-1]
 assert decision['updates']['log'] == '[ready] {"tool":"click","params":{"x":0,"y":999}}', decision['updates']['log']
-assert 'Controller library' in user[2]['text'] and FakeServer.body['max_tokens'] == 200
+assert 'Controller library' in user[2]['text'] and FakeServer.body['max_tokens'] == 1000
 agent.entry = {'id': 1, 'readings': []}
 agent._update(decision['updates'], 5.0)
 assert agent.entry['readings'] == [(5.0, 1250.0)] and agent.memory['display_box'] == (0, 900, 999, 999), agent.memory
@@ -919,14 +930,15 @@ agent.last_frames.extend([(i, o.image) for i in range(8)])
 FakeServer.reply = 'Lesson: a red shot hit the ship; dodge earlier\nCause: hit by danger'
 assert agent.analyse(o, 'lesson', agent._view(5.0)) == {'lesson': 'a red shot hit the ship; dodge earlier', 'cause': 'danger'}
 content = FakeServer.body['messages'][1]['content']
-assert [c['type'] for c in content] == ['text'] + ['image_url'] * 6 + ['text'] and FakeServer.body['priority'] == 1, content
+assert [c['type'] for c in content] == ['image_url', 'text'] + ['image_url'] * 5 + ['text', 'image_url'] \
+    and FakeServer.body['priority'] == 1, content   # the current screen twice, the older ones once in between
 FakeServer.reply = 'Type: shooter\nProgress display: 380,0,420,40\nWhat counts: money'
 assert agent.analyse(o, 'note', agent._view(5.0)) == {'note': FakeServer.reply, 'display_box': (380, 0, 420, 40), 'metrics': []}
 FakeServer.reply = '```python\n# skill: aim\ndef control(frame, mem): return None\n```'
 assert agent.write(o, 'aim at ships', agent._view(5.0)).startswith('# skill: aim') and FakeServer.body['max_tokens'] == 1500
 assert 'perceive' not in FakeServer.body['messages'][0]['content']   # real time: one controller, no modules
 assert agent.repair(o, {'id': 2, 'desc': 'aim', 'code': 'x', 'error': 'ValueError()'}, agent._view(5.0)).startswith('# skill: aim')
-assert 'Error: ValueError()' in FakeServer.body['messages'][1]['content'][-1]['text']
+assert 'Error: ValueError()' in FakeServer.body['messages'][1]['content'][-2]['text']
 assert qwen.modules_of('```python\n# progress: x\ndef control(f, m, w): pass\n```') is None   # no perception
 agent.memory['mode'] = 'turn-based'
 FakeServer.reply = '```python\n# skill: step\ndef control(frame, mem): return None\n```'
@@ -959,7 +971,7 @@ FakeServer.reply = 'Yes'
 assert agent.trigger(o, 'the gap is ahead') is True
 assert FakeServer.body['max_tokens'] == 1 and FakeServer.body['priority'] == 0, FakeServer.body   # one token, beside the player
 jeff = FakeServer.body['messages'][1]['content']
-assert 'Condition: the gap is ahead' in jeff[0]['text'] and jeff[1]['type'] == 'image_url', jeff   # cached part first
+assert 'Condition: the gap is ahead' in jeff[1]['text'] and jeff[0] == jeff[-1], jeff
 FakeServer.reply = 'No.'
 assert agent.trigger(o, 'the gap is ahead') is False
 print('qwen ok')

@@ -95,8 +95,8 @@ Ein abstürzender Controller wird mit der Fehlermeldung repariert (höchstens 2�
 ## Jeff: Planer + Auslöser (eingebaut, ungetestet auf Kaggle)
 
 Der Spieler kann statt einer Aktion `WHEN: <Bedingung> | <Aktion als JSON>` antworten. Der Dirigent hält die Aktion
-scharf; Jeff (`trigger()` in `qwen.py`: derselbe Server, `max_tokens 1`, priority 0, Brief + Bedingung vor dem Bild für
-den Prefix-Cache) schaut sich pro Aufruf das neueste Bild an und sagt Ja/Nein. Bei Ja spielt der Dirigent die Aktion.
+scharf; Jeff (`trigger()` in `qwen.py`: derselbe Server, `max_tokens 1`, priority 0) schaut sich pro Aufruf das
+neueste Bild an und sagt Ja/Nein. Bei Ja spielt der Dirigent die Aktion.
 Höchstens ein Jeff-Aufruf gleichzeitig; der Spieler wird nicht gefragt, solange eine Aktion scharf ist.
 Verfällt nach `JEFF_S` (10 s) oder wenn der Entscheidungszähler steigt (Szenenwechsel usw.); dann wird der Spieler
 gefragt. Vorbild: System 1/System 2 bei ZETA, Two-Tier-Agent (Orchestrator + Picker) im 0,360-Notebook.
@@ -107,3 +107,15 @@ gefragt. Vorbild: System 1/System 2 bei ZETA, Two-Tier-Agent (Orchestrator + Pic
   erst, wenn Läufe zu viele falsche Ja zeigen.
 - Messen im ersten Lauf: `jeff armed / calls / fired / expired` in der Messzeile pro Spiel und die Jeff-Latenz in
   `replies.txt` (Rolle `jeff`). Zum Vergleich: der Drex-Picker im 0,360-Notebook brauchte 195–263 ms pro Bild.
+
+## Lauf 30 (erster Qwen-Lauf) und Änderungen danach
+
+Server nach 541 s bereit, Prioritäten aktiv; Spieler-Antwort im Median 0,4–0,5 s, allein wie neben anderen Rollen.
+Geschätzte Scores (120 s): asteroid 0,054, blarglike 0,061, cavebots 0,152, off_line 0,105. Zwei Probleme:
+16 % der Spielerantworten endeten an `max_tokens 200` mitten in einer `sequence` (JSONDecodeError), und `WHEN:`
+kam nie vor. Danach:
+1. Abgeschnittene `sequence` behalten ihre vollständigen Schritte (`action_json`); 85 der 86 Fälle aus Lauf 30 retten.
+2. Spieler: Antwort nur aus den Zeilen, ohne Begründung; `max_tokens` 1000 (nur Schutz gegen Endlosschleifen).
+3. `WHEN:` steht als zweite Option direkt nach der Aktion, mit einem Beispiel pro Spieltyp.
+4. Jede Anfrage: aktuelles Bild zuerst und zuletzt, ältere Bilder einmal dazwischen. Kostet doppelte Bild-Tokens
+   und den Prefix-Cache nach dem System-Prompt; im nächsten Lauf an Antwortzeit und Prompt-Tokens pro Rolle messen.

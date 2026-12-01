@@ -36,7 +36,7 @@ running while you think: answer quickly and keep the game moving.
 
 {TOOLS}
 
-Your reply:
+Your reply is these lines and nothing else: no explanation, no reasoning, no text before or after them.
 Progress: <just the number of the current metric (below) on this screen, e.g. 120; or unknown>
 State: <what this screen shows: menu, playing, paused, game_over, level_end or loading>
   (a screen with a result but no "game over" - "you earned", "level complete", a score summary - is level_end:
@@ -44,16 +44,21 @@ State: <what this screen shows: menu, playing, paused, game_over, level_end or l
 Note: <only if a line of the game note is wrong: the corrected line, e.g. "Progress display: 0,930,999,999">
 Then exactly one of:
 - one action as JSON on one line, from the tools above
+- WHEN: <condition> | <one action as JSON>
+                   a conditional action: it is kept ready and played the moment the screen shows the condition
+                   (a watcher looks every few hundred ms, for up to 10 s). Use it whenever the right moment
+                   matters: a too early or too late action fails while the right one at the right time scores.
+                   Examples, one per kind of game:
+                   WHEN: the player stands at the edge of the platform | {{"tool":"press_key","params":{{"key":"Space"}}}}
+                   WHEN: the money shown is at least the price of the next upgrade | {{"tool":"click","params":{{"x":850,"y":200}}}}
+                   WHEN: the flower is on the tile right of the player | {{"tool":"press_key","params":{{"key":"ArrowRight"}}}}
+                   WHEN: an enemy ship is straight above the player | {{"tool":"press_key","params":{{"key":"Space"}}}}
+                   WHEN: the gap in the wall is in front of the bird | {{"tool":"press_key","params":{{"key":"Space"}}}}
 - KEEP             while a controller plays and works
 - REUSE #<id>      restart a controller from the library
 - WRITE: <goal>    a writer writes a controller for this goal (what it should find on screen and what it
                    should do) in about 10 s while you keep playing; it starts by itself when ready.
                    Ask for one when the game needs fast reactions (dodging, aiming, steering, timing).
-- WHEN: <condition> | <one action as JSON>
-                   keep the action ready and play it the moment the screen shows the condition (a watcher
-                   looks every few hundred ms, for up to 10 s), e.g. WHEN: the gap in the wall is in front
-                   of the bird | {{"tool":"press_key","params":{{"key":"Space"}}}}. Use it when the right
-                   moment matters more than speed: jump at an edge, buy once it is affordable, fire when lined up.
 With a plan, work through its current subgoal; a sequence can do several steps of it at once.
 When the game waits for input (see the hint), send the next 3 to 5 moves as one sequence: each move a short
 step that holds its key about 100 ms, then a pause step of about 250 ms with no keys, since many games ignore
@@ -214,7 +219,7 @@ def parse(reply, width, height):
         return {'write': write.group(1).strip()}
     when = re.search(r'^\s*WHEN:\s*(.+?)\s*\|\s*(\{.*)$', reply, re.M)
     if when:
-        choice = json.JSONDecoder().raw_decode(when.group(2))[0]
+        choice = action_json(when.group(2))
         return {'when': when.group(1)[:200], 'tool': choice['tool'],
                 'params': to_pixels(choice.get('params') or {}, width, height)}
     start = reply.find('{')
@@ -225,8 +230,31 @@ def parse(reply, width, height):
         if re.search(r'\bKEEP\b', reply):
             return {'keep': True}
         raise ValueError('reply had no JSON action, KEEP, REUSE or WRITE')
-    choice = json.JSONDecoder().raw_decode(reply[start:])[0]
+    choice = action_json(reply[start:])
     return {'tool': choice['tool'], 'params': to_pixels(choice.get('params') or {}, width, height)}
+
+
+def action_json(text):
+    """The JSON action at the start of text. A sequence cut off mid-reply keeps its complete steps (run 30: 16% of
+    the player's replies ended inside a long sequence); anything else that does not parse raises ValueError."""
+    decoder = json.JSONDecoder()
+    try:
+        return decoder.raw_decode(text)[0]
+    except ValueError:
+        steps_at = re.search(r'"steps"\s*:\s*\[', text)
+        if not (steps_at and re.match(r'\{\s*"tool"\s*:\s*"sequence"', text)):
+            raise
+    steps, i = [], steps_at.end()
+    while True:
+        i += len(text[i:]) - len(text[i:].lstrip(' ,\n'))
+        try:
+            step, i = decoder.raw_decode(text, i)
+        except ValueError:
+            break
+        steps.append(step)
+    if not steps:
+        raise ValueError('a sequence cut off before its first complete step')
+    return {'tool': 'sequence', 'params': {'steps': steps}}
 
 
 def parse_probe(reply, width, height):
@@ -319,17 +347,20 @@ class Agent(AutoPilot):
     lock = threading.Lock()
 
     def ask(self, obs, role, event, system, text, max_tokens, images=(), lead=''):
-        """lead: text that changes seldom (brief, note, checks, lessons). It goes before the images, which change
-        every call, so the server can reuse its cached prefix instead of computing it again."""
-        content = [{'type': 'text', 'text': lead}] if lead else []
+        """lead: text that changes seldom (brief, note, checks, lessons); text: this call's question; images: older
+        screens, oldest first. The current screen goes both first and last, so the model reads everything with it in
+        view and answers right after seeing it again. Cost: its image tokens twice, and the prefix cache ends at the
+        system prompt, since the screen changes every call."""
+        pictures = []
         for jpeg in [*images, obs.image]:
             frame = Image.open(io.BytesIO(jpeg)).convert('RGB')
             frame.thumbnail((768, 768))
             out = io.BytesIO()
             frame.save(out, 'JPEG', quality=90)
-            content.append({'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,'
-                                                                      + base64.b64encode(out.getvalue()).decode()}})
-        content.append({'type': 'text', 'text': text})
+            pictures.append({'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,'
+                                                                       + base64.b64encode(out.getvalue()).decode()}})
+        *older, now = pictures
+        content = [now, *([{'type': 'text', 'text': lead}] if lead else []), *older, {'type': 'text', 'text': text}, now]
         with Agent.lock:
             Agent.in_flight += 1
             together = Agent.in_flight
@@ -394,7 +425,8 @@ class Agent(AutoPilot):
                 + (f"The writer is writing: {view['writing']}\n" if view['writing'] else '')
                 + self.plan_text(view)
                 + "Your recent replies, oldest first:\n" + ('\n'.join(view['log'][-6:]) or 'none') + '\nYour reply:')
-        reply = self.ask(obs, 'player', event, PLAYER, text, 200, lead=self.context(obs, view))
+        # 1000: no real cap on the reply, only a guard against a greedy loop running to the 85 s timeout
+        reply = self.ask(obs, 'player', event, PLAYER, text, 1000, lead=self.context(obs, view))
         progress = re.search(r'^\s*Progress:\s*(.+)$', reply, re.M)
         fix = re.search(r'^\s*Note:\s*(.+)$', reply, re.M)
         decision = parse(reply, obs.info['width'], obs.info['height'])
@@ -410,7 +442,7 @@ class Agent(AutoPilot):
 
     def trigger(self, obs, condition):
         # shortcut: a plain Yes/No token; read logprobs for a tunable threshold once replays show false yeses
-        reply = self.ask(obs, 'jeff', condition[:60], JEFF, 'Answer:', 1,   # condition before the image: cached
+        reply = self.ask(obs, 'jeff', condition[:60], JEFF, 'Answer:', 1,
                          lead=self.brief(obs) + f'Condition: {condition}\n')
         return reply.strip().lower().startswith('yes')
 
