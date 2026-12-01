@@ -98,6 +98,8 @@ NOTE_RECHECK_S = 20        # the analyst revises the note once at this game time
 MAX_BACKGROUND = 2         # background model calls at once
 JEFF_S = 10                # an armed action waits this long for its condition, then the player is asked again
 JEFF_ASK_MAX = 3           # yes/no questions a controller may hand Jeff (its ASK dict); Jeff answers them in turn
+JEFF_REQUIRED = True       # every controller must ask Jeff at least one question and read his answers
+JEFF_READ = re.compile(r'^ASK\s*=\s*\{.*?mem\s*(\.get\(|\[)\s*["\']jeff["\']', re.M | re.S)   # ASK line + a read
 XY = {'x', 'y', 'x2', 'y2'}
 GRID = 1000                # the model's coordinates: 0-999 over the screen, in actions and controllers alike
 
@@ -871,6 +873,9 @@ class Agent:
             ask = namespace.get('ASK')
             if kind == 'controller' and isinstance(ask, dict) and ask:
                 entry['ask'] = {str(k): str(v)[:200] for k, v in list(ask.items())[:JEFF_ASK_MAX]}
+            if kind == 'controller' and JEFF_REQUIRED and not (entry.get('ask') and JEFF_READ.search(code)):
+                raise ValueError('a controller needs ASK = {...} with 1 to 3 yes/no questions and must read the '
+                                 'answers from mem["jeff"]')
         except Exception as e:
             entry['status'], entry['reason'] = 'crashed', repr(e)
             raise

@@ -136,3 +136,21 @@ bei gleicher Antwortzeit. off_line litt unter `{"tool": "write", ...}` als JSON 
   / last3 (+ Bilder der letzten 3 s) / all (+ Bilder der letzten 12 s, letzte 20 Antworten). `notebook/play.py` spielt
   8 Runden (Basis + je ein Faktor) auf allen 4 Spielen à 60 s und schreibt `variants.json`. Ein Lauf pro Variante:
   Unterschiede zwischen Runden sind Hinweise, keine Belege.
+
+## Lauf 32 (8 Varianten à 60 s) und danach
+
+| Runde | Ø Score | Formatfehler | abgelehnt | Befund |
+|---|---|---|---|---|
+| baseline (pixel, json, text) | 0,063 | 0 | 10 | |
+| act: element | 0,066 | 0 | 0 | weniger Fehlklicks; `locate` 0,2 s |
+| act: keys | 0,035 | 29 | 16 | Modell versucht trotzdem die Maus |
+| proto: why + json | 0,056 | 0 | 0 | |
+| proto: line | 0,060 | 0 | 0 | kürzeste Antworten: blarglike 0,5 statt 1,6 s |
+| proto: text | 0,048 | 3 | 107 | Fehler im Satz-Parser („a“ als Taste), nicht im Modell |
+| hist: last 3 s | 0,046 | 0 | 0 | +1k Prompt-Tokens |
+| hist: last 12 s | 0,019 | 0 | 1 | 6–8k Prompt-Tokens, langsamste Antworten |
+
+Danach: `line` ist Standard; Satz-Parser nimmt nur die Tasten direkt nach dem Verb (227 von 230 Sätzen aus Lauf 32
+gültig); jeder Controller muss `ASK` (≥ 1 Frage) haben und `mem["jeff"]` lesen (`JEFF_REQUIRED`), sonst bekommt der
+Schreiber einen zweiten Versuch mit dem Hinweis, und der Dirigent lädt ihn nicht. Lauf 33: 4 Runden à 120 s
+(json, line, element + json, text).

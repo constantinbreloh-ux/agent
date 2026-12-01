@@ -24,6 +24,7 @@ import autopilot  # noqa: E402
 from autopilot import Agent  # noqa: E402
 autopilot.SETTLE_S = 0   # the tests play seconds, not minutes; 7g tests the settling time itself
 autopilot.HELP_S = 0     # no start helper in the tests that check what the player does; 7k tests it
+autopilot.JEFF_REQUIRED = False   # the tests' controllers ask Jeff nothing; 12b tests the rule
 
 CONTROLLER = '''
 def control(frame, mem):
@@ -866,11 +867,19 @@ assert {'is an enemy straight above the gun?', 'is a shot about to hit the ship?
 assert agent.controller_mem['jeff'] == {'lined_up': True, 'danger': False}, agent.controller_mem
 assert actions[0].tool == 'skip' and any(a.tool == 'press_key' for a in actions), actions   # fires once Jeff said yes
 assert agent.stats['jeff sensor calls'] >= 2, agent.stats
+# every controller must ask Jeff something and read his answers; one that does not is refused with the reason
+autopilot.JEFF_REQUIRED = True
+agent = FakeModel([{'controller': MOVE}, {'controller': SENSED}])
+play(agent, 1.6)
+assert any('a controller needs ASK' in e for e in agent.seen) and agent.entry['ask'], (agent.seen, agent.entry)
+autopilot.JEFF_REQUIRED = False
 print('jeff ok')
 
 # 13. Qwen: parsing.
 import http.server, json, threading  # noqa: E401,E402
 import qwen  # noqa: E402
+assert qwen.VARIANT == {'act': 'pixel', 'proto': 'line', 'hist': 'text'}   # the submission's defaults
+qwen.VARIANT.update(proto='json')   # most tests below speak JSON; the line form is tested with the variants
 
 assert qwen.parse('{"tool":"click","params":{"x":999,"y":0}}', 641, 481) == {'tool': 'click', 'params': {'x': 640, 'y': 0}}
 seq = qwen.parse('Sure: {"tool":"sequence","params":{"steps":[{"keys":[],"buttons":[],"x":500,"y":500,"duration_ms":0}]}}', 2000, 2000)
@@ -957,6 +966,11 @@ FakeServer.reply = 'Type: shooter\nProgress display: 380,0,420,40\nWhat counts: 
 assert agent.analyse(o, 'note', agent._view(5.0)) == {'note': FakeServer.reply, 'display_box': (380, 0, 420, 40), 'metrics': []}
 FakeServer.reply = '```python\n# skill: aim\ndef control(frame, mem): return None\n```'
 assert agent.write(o, 'aim at ships', agent._view(5.0)).startswith('# skill: aim') and FakeServer.body['max_tokens'] == 1500
+assert 'breaks a rule' in FakeServer.body['messages'][1]['content'][-2]['text']   # no ASK: a second try names it
+FakeServer.reply = ('```python\n# skill: aim\nASK = {"near": "is a ship near?"}\n'
+                    'def control(frame, mem): return None if mem.get("jeff") else None\n```')
+agent.write(o, 'aim at ships', agent._view(5.0))
+assert 'breaks a rule' not in FakeServer.body['messages'][1]['content'][-2]['text']   # with ASK: one call
 assert 'perceive' not in FakeServer.body['messages'][0]['content']   # real time: one controller, no modules
 assert agent.repair(o, {'id': 2, 'desc': 'aim', 'code': 'x', 'error': 'ValueError()'}, agent._view(5.0)).startswith('# skill: aim')
 assert 'Error: ValueError()' in FakeServer.body['messages'][1]['content'][-2]['text']
@@ -1014,6 +1028,12 @@ qwen.VARIANT.update(proto='text')
 said = qwen.parse('Progress: 3\nI hold the right arrow for 500 ms, then press Space.', 1000, 1000)['params']['steps']
 assert [s['keys'] for s in said[:2]] == [['ArrowRight'], ['Space']] and said[0]['duration_ms'] == 500, said
 assert qwen.parse('I right-click at 412, 230', 1000, 1000)['params']['steps'][0]['buttons'] == ['right']
+# run 32: 'a' from 'take a step' was read as a key; a comma before a verb splits; a click without a position is skipped
+assert qwen.sentence_commands('I press ArrowUp to take a step toward the battery.') == 'press ArrowUp'
+assert qwen.sentence_commands('I press ArrowUp, wait 250 ms, then press ArrowUp again.') == 'press ArrowUp; wait 250; press ArrowUp'
+assert qwen.sentence_commands('I hold the left mouse button to fire. move 499 560; hold ArrowLeft 200') == 'move 499 560; hold ArrowLeft 200'
+assert qwen.sentence_commands('I hold W and D for 0.5 seconds') == 'hold W+D 500'
+assert qwen.sentence_commands('I right-click the floor. rclick 470 245') == 'rclick 470 245'
 try:
     qwen.parse('Progress: 3\nState: playing\nI look around.', 1, 1)
     raise AssertionError('a sentence without an action must fail')

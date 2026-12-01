@@ -6,11 +6,11 @@ from IPython.display import HTML, Image as Frame, display
 from gga.game import Game
 
 GAMES = ['asteroid_capitalist', 'blarglike', 'cavebots', 'off_line']
-PLAY_SECONDS = 60              # per game and round; in the competition a game runs for 10 minutes
+PLAY_SECONDS = 120             # per game and round; in the competition a game runs for 10 minutes
 # Test rounds: one factor changed at a time against the defaults (qwen.py's VARIANT), each on every game.
-ROUNDS = [('baseline', {}), ('act: element', {'act': 'element'}), ('act: keys', {'act': 'keys'}),
-          ('proto: why + json', {'proto': 'why'}), ('proto: line', {'proto': 'line'}), ('proto: text', {'proto': 'text'}),
-          ('hist: last 3 s', {'hist': 'last3'}), ('hist: last 12 s', {'hist': 'all'})]
+# Run 32 tested all 8 variants for 60 s; this run repeats the promising ones for 120 s (line is now the default).
+ROUNDS = [('proto: json', {'proto': 'json'}), ('proto: line (default)', {}),
+          ('act: element + json', {'act': 'element', 'proto': 'json'}), ('proto: text', {'proto': 'text'})]
 DEFAULT_VARIANT = dict(VARIANT)
 # Overfitting test: the same facts in other words. Note, mode and metric should come out the same; if they do
 # not, the agent depends on how a brief is phrased rather than on what it says. A run of its own: REWORD = True.
@@ -99,7 +99,9 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 stuck = [(round(t), e[:60]) for t, e in agent.events if e.startswith('no progress')]
                 row = {
                     'round': label, 'game': name, 'reworded brief': REWORD and name in REWORDED,
-                'reply failures': sum(e.startswith('your last reply failed') for _, e in agent.events), 'metric': specs[name]['scoring']['metric'], 'score': score,
+                'reply failures': sum(e.startswith('your last reply failed') for _, e in agent.events),
+                'controllers refused (no Jeff check)': sum('a controller needs ASK' in e for _, e in agent.events),
+                'jeff sensor calls': agent.stats['jeff sensor calls'], 'metric': specs[name]['scoring']['metric'], 'score': score,
                     'best reading': best, 'longest attempt s': round(longest), 'estimated score': estimate,
                     'skip share': round(tools_used['skip'] / max(turns, 1), 2), 'refused': len(refused), 'refusals': refused[:3],
                     'step max ms': round(max(step_s) * 1000),
@@ -184,6 +186,8 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                         'reply failures': sum(r['reply failures'] for r in rows),
                         'refused actions': sum(r['refused'] for r in rows),
                         'player (calls, s, tok out, tok in)': player,
-                        'jeff armed / calls / fired / expired': [r['jeff armed / calls / fired / expired'] for r in rows]})
+                        'jeff armed / calls / fired / expired': [r['jeff armed / calls / fired / expired'] for r in rows],
+                        'jeff sensor calls': sum(r['jeff sensor calls'] for r in rows),
+                        'controllers refused (no Jeff check)': sum(r['controllers refused (no Jeff check)'] for r in rows)})
     print(json.dumps(summary, indent=1, ensure_ascii=False))
     json.dump(summary, open('/kaggle/working/variants.json', 'w'), indent=1, ensure_ascii=False, default=str)

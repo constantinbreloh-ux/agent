@@ -10,7 +10,7 @@ import urllib.request
 
 from PIL import Image
 
-from autopilot import Agent as AutoPilot, to_pixels
+from autopilot import JEFF_READ, Agent as AutoPilot, to_pixels
 
 SERVER = 'http://localhost:8000/v1/chat/completions'
 
@@ -38,7 +38,7 @@ Shift, Escape. Every reply except skip replaces what is still playing.
 #         text (one plain English sentence)
 #   hist  what the player sees of the past: text (the note and its last 6 replies), last3 (+ the screens of the last
 #         3 s), all (+ every screen of the last 12 s, and its last 20 replies)
-VARIANT = {'act': 'pixel', 'proto': 'json', 'hist': 'text'}
+VARIANT = {'act': 'pixel', 'proto': 'line', 'hist': 'text'}   # line: run 32, no format errors, the shortest replies
 
 MOUSE_TOOL = re.compile(r'\{"tool":"(click|move|drag|scroll)"')
 TOOLS_KEYS = ('\n'.join(line for line in TOOLS.splitlines() if not MOUSE_TOOL.match(line))
@@ -126,6 +126,7 @@ CONTROLLER = '''A controller is Python code that plays every 200 ms from the scr
 ```python
 # skill: <one line: what this controller does>
 P = {"target": [255, 0, 0], "tolerance": 60, "fire": "Space"}
+ASK = {"lined_up": "is an enemy straight in front of the gun?"}
 def control(frame, mem):
     # frame: numpy uint8 array (1000, 1000, 3), RGB: the screen scaled to the 0-999 grid, so frame[y, x]
     #        is grid point (x, y). np.argwhere returns (y, x). np is numpy.
@@ -138,11 +139,12 @@ Rules:
 - The first line is "# skill: <one line>"; it is the only comment. No other comments, docstrings or blank lines.
 - The second line is P = {...} on one line: every color, threshold, distance, speed and key the code uses.
   The code reads them from P and has no other such numbers, so a teammate can tune it by changing P alone.
-- Optionally a third line ASK = {...} on one line: up to 3 yes/no questions about the screen that pixels cannot
+- The third line is ASK = {...} on one line, always: 1 to 3 yes/no questions about the screen that pixels cannot
   answer well, e.g. ASK = {"danger": "is an enemy shot about to hit the player?", "lined_up": "is an enemy
   straight in front of the gun?"}. A watcher answers them in turn while the controller plays (each answer is a few
   hundred ms old); read mem.get("jeff", {}).get("danger"): True, False, or None before the first answer. Decide
   with pixels every call and with these answers where they help: dodge while danger, fire while lined_up.
+  A controller without ASK, or one that never reads mem["jeff"], is rejected.
 - Use the coordinates from frame as they are: frame already is the grid, never rescale them.
 - Act on what you detect: aim at the targets you found, move away from the threats you found.
 - Serve what counts in this game (the game note): survive, score, go fast or get far.
@@ -265,6 +267,10 @@ before it, oldest first; the last image is now. Reply in two lines:
 Lesson: <what ended the run - a death, or the round or level simply ending - and what would score more next time>
 Cause: hit by danger, overwhelmed / too slow progress, round ended, or other'''
 
+MISSING_ASK = '''
+Your controller below breaks a rule: every controller needs the ASK = {...} line (1 to 3 yes/no questions) and
+must read the answers from mem["jeff"] to decide. Reply with the whole controller again, fixed.'''
+
 LOCATE = '''Find the named thing on the screenshot. Reply with its centre as x,y on a 0-999 grid (x: left to right,
 y: top to bottom), e.g. 412,230, and nothing else.'''
 
@@ -336,18 +342,34 @@ def sentence_commands(text):
     """'I hold ArrowRight for 500 ms, then press Space.' -> 'hold ArrowRight 500; press Space', the line form."""
     # shortcut: a few patterns, not language understanding; the test measures how often they suffice
     out = []
-    for clause in re.split(rf'\bthen\b|;|\band\b(?=\s+(?:{VERBS}|right[- ]click))', text, flags=re.I):
+    verb_ahead = rf'(?=\s*(?:{VERBS}|right[- ]click|left[- ]click))'
+    for clause in re.split(rf'\bthen\b|;|\.\s|\band\b{verb_ahead}|,{verb_ahead}', text, flags=re.I):
         found = re.search(rf'\b(right[- ]click|{VERBS})\w*\b(.*)', clause, re.I)
         if not found:
             continue
-        verb = 'rclick' if found.group(1).lower().startswith('right') else found.group(1).lower()
-        nums = re.findall(r'\d+', found.group(2))
+        verb, rest = ('rclick' if found.group(1).lower().startswith('right') else found.group(1).lower()), found.group(2)
         if verb in ('press', 'tap', 'hold'):
-            keys = [key_name(w) for w in re.findall(r"[A-Za-z0-9']+", found.group(2))
-                    if w.lower() in KEY_NAMES or (len(w.strip("'")) == 1 and not w.isdigit())]
-            out.append(f"{verb} {'+'.join(keys)} {' '.join(nums[:1])}".strip())
+            if re.match(r'\s*(the\s+)?(left|right|middle)?\s*mouse', rest, re.I):
+                continue   # "hold the left mouse button": not a key
+            keys, bare = [], None
+            for word in re.findall(r"[A-Za-z0-9']+|[+,]", rest):   # the keys right after the verb, up to another word
+                if word.lower() in ('the', 'key', 'keys', 'arrow', 'and', '+', ',', "'"):
+                    continue
+                if keys and word.isdigit() and len(word) > 1:   # 'hold ArrowLeft 200'
+                    bare = word
+                    break
+                name = key_name(word)
+                if not (word.lower() in KEY_NAMES or (len(word.strip("'")) == 1 and word != 'a')):
+                    break
+                if name not in keys:
+                    keys.append(name)
+            ms = re.search(r'(\d+(?:\.\d+)?)\s*(ms|milli\w*|s\b|sec\w*)', rest, re.I)
+            duration = bare or ms and str(round(float(ms.group(1)) * (1 if ms.group(2).lower().startswith('m') else 1000)))
+            out.append(' '.join(filter(None, [verb, '+'.join(keys), duration])))
         else:
-            out.append(' '.join([verb, *nums]))
+            nums = re.findall(r'\d+', rest)
+            if verb == 'wait' or len(nums) >= {'drag': 4}.get(verb, 2):   # 'I click the door': no position, skipped
+                out.append(' '.join([verb, *nums]))
     return '; '.join(out)
 
 
@@ -623,7 +645,7 @@ class Agent(AutoPilot):
                  if playing and goal.startswith('replace') else '')
                 + f"Write a controller for this goal: {goal}")
         # one controller, improved step by step: in runs 20-22 module sets scored far below it
-        return python_block(self.ask(obs, 'writer', goal[:60], WRITER, text, 1500, lead=self.context(obs, view)))
+        return self.controller_code(obs, 'writer', goal[:60], text, self.context(obs, view))
 
     def vary(self, obs, entry, view):
         text, lead = f"Controller #{entry['id']} ({entry['desc']}):\n```python\n{entry['code']}```\n", self.context(obs, view)
@@ -635,12 +657,20 @@ class Agent(AutoPilot):
         if old and (entry.get('kind') in ('perceive', 'survive', 'progress') or not (entry.get('tries') or entry.get('symptom'))):   # first a patch of its values: a few tokens instead of a whole controller
             new = re.search(r'^\s*P\s*=\s*\{.*\}', self.ask(obs, 'variant', f"P of #{entry['id']}", WRITER, text + PATCH, 150, lead=lead), re.M)
             return new and entry['code'].replace(old.group(0), new.group(0).strip())
-        return python_block(self.ask(obs, 'variant', f"of #{entry['id']}", WRITER, text + VARY, 1500, lead=lead))
+        return self.controller_code(obs, 'variant', f"of #{entry['id']}", text + VARY, lead)
 
     def repair(self, obs, entry, view):
         text = f"Controller #{entry['id']} ({entry['desc']}):\n```python\n{entry['code']}```\nError: {entry['error']}\n"
-        return python_block(self.ask(obs, 'writer', f"repair #{entry['id']}", WRITER, text + REPAIR, 1500,
-                                     lead=self.context(obs, view)))
+        return self.controller_code(obs, 'writer', f"repair #{entry['id']}", text + REPAIR, self.context(obs, view))
+
+    def controller_code(self, obs, role, event, text, lead):
+        """The writer's controller. One without an ASK line or without reading mem["jeff"] gets one more try that
+        names what is missing; the conductor rejects it if it still lacks them."""
+        code = python_block(self.ask(obs, role, event, WRITER, text, 1500, lead=lead))
+        if code and not JEFF_READ.search(code):
+            code = python_block(self.ask(obs, role, event + ' (no Jeff check)', WRITER, text + MISSING_ASK
+                                         + f'\n```python\n{code}```', 1500, lead=lead)) or code
+        return code
 
     def check(self, obs, view):
         playing = view['playing']
