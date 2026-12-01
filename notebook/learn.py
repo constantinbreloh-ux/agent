@@ -5,6 +5,7 @@
 #   phase B: on train, ATTEMPTS short attempts per game; between them the developer (Qwen, thinking) rewrites the
 #            controller from what each attempt scored, and the next attempt starts it once play shows. The attempt
 #            with the best raw score gives the game's template (templates.json), for phase C to test.
+import dataclasses
 import importlib.util
 import io
 import json
@@ -26,6 +27,18 @@ loader = importlib.util.spec_from_file_location('extra_games', tool)
 extra = importlib.util.module_from_spec(loader)
 loader.loader.exec_module(extra)   # points gga.game at the jam games and registers their score readers
 from gga.game import Game  # noqa: E402  (after the patch above)
+
+# run 5: dodge_that_shit's reader keeps the first hit for good, so only the first life counted, over before any
+# controller played; reset at every start, it reads the longest life
+try:
+    dodge = extra.readers.READERS['dodge_that_shit']
+    hook = dodge.hooks[0]
+    extra.readers.READERS['dodge_that_shit'] = dataclasses.replace(dodge, note=dodge.note.replace(
+        'seconds alive', 'seconds of the longest life, each'), hooks=(dataclasses.replace(hook, replace=tuple(
+            (a, b + ' globalThis.__ourDead = undefined;') if a == 'loop.start();' else (a, b) for a, b in hook.replace)),
+            *dodge.hooks[1:]))
+except (TypeError, AttributeError, KeyError) as e:   # Reader or Hook not a dataclass: learn with the reader as is
+    print(f'dodge_that_shit reader unchanged: {e!r}', flush=True)
 
 waited = time.time()   # run 3: the weights loaded in 614 s, not ~300, past setup's 12.5 min; learning has no start limit
 while not _flash_healthy():

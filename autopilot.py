@@ -482,6 +482,10 @@ class Agent:
             self._stop(t, 'refused', error, wake=f"the game refused the controller's action: {error}")
 
         action = None
+        if (self.future and self.future.done() and self._helping(t) and not self.future.exception()
+                and (self.future.result().get('updates') or {}).get('state') == 'playing'):
+            self.help_until = t   # run 5: the game ran from 0.2 s while the helper clicked on until 3.8 s, hit at 1.7 s
+            self.events.append((t, 'the player sees play: the start helper stops'))
         if self.future and self.future.done() and not self._helping(t):   # the helper's turn: the reply waits
             future, self.future = self.future, None
             try:
@@ -513,7 +517,8 @@ class Agent:
             action = self._probe(t, image)
         elif action is None and self.queue and t >= self.queue_t:
             action, self.queue_t = self.queue.pop(0), t + REPLAY_GAP_S
-        if self.seed and not self.seeded and (self.left_start or t >= HELP_S) and not self.controller:
+        # as soon as play shows (run 5: the game ran from 0.2 s, the seed waited for HELP_S, hit at 1.7 s)
+        if self.seed and not self.seeded and (self.left_start or self.ever_played or t >= HELP_S) and not self.controller:
             self.seeded = True
             try:
                 self._start(self._new_entry(self.seed, t, goal='seed'), t)

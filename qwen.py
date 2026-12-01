@@ -121,7 +121,8 @@ step that holds its key about 100 ms, then a pause step of about 250 ms with no 
 input while a move still plays. Then look again before more.
 Prefer a sequence for fixed routes and menu paths. If a menu or game-over screen shows, start the game the
 way the brief or the screen says. If something did not help, try something different. Never repeat what
-the library lists as failed.'''
+the library lists as failed. While the game plays, never only wait: move, dodge or act until a controller takes
+over (run 5: four waits at the start of a dodging game, hit after 1.7 s).'''
 
 
 CONTROLLER = '''A controller is Python code that plays every 200 ms from the screen:

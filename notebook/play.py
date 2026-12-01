@@ -8,8 +8,9 @@ from gga.game import Game
 GAMES = ['asteroid_capitalist', 'blarglike', 'cavebots', 'off_line']
 PLAY_SECONDS = 120             # per game and round; in the competition a game runs for 10 minutes
 # Test rounds: one factor changed at a time against the defaults (qwen.py's VARIANT), each on every game.
-# Runs 32-33 compared 8 variants; this run plays only the two best: line (the default) and element + json.
-ROUNDS = [('proto: line (default)', {}), ('act: element + json', {'act': 'element', 'proto': 'json'})]
+# Runs 32-33 compared 8 variants, run 34 the two best. Now: the default twice, with objects() and the start-phase
+# fix, to see the spread between two plays of the same agent (and their videos).
+ROUNDS = [('default, play 1', {}), ('default, play 2', {})]
 
 
 def rss_mb():
@@ -47,12 +48,12 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
     status = display(HTML(''), display_id=True)
     sheet = []
     log = open('/kaggle/working/replies.txt', 'w')   # every model reply, to read after the run
-    for label, change in ROUNDS:
+    for n, (label, change) in enumerate(ROUNDS, 1):
         VARIANT.clear()
         VARIANT.update(DEFAULT_VARIANT, **change)
         log.write(f'##### round {label}\n')
         for name in GAMES:
-            game = Game(name, video_dir=f'/kaggle/working/video_{name}')
+            game = Game(name, video_dir=f'/kaggle/working/video_{name}_{n}')
             game.initialize({'minutes': PLAY_SECONDS / 60})
             tools = game.tools()
             first_reply = len(Agent.replies)

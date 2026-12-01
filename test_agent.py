@@ -873,6 +873,18 @@ agent = FakeModel(lambda agent, event: {'keep': True})   # a player that lets co
 agent.seed = MOVE
 actions = play(agent, 1.0)
 assert 'seed controller started' in texts(agent) and agent.entry['goal'] == 'seed' and actions[-1].tool == 'move', texts(agent)
+# ... also when the game plays from its first screen (run 5): the player saying "playing" is enough
+autopilot.HELP_S = 6
+agent = FakeModel(lambda agent, event: {'keep': True, 'updates': {'state': 'playing'}})
+agent.seed = MOVE
+play(agent, 1.0)
+assert 'seed controller started' in texts(agent) and not agent.left_start, texts(agent)
+assert 'the player sees play: the start helper stops' in texts(agent), texts(agent)
+agent = FakeModel(lambda agent, event: {'keep': True, 'updates': {'state': 'menu'}})
+agent.seed = MOVE
+play(agent, 1.0)
+assert 'seed controller started' not in texts(agent), texts(agent)   # a menu: the start helper's turn
+autopilot.HELP_S = 0
 agent = FakeModel([])
 agent.seed = 'def control(frame, mem): 1/'   # one that does not load: the agent plays on, the event says why
 play(agent, 0.6)
