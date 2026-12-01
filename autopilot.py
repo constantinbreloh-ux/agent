@@ -117,6 +117,85 @@ ARROWS = {'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'}
 ENTRY_FN = {'controller': 'control', 'perceive': 'perceive', 'survive': 'control', 'progress': 'control'}
 
 
+TRACK_CELL = 5             # objects(): one sample per 5 x 5 grid units, 200 x 200 cells
+TRACK_DIFF = 60            # ... a cell differs from the background by this much (sum over R, G, B)
+TRACK_ALPHA = 0.1          # ... the background follows the screen by this share a call (~2 s at 5 calls a second)
+TRACK_SHIFT = 3            # ... a scrolling screen is followed up to this many cells a call
+TRACK_MAX = 30             # ... the largest this many things are reported
+
+
+def objects(frame, mem):
+    """The things that move on the screen, for controllers: a list of {"x", "y", "w", "h", "vx", "vy", "color",
+    "age"} on the 0-999 grid, velocity in grid units per second, color [r, g, b], age = calls tracked. Things are
+    what differs from a background that follows the screen slowly (one standing still fades into it in a few
+    seconds); a scrolling screen is followed first. State lives in mem["_track"]; time comes from mem["now"].
+    shortcut: where a thing stood at the first call shows as a still ghost for ~2 s; filter by age or speed if needed"""
+    tr, now = mem.setdefault('_track', {}), mem.get('now', 0.0)
+    if tr.get('t') == now and 'last' in tr:
+        return tr['last']   # asked twice in one call
+    c = TRACK_CELL
+    small = frame[c // 2::c, c // 2::c].astype(np.float32)
+    bg, prev = tr.get('bg'), tr.get('prev')
+    dt = now - tr['t'] if 't' in tr and now > tr['t'] else 0.2
+    tr['t'], tr['prev'] = now, small
+    if bg is None or bg.shape != small.shape:
+        tr['bg'], tr['objs'], tr['last'] = small.copy(), [], []
+        return []
+    fg = np.abs(small - bg).sum(2) > TRACK_DIFF
+    if fg.mean() > 0.3:   # much changed: a scrolling screen? follow the shift that matches the last screen best
+        k, a, b = TRACK_SHIFT, small.sum(2), prev.sum(2)   # every cell: pixel art aliases on a coarser grid
+        cost = {(dy, dx): np.abs(a[k:-k, k:-k] - b[k + dy:b.shape[0] - k + dy, k + dx:b.shape[1] - k + dx]).mean()
+                + 0.01 * (abs(dy) + abs(dx)) for dy in range(-k, k + 1) for dx in range(-k, k + 1)}
+        dy, dx = min(cost, key=cost.get)
+        if (dy, dx) != (0, 0) and cost[(dy, dx)] < 0.7 * cost[(0, 0)]:
+            bg = np.roll(bg, (-dy, -dx), axis=(0, 1))
+            for axis, d in ((0, dy), (1, dx)):   # the strip that scrolled in: no background known yet, take it as is
+                strip = (slice(None),) * axis + (slice(-d, None) if d > 0 else slice(None, -d),)
+                if d:
+                    bg[strip] = small[strip]
+            fg = np.abs(small - bg).sum(2) > TRACK_DIFF
+    tr['bg'] = bg + TRACK_ALPHA * (small - bg)
+    if fg.mean() > 0.5:   # a new screen, not things moving: start over
+        tr['bg'], tr['objs'], tr['last'] = small.copy(), [], []
+        return []
+    label = np.where(fg, np.arange(1, fg.size + 1).reshape(fg.shape), 0)
+    for _ in range(40):   # connected cells share the largest label (4-neighbours)
+        grown = label.copy()
+        grown[1:] = np.maximum(grown[1:], label[:-1])
+        grown[:-1] = np.maximum(grown[:-1], label[1:])
+        grown[:, 1:] = np.maximum(grown[:, 1:], label[:, :-1])
+        grown[:, :-1] = np.maximum(grown[:, :-1], label[:, 1:])
+        grown *= fg
+        if np.array_equal(grown, label):
+            break
+        label = grown
+    ys, xs = np.nonzero(label)
+    ids, inv, size = np.unique(label[ys, xs], return_inverse=True, return_counts=True)
+    found = []
+    for i in np.argsort(-size)[:TRACK_MAX]:
+        if size[i] < 2:
+            break
+        at = inv == i
+        y, x = ys[at], xs[at]
+        found.append({'x': round(float(x.mean()) * c + c // 2), 'y': round(float(y.mean()) * c + c // 2),
+                      'w': int(x.max() - x.min() + 1) * c, 'h': int(y.max() - y.min() + 1) * c,
+                      'color': [int(v) for v in small[y, x].mean(0)], 'vx': 0.0, 'vy': 0.0, 'age': 1})
+    pairs = sorted((abs(o['x'] - p['x']) + abs(o['y'] - p['y']), i, j)
+                   for i, o in enumerate(found) for j, p in enumerate(tr['objs'])
+                   if sum(abs(u - v) for u, v in zip(o['color'], p['color'])) < 90)
+    used, taken = set(), set()
+    for dist, i, j in pairs:   # greedy: nearest same-colored thing of the last call, at most 1500 units a second away
+        if i in used or j in taken or dist > max(60.0, 1500 * dt):
+            continue
+        used.add(i), taken.add(j)
+        o, p = found[i], tr['objs'][j]
+        o['vx'] = round(0.5 * (o['x'] - p['x']) / dt + 0.5 * p['vx'], 1)
+        o['vy'] = round(0.5 * (o['y'] - p['y']) / dt + 0.5 * p['vy'], 1)
+        o['age'] = p['age'] + 1
+    tr['objs'] = tr['last'] = found
+    return found
+
+
 class ModuleSet:
     """Perception plus up to two modules, played as one controller.
 
@@ -878,7 +957,7 @@ class Agent:
                  'desc': first.lstrip('#').replace('skill:', '').strip() if first.startswith('#') else first[:60],
                  'runtime': 0.0, 'readings': [], 'status': 'new', 'reason': ''}
         self.library.append(entry)
-        namespace = {'np': np}
+        namespace = {'np': np, 'objects': objects}
         try:
             exec(code, namespace)   # trusted: only our own model writes this code
             entry['fn'] = namespace[ENTRY_FN[kind]]
@@ -977,6 +1056,9 @@ class Agent:
 
     def _run_controller(self, t, image):
         frame = np.asarray(image.resize((GRID, GRID), Image.NEAREST))   # NEAREST: no blended colors at edges
+        mem = self.controller_mem   # time for speeds: calls are about, not exactly, 200 ms apart
+        mem['dt'] = round(t - mem['now'], 3) if 'now' in mem and t > mem['now'] else 0.2
+        mem['now'] = t
         start = time.time()
         try:
             # shortcut: an endless loop in control() hangs step(); move it to a subprocess if models write those
@@ -1000,6 +1082,7 @@ class Agent:
                           'code': crashed['code'], 'error': repr(e)}, entry=crashed['id'])
             return None
         took = time.time() - start
+        mem['prev'] = frame   # the screen of this call, for the next one
         if isinstance(self.controller, ModuleSet):
             self._module_report(t)
         elif took > CONTROLLER_MAX_S:

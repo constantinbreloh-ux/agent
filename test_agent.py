@@ -1027,7 +1027,7 @@ attempt = {'raw': 5.0, 'timeline': [(10, 2.0), (40, 5.0)], 'events': ['12 s: gam
 assert agent.develop(o, [o.image] * 5, [attempt]).startswith('# skill: aim')
 assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and FakeServer.body['max_tokens'] == 12000
 asked = FakeServer.body['messages'][1]['content']
-assert 'Attempt 1: score 5.0' in asked[-2]['text'] and "'near': '0 of 9'" in asked[-2]['text'] and '40 s: 5.0' in asked[-2]['text']
+assert 'Attempt 1 (the best so far): score 5.0' in asked[-2]['text'] and "'near': '0 of 9'" in asked[-2]['text'] and '40 s: 5.0' in asked[-2]['text']
 assert [c['type'] for c in asked].count('image_url') == 7, [c['type'] for c in asked]   # all 5 frames + the current twice
 # thinking that ran out before the code (run B: 36 of 39 calls) gets one more try without thinking
 replies = ['', FakeServer.reply]
@@ -1041,6 +1041,50 @@ assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': False} and
 assert agent.replies[-2][1].endswith('after attempt 1') and agent.replies[-1][1].endswith('(no thinking)')
 assert agent.replies[-1][8] == '?', agent.replies[-1]   # the fake server sends no finish_reason
 server.RequestHandlerClass = FakeServer
+# the developer builds on the best attempt, learns what the score counts and gets the colors as control() sees them
+FakeServer.reply = '```python\n# skill: x\nASK = {"a": "b?"}\ndef control(frame, mem): return mem.get("jeff")\n```'
+worse = {**attempt, 'raw': 2.0, 'code': '# skill: run left\ndef control(f, m): pass\n'}
+best = {**attempt, 'code': '# skill: aim\ndef control(f, m): return 7\n'}
+agent.develop(o, [o.image] * 5, [best, worse], measure='seconds alive')
+asked = FakeServer.body['messages'][1]['content'][-2]['text']
+assert asked.startswith('What the score counts: seconds alive') and 'Attempt 1 (the best so far)' in asked, asked
+assert 'return 7' in asked and 'controller it played: # skill: run left' in asked and 'pass' not in asked, asked
+assert 'Colors on the screens' in asked, asked
+screen = np.zeros((480, 640, 3), np.uint8)
+screen[:] = (20, 20, 40)
+screen[400:430, 300:330] = (250, 150, 50)   # a small orange player
+out = io.BytesIO()
+Image.fromarray(screen).save(out, 'JPEG', quality=90)
+began = time.time()
+colors = qwen.palette([out.getvalue()] * 12)
+assert time.time() - began < 3, time.time() - began
+first, *rest = colors.splitlines()[1:]
+assert '99.6' in first and 'x 0-999, y 0-999' in first, colors   # the background first
+player = [line for line in rest if line.startswith('  [249, 150, 4') and 'x 47' in line and 'y 83' in line]
+assert player and float(player[0].split(':')[1].split('%')[0]) > 0.2, colors   # 30 x 30 of 640 x 480: 0.29 %
+
+# objects(): a falling block gets its speed, a still player none; the developer reads it grouped by color
+track = {}
+for k in range(10):
+    f = np.zeros((1000, 1000, 3), np.uint8)
+    f[:] = (20, 20, 40)
+    f[100 + 60 * k:140 + 60 * k, 500:540] = (120, 70, 40)   # 60 units a call, 0.2 s apart: 300 a second
+    track['now'] = 0.2 * k
+    began = time.time()
+    found = autopilot.objects(f, track)
+    assert time.time() - began < 0.05, time.time() - began
+block = [o for o in found if o['color'] == [120, 70, 40]]
+assert block and block[0]['y'] == 660 and 290 < block[0]['vy'] < 310 and block[0]['vx'] == 0, found
+assert 'vy 299' in qwen.motion(block * 6, 10) and qwen.motion([], 10).endswith('none\n')
+# a controller gets objects() and the time: mem["now"], mem["dt"], and the last frame in mem["prev"]
+plain = autopilot.Agent()
+entry = plain._new_entry('# skill: t\nP = {}\nASK = {"a": "b?"}\ndef control(frame, mem):\n'
+                         '    mem["seen"] = (objects(frame, mem), mem["now"], mem["dt"], "prev" in mem, mem.get("jeff"))\n'
+                         '    return {"tool": "skip", "params": {}}\n', 1.0)
+plain._start(entry, 1.0)
+plain._run_controller(1.0, Image.new('RGB', (64, 48)))
+plain._run_controller(1.3, Image.new('RGB', (64, 48)))
+assert plain.controller_mem['seen'] == ([], 1.3, 0.3, True, None), plain.controller_mem['seen']
 
 # Test variants. Output protocol: the same action as a command line and as a sentence; WRITE written as a JSON tool.
 qwen.VARIANT.update(proto='line')

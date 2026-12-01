@@ -8,9 +8,10 @@ import threading
 import time
 import urllib.request
 
+import numpy as np
 from PIL import Image
 
-from autopilot import JEFF_READ, Agent as AutoPilot, to_pixels
+from autopilot import GRID, JEFF_READ, Agent as AutoPilot, objects, to_pixels
 
 SERVER = 'http://localhost:8000/v1/chat/completions'
 
@@ -147,6 +148,9 @@ Rules:
   with pixels every call and with these answers where they help: dodge while danger, fire while lined_up.
   A controller without ASK, or one that never reads mem["jeff"], is rejected.
 - Use the coordinates from frame as they are: frame already is the grid, never rescale them.
+- Motion: objects(frame, mem) lists what moves: [{"x", "y", "w", "h", "vx", "vy", "color", "age"}] (grid
+  units, velocity per second, color [r, g, b]). mem["now"] is the game time in s, mem["dt"] the s since the last
+  call, mem["prev"] the last call's frame. Lead moving targets and dodge by where things will be, not where they are.
 - Act on what you detect: aim at the targets you found, move away from the threats you found.
 - Serve what counts in this game (the game note): survive, score, go fast or get far.
 - Fast, well under 0.1 s per call: numpy color masks, never Python loops over pixels.
@@ -270,7 +274,8 @@ Cause: hit by danger, overwhelmed / too slow progress, round ended, or other'''
 
 DEVELOP = '''You develop the controller for this game between short attempts; the next attempt starts it the moment play
 shows, and the score above is the only measure that counts. Keep what raised the score, change what lost it or did
-nothing. A question the watcher answers always yes or always no tells nothing: ask a better one. The screenshots are
+nothing. Build on the controller of the best attempt, not on the last one. A question the watcher answers always yes
+or always no tells nothing: ask a better one. Take colors from the measured list. The screenshots are
 the last attempt, oldest first: one every 5 s, then its last seconds; the last one is now. Reply with the whole
 improved controller.'''
 DEVELOP_THINK_TOKENS = 10500   # run B: 2500 (+1500 code) ran out mid-thought in 36 of 39 calls; offline, time is cheap
@@ -513,6 +518,58 @@ def modules_of(reply):
     return found if 'perceive' in found and ({'survive', 'progress'} & set(found)) else None
 
 
+def palette(jpegs, shown=20, least=0.0002):
+    """The colors of the screens as control() gets them (frame: 0-999 grid, NEAREST), for the developer, who would
+    otherwise guess them from small JPEG previews (run 4: a player color it never checked). Bins of 32 per channel."""
+    count, total, sums = np.zeros(512), 0, np.zeros((512, 3))
+    low, high = np.full((512, 2), GRID), np.zeros((512, 2), int)
+    for jpeg in jpegs[::max(1, len(jpegs) // 6)]:   # 6 screens over the attempt are enough
+        frame = np.asarray(Image.open(io.BytesIO(jpeg)).convert('RGB').resize((GRID, GRID), Image.NEAREST)).reshape(-1, 3)
+        bins = (frame[:, 0] // 32) * 64 + (frame[:, 1] // 32) * 8 + frame[:, 2] // 32
+        count += np.bincount(bins, minlength=512)
+        sums += np.stack([np.bincount(bins, frame[:, c], minlength=512) for c in range(3)], axis=1)
+        y, x = np.divmod(np.arange(GRID * GRID), GRID)
+        for axis, v in enumerate((x, y)):
+            np.minimum.at(low[:, axis], bins, v)
+            np.maximum.at(high[:, axis], bins, v)
+        total += len(frame)
+    if not total:
+        return ''
+    lines = []
+    for b in np.argsort(-count)[:shown]:
+        if count[b] / total < least:
+            break
+        r, g, bl = (sums[b] / count[b]).round().astype(int)
+        lines.append(f'  [{r}, {g}, {bl}]: {100 * count[b] / total:.2f}% of the screen, '
+                     f'x {int(low[b][0])}-{int(high[b][0])}, y {int(low[b][1])}-{int(high[b][1])}')
+    return ('Colors on the screens as control() gets them (mean RGB of each group of similar colors, share, where; '
+            'use these values with a tolerance, not guessed ones):\n' + '\n'.join(lines) + '\n')
+
+
+def motion(seen, calls, shown=10):
+    """What objects() tracked in an attempt (things tracked 3 calls or more, over `calls` calls), grouped by color
+    (32 per channel), for the developer: how big each kind of thing is, where, and how it moves."""
+    groups = {}
+    for o in seen:
+        groups.setdefault(tuple(v // 32 for v in o['color']), []).append(o)
+    lines = []
+    for g in sorted(groups.values(), key=len, reverse=True)[:shown]:
+        if len(g) < 5:
+            break
+        med = lambda k: float(np.median([o[k] for o in g]))
+        speed = np.hypot([o['vx'] for o in g], [o['vy'] for o in g])
+        xs, ys = [o['x'] for o in g], [o['y'] for o in g]
+        color = [round(float(np.mean([o['color'][c] for o in g]))) for c in range(3)]
+        lines.append(f"  {color}: {len(g)} sightings ({100 * len(g) / max(calls, 1):.0f} per 100 screens), size ~"
+                     f"{med('w'):.0f}x{med('h'):.0f}, velocity vx {med('vx'):.0f}, vy {med('vy'):.0f} (median; speed "
+                     f"{np.percentile(speed, 10):.0f}-{np.percentile(speed, 90):.0f}), x {np.percentile(xs, 5):.0f}-"
+                     f"{np.percentile(xs, 95):.0f}, y {np.percentile(ys, 5):.0f}-{np.percentile(ys, 95):.0f}")
+    if not lines:
+        return 'Moving things tracked by objects() in the last attempt: none\n'
+    return ('Moving things tracked by objects() in the last attempt (grid units, per second; y grows downwards):\n'
+            + '\n'.join(lines) + '\n')
+
+
 def python_block(reply):
     code = re.search(r'```python\n(.*?)(```|$)', reply, re.S)
     return code and code.group(1)
@@ -700,17 +757,27 @@ class Agent(AutoPilot):
                                          + f'\n```python\n{code}```', budget, images, lead=lead, think=think)) or code
         return code
 
-    def develop(self, obs, frames, attempts):
+    def develop(self, obs, frames, attempts, measure=''):
         """Learning runs, between attempts at one game: the next attempt's controller, from what each attempt scored
-        (the game's own score reader), how that rose, what happened, its controller and Jeff's yes rates. Or None."""
-        text = ''
-        for i, a in enumerate(attempts, 1):
-            text += (f"Attempt {i}: score {a['raw']} (read from the game's own code)\n"
+        (the game's own score reader; measure says what it counts), how that rose, what happened, Jeff's yes rates,
+        the colors the frames hold, and the controller of the best attempt so far to build on. Or None."""
+        # run 4: built on its last version, it refined a losing idea 3 times (8.1 -> 5.1 -> 4.7 -> 1.7 s alive)
+        best = max(range(len(attempts)), key=lambda i: (attempts[i]['raw'] is not None, attempts[i]['raw'] or 0, i))
+        text = f'What the score counts: {measure}\n' if measure else ''
+        for i, a in enumerate(attempts):
+            text += (f"Attempt {i + 1}{' (the best so far)' if i == best else ''}: score {a['raw']} "
+                     f"(read from the game's own code)\n"
                      f"  best score after s: {', '.join(f'{t:.0f} s: {v}' for t, v in a['timeline']) or 'none'}\n"
-                     f"  what happened: {'; '.join(a['events'][-12:]) or 'nothing noted'}\n"
-                     + (f"  controller it played:\n```python\n{a['code']}```\n" if a['code'] else '  no controller played\n')
-                     + (f"  watcher's yes answers per ASK question: {a['jeff']}\n" if a['jeff'] else ''))
-        return self.controller_code(obs, 'developer', f'after attempt {len(attempts)}', text + DEVELOP,
+                     f"  what happened: {'; '.join(a['events'][-12:]) or 'nothing noted'}\n")
+            if not a['code']:
+                text += '  no controller played\n'
+            elif i == best:
+                text += f"  controller it played, to build on:\n```python\n{a['code']}```\n"
+            else:
+                text += f"  controller it played: {a['code'].splitlines()[0]}\n"
+            text += f"  watcher's yes answers per ASK question: {a['jeff']}\n" if a['jeff'] else ''
+        text += palette(frames) + attempts[-1].get('motion', '') + DEVELOP
+        return self.controller_code(obs, 'developer', f'after attempt {len(attempts)}', text,
                                     self.brief(obs), think=True, images=frames)
 
     def check(self, obs, view):

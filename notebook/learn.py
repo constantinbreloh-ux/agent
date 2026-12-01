@@ -6,14 +6,18 @@
 #            controller from what each attempt scored, and the next attempt starts it once play shows. The attempt
 #            with the best raw score gives the game's template (templates.json), for phase C to test.
 import importlib.util
+import io
 import json
 import re
 import time
 from pathlib import Path
 
+import numpy as np
+from PIL import Image
+
 PHASE = 'B'
 MINUTES = {'A': 2, 'B': 1}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
-ATTEMPTS = 4
+ATTEMPTS = 3   # check run; 4 for the big one
 GAMES = ['blast_13kb', 'boing_kat', 'dodge_that_shit']   # small check of the developer fix; None = all of train
 SHOT_S = 5   # one screenshot every 5 s of an attempt for the developer: 12 a minute, ~400 tokens each
 
@@ -50,7 +54,7 @@ def play(name, part, seed=None):
     Agent.seed = seed
     game = Game(name)
     game.initialize({'minutes': MINUTES})
-    tools, steps, refused, timeline, obs, shots = game.tools(), 0, 0, [], None, []
+    tools, steps, refused, timeline, obs, shots, track, seen = game.tools(), 0, 0, [], None, [], {}, []
     while not game.is_terminal():
         obs = game.get_observation()
         action = agent.step(obs, tools)
@@ -58,6 +62,9 @@ def play(name, part, seed=None):
         steps += 1
         if obs.elapsed_s >= SHOT_S * len(shots):
             shots.append(obs.image)   # the developer sees the whole attempt, not only its end
+        track['now'] = obs.elapsed_s   # what moves and how fast, as objects() sees it, for the developer
+        frame = np.asarray(Image.open(io.BytesIO(obs.image)).convert('RGB').resize((GRID, GRID), Image.NEAREST))
+        seen += [o for o in objects(frame, track) if o['age'] >= 3]
         refused += not result['ok'] and not game.is_terminal()
         if steps % 25 == 0 and game.best_value is not None and (not timeline or timeline[-1][1] != game.best_value):
             timeline.append((round(obs.elapsed_s), game.best_value))   # when the best score rose, every 5 s
@@ -80,7 +87,7 @@ def play(name, part, seed=None):
                                                  agent.stats['jeff sensor calls']),
            'wall s': round(time.time() - began), 'notebook RSS MB': rss_mb()}
     print(json.dumps(row), flush=True)
-    developer = {'raw': game.best_value, 'timeline': timeline, 'frames': shots,
+    developer = {'raw': game.best_value, 'timeline': timeline, 'frames': shots, 'motion': motion(seen, steps),
                  'events': [f'{t:.0f} s: {e[:120]}' for t, e in agent.events
                             if e != 'ready' and not e.startswith('start helper')],
                  'code': played and played['code'],
@@ -108,7 +115,7 @@ else:
                 began, first = time.time(), len(Agent.replies)
                 frames = attempts[-1]['frames'] + [jpeg for _, jpeg in agent.last_frames][-3:]
                 try:
-                    seed = agent.develop(last, frames, attempts) or seed
+                    seed = agent.develop(last, frames, attempts, getattr(extra.readers.READERS.get(name), 'note', '')) or seed
                 except OSError as e:   # the server down or too slow: keep the last controller, do not lose the run
                     print(f'developer for {name} failed: {e!r}', flush=True)
                 log.write(f'##### developer {name} after attempt {k + 1}\n' + replies_text(first))   # run B logged none
