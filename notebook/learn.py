@@ -1,14 +1,19 @@
 # Learning runs on the jam games (alexchilton/gga-open-jam-games-test-set): plays the agent on parts of learn/split.json
 # (SPLIT, put above this cell by make_notebook.py) and keeps each game's score-reader value, read from the game's own
 # code. That raw value is the only signal what is learned is judged by: the model never grades itself.
+#   phase A: the agent as it is, on val and test, 2 min a game: the baseline the gate compares with
+#   phase B: on train, ATTEMPTS short attempts per game; between them the developer (Qwen, thinking) rewrites the
+#            controller from what each attempt scored, and the next attempt starts it once play shows. The attempt
+#            with the best raw score gives the game's template (templates.json), for phase C to test.
 import importlib.util
 import json
 import re
 import time
 from pathlib import Path
 
-PARTS = ['val', 'test']   # phase A: the agent as it is, on validation and test: the baseline the gate compares with
-MINUTES = 2               # the dataset's idle and reference were measured over 2 min of game time
+PHASE = 'B'
+MINUTES = {'A': 2, 'B': 1}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
+ATTEMPTS = 4
 
 tool = next(Path('/kaggle/input').rglob('tools/extra_games.py'))
 loader = importlib.util.spec_from_file_location('extra_games', tool)
@@ -21,37 +26,82 @@ def rss_mb():
     return int(re.search(r'VmRSS:\s*(\d+)', open('/proc/self/status').read()).group(1)) // 1024
 
 
+def save(name, data):
+    json.dump(data, open(f'/kaggle/working/{name}', 'w'), indent=1)   # after every game: survives a crash
+
+
+def play(name, part, seed=None):
+    """One game. Returns its result row, what the developer needs to know about it, and its last observation."""
+    began, first = time.time(), len(Agent.replies)
+    Agent.seed = seed
+    game = Game(name)
+    game.initialize({'minutes': MINUTES})
+    tools, steps, refused, timeline, obs = game.tools(), 0, 0, [], None
+    while not game.is_terminal():
+        obs = game.get_observation()
+        action = agent.step(obs, tools)
+        result = game.handle_tool(action.tool, action.params)
+        steps += 1
+        refused += not result['ok'] and not game.is_terminal()
+        if steps % 25 == 0 and game.best_value is not None and (not timeline or timeline[-1][1] != game.best_value):
+            timeline.append((round(obs.elapsed_s), game.best_value))   # when the best score rose, every 5 s
+        if steps % 150 == 0:
+            print(f'memory: {name} step {steps}, notebook RSS {rss_mb()} MB', flush=True)
+    game.stop()
+    Agent.seed = None
+    log.write(f'##### {part} {name}\n' + ''.join(f'=== {r[0]:.1f} s, {r[1]} ({r[3]:.1f} s, {r[4]} tokens)\n{r[2]}\n\n'
+                                                 for r in Agent.replies[first:])
+              # run A: 283 failed player calls on captain_katamov left no reply; the events say why
+              + '=== events\n' + '\n'.join(f'{t:.1f} s: {e}' for t, e in agent.events if e != 'ready') + '\n\n')
+    log.flush()
+    end = obs.elapsed_s if obs else 0
+    played = max((e for e in agent.library if e.get('code') and agent.runtime(e, end) > 0),
+                 key=lambda e: agent.runtime(e, end), default=None)   # the controller that played longest
+    row = {'phase': PHASE, 'part': part, 'game': name, 'genre': SPLIT['genre'][name], 'trivial': name in SPLIT['trivial'],
+           'raw best': game.best_value, 'normalized': game.get_score(), 'seeded': seed is not None, 'steps': steps,
+           'refused': refused, 'reply failures': sum(e.startswith('your last reply failed') for _, e in agent.events),
+           'controllers': len(agent.library), 'controller steps': agent.att_steps['controller'],
+           'jeff armed / fired / sensor calls': (agent.stats['jeff armed'], agent.stats['jeff fired'],
+                                                 agent.stats['jeff sensor calls']),
+           'wall s': round(time.time() - began), 'notebook RSS MB': rss_mb()}
+    print(json.dumps(row), flush=True)
+    developer = {'raw': game.best_value, 'timeline': timeline,
+                 'events': [f'{t:.0f} s: {e[:120]}' for t, e in agent.events
+                            if e != 'ready' and not e.startswith('start helper')],
+                 'code': played and played['code'],
+                 'jeff': played and {q: f"{played['jeff_yes'][q]} of {n}" for q, n in played.get('jeff_asked', {}).items()}}
+    return row, developer, obs
+
+
 agent = Agent()
 Agent.replies.clear()
-results, log = [], open('/kaggle/working/replies.txt', 'w')
-for part in PARTS:
-    for name in SPLIT[part]:
-        began, first = time.time(), len(Agent.replies)
-        game = Game(name)
-        game.initialize({'minutes': MINUTES})
-        tools, steps, refused = game.tools(), 0, 0
-        while not game.is_terminal():
-            action = agent.step(game.get_observation(), tools)
-            result = game.handle_tool(action.tool, action.params)
-            steps += 1
-            refused += not result['ok'] and not game.is_terminal()
-            if steps % 150 == 0:
-                print(f'memory: {name} step {steps}, notebook RSS {rss_mb()} MB', flush=True)
-        game.stop()
-        log.write(f'##### {part} {name}\n' + ''.join(f'=== {r[0]:.1f} s, {r[1]} ({r[3]:.1f} s, {r[4]} tokens)\n{r[2]}\n\n'
-                                                     for r in Agent.replies[first:]))
-        log.flush()
-        row = {'part': part, 'game': name, 'genre': SPLIT['genre'][name], 'trivial': name in SPLIT['trivial'],
-               'raw best': game.best_value, 'normalized': game.get_score(), 'steps': steps, 'refused': refused,
-               'reply failures': sum(e.startswith('your last reply failed') for _, e in agent.events),
-               'controllers': len(agent.library), 'controller steps': agent.att_steps['controller'],
-               'jeff armed / fired / sensor calls': (agent.stats['jeff armed'], agent.stats['jeff fired'],
-                                                     agent.stats['jeff sensor calls']),
-               'wall s': round(time.time() - began), 'notebook RSS MB': rss_mb()}
-        results.append(row)
-        print(json.dumps(row), flush=True)
-        json.dump(results, open('/kaggle/working/learn.json', 'w'), indent=1)   # after every game: survives a crash
+results, templates, log = [], [], open('/kaggle/working/replies.txt', 'w')
+if PHASE == 'A':
+    for part in ('val', 'test'):
+        for name in SPLIT[part]:
+            results.append(play(name, part)[0])
+            save('learn.json', results)
+else:
+    for name in SPLIT['train']:
+        attempts, seed = [], None
+        for k in range(ATTEMPTS):
+            row, developer, last = play(name, 'train', seed)
+            results.append({**row, 'attempt': k + 1})
+            attempts.append(developer)
+            save('learn.json', results)
+            if k + 1 < ATTEMPTS and last is not None:
+                began = time.time()
+                seed = agent.develop(last, [jpeg for _, jpeg in agent.last_frames], attempts) or seed
+                print(f'developer for {name} after attempt {k + 1}: {time.time() - began:.0f} s, '
+                      f'{"new controller" if seed else "no controller"}', flush=True)
+        best = max(range(ATTEMPTS), key=lambda i: (attempts[i]['raw'] is not None, attempts[i]['raw'] or 0))
+        if attempts[best]['code']:   # a template only from an attempt a controller played in
+            spec = extra.load_extra()[name]
+            templates.append({'game': name, 'genre': SPLIT['genre'][name], 'description': spec.description,
+                              'controls': spec.controls, 'raw': attempts[best]['raw'], 'attempt': best + 1,
+                              'raw per attempt': [a['raw'] for a in attempts], 'code': attempts[best]['code']})
+        save('templates.json', templates)
 log.close()
-for part in PARTS:
+for part in sorted({r['part'] for r in results}):
     rows = [r for r in results if r['part'] == part and r['normalized'] is not None]
     print(f"{part}: mean normalized {sum(r['normalized'] for r in rows) / max(len(rows), 1):.3f} over {len(rows)} games")

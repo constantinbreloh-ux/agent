@@ -226,6 +226,7 @@ def thumb(image):
 
 class Agent:
     disabled = None   # a module kind switched off on purpose, to test the diagnosis (None in real play)
+    seed = None       # learning runs: controller code started once play first shows (None in real play)
 
     def __init__(self):
         self.pool = ThreadPoolExecutor(1)                        # the player
@@ -349,6 +350,7 @@ class Agent:
         self.last_input_t, self.program_left = -1.0, 0.0
         self.armed = None                     # {when, action, until, epoch, jeff: future}: an action Jeff watches for
         self.sense = None                     # {entry, name, t, future}: Jeff's current answer for a controller's ASK
+        self.seeded = False                   # the seed controller was started this game
 
     def _view(self, t, **extra):
         """A snapshot for a model role: copies, so threads never see memory change under them."""
@@ -432,6 +434,13 @@ class Agent:
             action = self._probe(t, image)
         elif action is None and self.queue and t >= self.queue_t:
             action, self.queue_t = self.queue.pop(0), t + REPLAY_GAP_S
+        if self.seed and not self.seeded and (self.left_start or t >= HELP_S) and not self.controller:
+            self.seeded = True
+            try:
+                self._start(self._new_entry(self.seed, t, goal='seed'), t)
+                self.events.append((t, 'seed controller started'))
+            except Exception as e:   # a seed that does not load: the agent plays as usual, the developer hears why
+                self.events.append((t, f'seed controller failed to load: {e!r}'))
         if self.controller and self.entry.get('ask'):
             self._sense(obs, t)
         if action is None and self.controller:
@@ -767,8 +776,11 @@ class Agent:
         s, e = self.sense, self.entry
         if s and s['entry'] is e and s['future'].done():
             try:
-                self.controller_mem.setdefault('jeff', {})[s['name']] = bool(s['future'].result())
+                yes = bool(s['future'].result())
+                self.controller_mem.setdefault('jeff', {})[s['name']] = yes
                 self.controller_mem.setdefault('jeff_t', {})[s['name']] = s['t']
+                e.setdefault('jeff_asked', Counter())[s['name']] += 1   # how often Jeff says yes to each question:
+                e.setdefault('jeff_yes', Counter())[s['name']] += yes  # always or never yes means a useless question
             except Exception as err:
                 self.events.append((t, f'jeff failed: {err!r}'))
         if s and not s['future'].done():

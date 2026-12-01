@@ -268,6 +268,12 @@ before it, oldest first; the last image is now. Reply in two lines:
 Lesson: <what ended the run - a death, or the round or level simply ending - and what would score more next time>
 Cause: hit by danger, overwhelmed / too slow progress, round ended, or other'''
 
+DEVELOP = '''You develop the controller for this game between short attempts; the next attempt starts it the moment play
+shows, and the score above is the only measure that counts. Keep what raised the score, change what lost it or did
+nothing. A question the watcher answers always yes or always no tells nothing: ask a better one. The screenshots are
+the end of the last attempt, the last one is now. Reply with the whole improved controller.'''
+DEVELOP_THINK_TOKENS = 2500   # the developer thinks first: offline between attempts, so time is cheap
+
 MISSING_ASK = '''
 Your controller below breaks a rule: every controller needs the ASK = {...} line (1 to 3 yes/no questions) and
 must read the answers from mem["jeff"] to decide. Reply with the whole controller again, fixed.'''
@@ -511,11 +517,12 @@ def python_block(reply):
     return code and code.group(1)
 
 
-def chat(messages, max_tokens, priority=0):
+def chat(messages, max_tokens, priority=0, think=False):
     """One reply from the SGLang server: (text, tokens generated, prompt tokens). Lower priority is served first
-    (the server runs with --schedule-low-priority-values-first). Thinking is off: every role answers directly."""
+    (the server runs with --schedule-low-priority-values-first). Thinking is off for every role in play; only the
+    developer of learning runs thinks, between attempts, where no game waits."""
     body = json.dumps({'model': 'qwen', 'messages': messages, 'max_tokens': max_tokens, 'temperature': 0,
-                       'priority': priority, 'chat_template_kwargs': {'enable_thinking': False}}).encode()
+                       'priority': priority, 'chat_template_kwargs': {'enable_thinking': think}}).encode()
     request = urllib.request.Request(SERVER, body, {'Content-Type': 'application/json'})
     with urllib.request.urlopen(request, timeout=85) as response:
         out = json.load(response)
@@ -528,7 +535,7 @@ class Agent(AutoPilot):
     in_flight = 0
     lock = threading.Lock()
 
-    def ask(self, obs, role, event, system, text, max_tokens, images=(), lead=''):
+    def ask(self, obs, role, event, system, text, max_tokens, images=(), lead='', think=False):
         """lead: text that changes seldom (brief, note, checks, lessons); text: this call's question; images: older
         screens, oldest first. The current screen goes both first and last, so the model reads everything with it in
         view and answers right after seeing it again. Cost: its image tokens twice, and the prefix cache ends at the
@@ -549,7 +556,8 @@ class Agent(AutoPilot):
         began = time.time()
         try:
             reply, tokens, prompt_tokens = chat([{'role': 'system', 'content': system}, {'role': 'user', 'content': content}],
-                                 max_tokens, priority=0 if role in ('player', 'jeff', 'locate') else 1)   # play goes first
+                                 max_tokens, priority=0 if role in ('player', 'jeff', 'locate') else 1,   # play goes first
+                                 think=think)
         finally:
             with Agent.lock:
                 Agent.in_flight -= 1
@@ -673,14 +681,28 @@ class Agent(AutoPilot):
         text = f"Controller #{entry['id']} ({entry['desc']}):\n```python\n{entry['code']}```\nError: {entry['error']}\n"
         return self.controller_code(obs, 'writer', f"repair #{entry['id']}", text + REPAIR, self.context(obs, view))
 
-    def controller_code(self, obs, role, event, text, lead):
+    def controller_code(self, obs, role, event, text, lead, think=False, images=()):
         """The writer's controller. One without an ASK line or without reading mem["jeff"] gets one more try that
         names what is missing; the conductor rejects it if it still lacks them."""
-        code = python_block(self.ask(obs, role, event, WRITER, text, 1500, lead=lead))
+        budget = 1500 + (DEVELOP_THINK_TOKENS if think else 0)   # thinking spends tokens before the code
+        code = python_block(self.ask(obs, role, event, WRITER, text, budget, images, lead=lead, think=think))
         if code and not JEFF_READ.search(code):
             code = python_block(self.ask(obs, role, event + ' (no Jeff check)', WRITER, text + MISSING_ASK
-                                         + f'\n```python\n{code}```', 1500, lead=lead)) or code
+                                         + f'\n```python\n{code}```', budget, images, lead=lead, think=think)) or code
         return code
+
+    def develop(self, obs, frames, attempts):
+        """Learning runs, between attempts at one game: the next attempt's controller, from what each attempt scored
+        (the game's own score reader), how that rose, what happened, its controller and Jeff's yes rates. Or None."""
+        text = ''
+        for i, a in enumerate(attempts, 1):
+            text += (f"Attempt {i}: score {a['raw']} (read from the game's own code)\n"
+                     f"  best score after s: {', '.join(f'{t:.0f} s: {v}' for t, v in a['timeline']) or 'none'}\n"
+                     f"  what happened: {'; '.join(a['events'][-12:]) or 'nothing noted'}\n"
+                     + (f"  controller it played:\n```python\n{a['code']}```\n" if a['code'] else '  no controller played\n')
+                     + (f"  watcher's yes answers per ASK question: {a['jeff']}\n" if a['jeff'] else ''))
+        return self.controller_code(obs, 'developer', f'after attempt {len(attempts)}', text + DEVELOP,
+                                    self.brief(obs), think=True, images=frames[-3:])
 
     def check(self, obs, view):
         playing = view['playing']

@@ -867,6 +867,16 @@ assert {'is an enemy straight above the gun?', 'is a shot about to hit the ship?
 assert agent.controller_mem['jeff'] == {'lined_up': True, 'danger': False}, agent.controller_mem
 assert actions[0].tool == 'skip' and any(a.tool == 'press_key' for a in actions), actions   # fires once Jeff said yes
 assert agent.stats['jeff sensor calls'] >= 2, agent.stats
+assert agent.entry['jeff_yes']['lined_up'] == agent.entry['jeff_asked']['lined_up'] >= 1 and agent.entry['jeff_yes']['danger'] == 0
+# learning runs: a seed controller starts once play shows, without the player asking for it
+agent = FakeModel(lambda agent, event: {'keep': True})   # a player that lets controllers play
+agent.seed = MOVE
+actions = play(agent, 1.0)
+assert 'seed controller started' in texts(agent) and agent.entry['goal'] == 'seed' and actions[-1].tool == 'move', texts(agent)
+agent = FakeModel([])
+agent.seed = 'def control(frame, mem): 1/'   # one that does not load: the agent plays on, the event says why
+play(agent, 0.6)
+assert any(e.startswith('seed controller failed to load') for e in texts(agent)) and agent.controller is None
 # every controller must ask Jeff something and read his answers; one that does not is refused with the reason
 autopilot.JEFF_REQUIRED = True
 agent = FakeModel([{'controller': MOVE}, {'controller': SENSED}])
@@ -1009,6 +1019,16 @@ jeff = FakeServer.body['messages'][1]['content']
 assert 'Condition: the gap is ahead' in jeff[1]['text'] and jeff[0] == jeff[-1], jeff
 FakeServer.reply = 'No.'
 assert agent.trigger(o, 'the gap is ahead') is False
+# the developer of learning runs: thinks, sees each attempt's real score, its controller and Jeff's yes rates
+FakeServer.reply = ('```python\n# skill: aim\nASK = {"near": "is a ship near?"}\n'
+                    'def control(frame, mem): return None if mem.get("jeff") else None\n```')
+attempt = {'raw': 5.0, 'timeline': [(10, 2.0), (40, 5.0)], 'events': ['12 s: game over'], 'code': 'def control(f, m): pass\n',
+           'jeff': {'near': '0 of 9'}}
+assert agent.develop(o, [o.image] * 5, [attempt]).startswith('# skill: aim')
+assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and FakeServer.body['max_tokens'] == 4000
+asked = FakeServer.body['messages'][1]['content']
+assert 'Attempt 1: score 5.0' in asked[-2]['text'] and "'near': '0 of 9'" in asked[-2]['text'] and '40 s: 5.0' in asked[-2]['text']
+assert [c['type'] for c in asked].count('image_url') == 5, [c['type'] for c in asked]   # 3 older + the current twice
 
 # Test variants. Output protocol: the same action as a command line and as a sentence; WRITE written as a JSON tool.
 qwen.VARIANT.update(proto='line')

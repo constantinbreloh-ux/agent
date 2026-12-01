@@ -173,9 +173,13 @@ Aufteilung fest in `learn/split.json`: train 13 / val 10 / test 10, nach Genre u
 Notebook `gga-learn` (`python kaggle_run.py --learn`), nie abgegeben; Ergebnisse nach jedem Spiel in `learn.json`.
 
 - A. Basis (gebaut): der heutige Agent auf val + test, 2 min je Spiel → Rohwert je Spiel, Vergleichsbasis.
-- B. Entwickeln (offen): je Trainingsspiel bis zu 4 Versuche à 60 s; zwischen den Versuchen sieht Qwen Rohwert-
-  Verlauf, Ereignisse, Controller-Code und Jeffs Antworten und überarbeitet den Controller. Der beste nach Rohwert
-  wird eine Vorlage (Genre, Spielbeschreibung, Code mit ASK).
+- B. Entwickeln (gebaut, `PHASE = 'B'` in `notebook/learn.py`): je Trainingsspiel 4 Versuche à 60 s. Zwischen den
+  Versuchen bekommt der Entwickler (`Agent.develop` in `qwen.py`, Denkmodus an, 2500 Denk-Tokens) je Versuch den
+  Rohwert, wann er stieg, die Ereignisse, den Controller, der am längsten spielte, und Jeffs Ja-Quote je ASK-Frage
+  (`jeff_yes` / `jeff_asked`); sein Controller startet im nächsten Versuch, sobald das Spiel den Startbildschirm
+  verlässt (`Agent.seed`; in der Abgabe leer). Der Versuch mit dem besten Rohwert liefert die Vorlage
+  (`templates.json`: Spiel, Genre, Beschreibung, Steuerung, Rohwert je Versuch, Code). ≈ 13 × 4 × 75 s + Entwickler
+  ≈ 1,5 h + 9 min Serverstart.
 - C. Gate (offen): der Agent mit Vorlagen (der Schreiber bekommt die Vorlage des passenden Genres) gegen den Agent
   ohne, gepaart auf val, 2 Durchgänge; übernommen nur bei mittlerem Gewinn ≥ Marge, sonst verworfen.
 - D. Test (offen): einmal am Ende auf test; nur das zählt als Beleg.
