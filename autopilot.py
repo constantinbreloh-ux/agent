@@ -13,6 +13,9 @@ library. Model roles run in threads and only return results, each tagged with th
 Controllers are ranked only by the progress number the roles read per minute; image signals only tell
 whether play is stuck.
 - analyst  (background): the game note and its revisions, the control check plan, the lesson after a game over
+- jeff     (one at a time, beside the player): the player may arm an action with a condition (WHEN); Jeff looks at
+           the newest screen and says yes or no, and on yes the conductor plays it. It is dropped after JEFF_S or
+           on a change of situation. Conditions that pixels can decide belong in a controller instead.
 At most MAX_BACKGROUND background calls run at once; the player runs beside them.
 
 Without a model, about once a second, the conductor measures image signals: new screen content against
@@ -91,6 +94,7 @@ PLAY_S = 20                # a screen the agent stays on this long is a play scr
 TICKING = 8                # a display that changed in this many of the last 10 seconds is a clock
 NOTE_RECHECK_S = 20        # the analyst revises the note once at this game time
 MAX_BACKGROUND = 2         # background model calls at once
+JEFF_S = 10                # an armed action waits this long for its condition, then the player is asked again
 XY = {'x', 'y', 'x2', 'y2'}
 GRID = 1000                # the model's coordinates: 0-999 over the screen, in actions and controllers alike
 
@@ -221,6 +225,7 @@ class Agent:
     def __init__(self):
         self.pool = ThreadPoolExecutor(1)                        # the player
         self.background = ThreadPoolExecutor(MAX_BACKGROUND)     # writer, variant, checker, analyst
+        self.jeff_pool = ThreadPoolExecutor(1)                   # Jeff, so a slow yes/no never holds up the player
         self.last_t = float('inf')
         self._reset()
 
@@ -232,11 +237,16 @@ class Agent:
         {"keep": True}                        the running controller plays on
         {"reuse": <library id>}               restart a stored controller
         {"write": "<goal>"}                   ask the writer for a controller; keep playing meanwhile
+        {"when": "<condition>", "tool": ..., "params": {...}}   arm the action; Jeff plays it once the screen shows it
         {"controller": "<code>"} or {"probe": [(label, action or None, (x, y) pixels or None)]} too.
         Optional "updates": {"progress": (text, number or None), "state": str, "note_fix": str, "log": str}.
         state is one of menu, playing, paused, game_over, level_end, loading.
         """
         return {'tool': 'skip', 'params': {}}
+
+    def trigger(self, obs, condition):
+        """Jeff: True if the screen in obs shows `condition` now. One short call; it must answer quickly."""
+        return False
 
     def write(self, obs, goal, view):
         """The writer: code defining control(frame, mem) -> action dict (grid coordinates) or None to hand
@@ -332,6 +342,7 @@ class Agent:
         self.verify_fails = 0
         self.memory['numbers'] = []                    # (game time, number) read for the current metric, by anyone
         self.last_input_t, self.program_left = -1.0, 0.0
+        self.armed = None                     # {when, action, until, epoch, jeff: future}: an action Jeff watches for
 
     def _view(self, t, **extra):
         """A snapshot for a model role: copies, so threads never see memory change under them."""
@@ -417,8 +428,11 @@ class Agent:
             action, self.queue_t = self.queue.pop(0), t + REPLAY_GAP_S
         if action is None and self.controller:
             action = self._run_controller(t, image)
+        if action is None and self.armed:
+            action = self._watch(obs, t, image)
         restarting = self.restart_pending and t - self.restart_t < RESTART_WAIT_S
-        busy = self.controller or self.probes or self.queue or obs.program_left_s > PREFETCH_S or restarting
+        busy = (self.controller or self.probes or self.queue or obs.program_left_s > PREFETCH_S or restarting
+                or self.armed)
         if not busy and self.future is None and not self.wake:
             self._wake(t, 'ready')   # nothing is playing: ask the player for the next move
         if self.wake and self.future is None:
@@ -739,8 +753,41 @@ class Agent:
 
     # --- the player's decisions ---
 
+    def _watch(self, obs, t, image):
+        """Jeff's turn: play the armed action once Jeff sees its condition; drop it when it is stale."""
+        a = self.armed
+        if a['epoch'] != self.epoch or t > a['until']:
+            self.armed = None
+            self.stats['jeff expired'] += 1
+            self._wake(t, f"the condition did not show within {JEFF_S} s: {a['when'][:80]}")
+            return None
+        if a.get('jeff') and a['jeff'].done():
+            try:
+                seen = a.pop('jeff').result()
+            except Exception as e:
+                seen = False
+                self.events.append((t, f'jeff failed: {e!r}'))
+            if seen:
+                self.armed = None
+                self.stats['jeff fired'] += 1
+                self.events.append((t, f"jeff fired: {a['when'][:80]}"))
+                return self._apply(a['action'], t, image)
+        if not a.get('jeff'):   # asks about the newest screen, one call at a time
+            a['jeff'] = self.jeff_pool.submit(self.trigger, obs, a['when'])
+            self.stats['jeff calls'] += 1
+        return None
+
     def _apply(self, decision, t, image):
         if decision.get('keep'):
+            return None
+        self.armed = None   # any new decision replaces an armed action
+        if 'when' in decision:
+            self._stop(t, 'ok', 'replaced by an armed action')
+            self.probes, self.queue = [], []
+            self.armed = {'when': decision['when'], 'action': {'tool': decision['tool'], 'params': decision.get('params') or {}},
+                          'until': t + JEFF_S, 'epoch': self.epoch}
+            self.stats['jeff armed'] += 1
+            self.events.append((t, f"armed until it shows: {decision['when'][:80]}"))
             return None
         if 'write' in decision:
             if self.writing is None:

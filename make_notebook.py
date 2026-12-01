@@ -4,12 +4,13 @@ from pathlib import Path
 
 here = Path(__file__).parent
 cells = [
-    ('markdown', '# GGA AutoPILOT: Gemma 4 31B with macros and live controllers\n'
-                 'Inputs: the competition data and gemma-4-31b-it-qat-w4a16-ct. Accelerator: RTX Pro 6000. '
+    ('markdown', '# GGA AutoPILOT: Qwen3.8-Flash-Next with macros, live controllers and Jeff\n'
+                 'Inputs: the competition data, dfranzen/intel-qwen3.8-flash-next-w4a16-autoround, '
+                 'dfranzen/albucino-qwen3-8-flash-next-drafter and dfranzen/pennyroyal-v253. Accelerator: RTX Pro 6000. '
                  'Internet: off. Built by `make_notebook.py`, do not edit here.'),
     ('code', (here / 'notebook/setup.py').read_text()),
     ('code', '%%writefile /kaggle/working/autopilot.py\n' + (here / 'autopilot.py').read_text()),
-    ('code', (here / 'gemma.py').read_text()),
+    ('code', (here / 'qwen.py').read_text()),
     ('code', (here / 'notebook/play.py').read_text()),
     ('code', (here / 'notebook/submit.py').read_text()),
 ]

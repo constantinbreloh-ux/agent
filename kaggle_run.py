@@ -1,8 +1,7 @@
-"""Builds the notebook, runs it on Kaggle with the starter's inputs and GPU, and downloads its output.
+"""Builds the notebook, runs it on Kaggle with the Qwen stack's inputs and GPU, and downloads its output.
 
 python kaggle_run.py           build, push as a new version, wait, download output to runs/<version>/
 python kaggle_run.py --fetch   only wait for and download the latest version
-python kaggle_run.py --wheels  build the vLLM wheels once (CPU, internet on), into the notebook gga-vllm-wheels
 
 Auth: the session proxy injects the real Kaggle token; the token below is only a placeholder.
 """
@@ -19,8 +18,9 @@ from kagglesdk.kernels.types.kernels_api_service import (
 
 USER = 'constantinbreloh'
 SLUG = 'gga-autopilot'
-TEMPLATE = 'gga-starter-gemma-4-31b-on-transformers'   # copy inputs, GPU and image from this notebook
-WHEELS = 'gga-vllm-wheels'                            # its output is attached as an input
+# copy inputs (Qwen3.8-Flash-Next, its drafter, the Pennyroyal wheelhouse), GPU and image from this public notebook:
+# its image has the Python 3.12 the Pennyroyal wheels need
+TEMPLATE_USER, TEMPLATE = 'kozykappa', 'gga-lb-0-360'
 here = Path(__file__).parent
 api = KaggleClient(api_token=os.getenv('KAGGLE_API_TOKEN', 'KGAT_proxyinjected00000000000000')).kernels.kernels_api_client
 
@@ -34,27 +34,14 @@ def request(cls, **fields):
 
 def push():
     subprocess.run([sys.executable, str(here / 'make_notebook.py')], check=True)
-    t = api.get_kernel(request(ApiGetKernelRequest, user_name=USER, kernel_slug=TEMPLATE)).metadata
+    t = api.get_kernel(request(ApiGetKernelRequest, user_name=TEMPLATE_USER, kernel_slug=TEMPLATE)).metadata
     r = api.save_kernel(request(
         ApiSaveKernelRequest, slug=f'{USER}/{SLUG}', new_title='GGA AutoPILOT', text=(here / 'gga_autopilot.ipynb').read_text(),
         language='python', kernel_type='notebook', is_private=True, enable_gpu=True, enable_internet=False,
         machine_shape=t.machine_shape, docker_image=t.docker_image, competition_data_sources=t.competition_data_sources,
-        model_data_sources=t.model_data_sources, dataset_data_sources=t.dataset_data_sources,
-        kernel_data_sources=[f'{USER}/{WHEELS}']))
+        model_data_sources=t.model_data_sources, dataset_data_sources=t.dataset_data_sources, kernel_data_sources=[]))
     if r.error or r.invalid_model_sources or r.invalid_competition_sources or r.invalid_kernel_sources:
         sys.exit(f'push failed: {r.error} {r.invalid_model_sources} {r.invalid_competition_sources} {r.invalid_kernel_sources}')
-    print(f'pushed version {r.version_number}: {r.url}')
-    return r.version_number
-
-
-def push_wheels():
-    t = api.get_kernel(request(ApiGetKernelRequest, user_name=USER, kernel_slug=TEMPLATE)).metadata
-    r = api.save_kernel(request(
-        ApiSaveKernelRequest, slug=f'{USER}/{WHEELS}', new_title='GGA vLLM wheels', text=(here / 'notebook/wheels.py').read_text(),
-        language='python', kernel_type='script', is_private=True, enable_gpu=False, enable_internet=True,
-        docker_image=t.docker_image))   # same image as the GPU notebook, so the wheels match its Python
-    if r.error:
-        sys.exit(f'push failed: {r.error}')
     print(f'pushed version {r.version_number}: {r.url}')
     return r.version_number
 
@@ -85,11 +72,6 @@ def fetch(version, slug=SLUG):
 
 
 if __name__ == '__main__':
-    if '--wheels' in sys.argv:
-        version = push_wheels()
-        wait(WHEELS)
-        fetch(version, WHEELS)
-    else:
-        version = 'latest' if '--fetch' in sys.argv else push()
-        wait()
-        fetch(version)
+    version = 'latest' if '--fetch' in sys.argv else push()
+    wait()
+    fetch(version)

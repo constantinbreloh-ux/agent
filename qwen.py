@@ -1,4 +1,5 @@
-# Notebook cell: Gemma, served by vLLM on localhost (setup cell), in every role of autopilot.Agent.
+# Notebook cell: Qwen3.8-Flash-Next, served by SGLang (Pennyroyal) on localhost (setup cell), in every role of
+# autopilot.Agent, Jeff included.
 import base64
 import io
 import json
@@ -48,6 +49,11 @@ Then exactly one of:
 - WRITE: <goal>    a writer writes a controller for this goal (what it should find on screen and what it
                    should do) in about 10 s while you keep playing; it starts by itself when ready.
                    Ask for one when the game needs fast reactions (dodging, aiming, steering, timing).
+- WHEN: <condition> | <one action as JSON>
+                   keep the action ready and play it the moment the screen shows the condition (a watcher
+                   looks every few hundred ms, for up to 10 s), e.g. WHEN: the gap in the wall is in front
+                   of the bird | {{"tool":"press_key","params":{{"key":"Space"}}}}. Use it when the right
+                   moment matters more than speed: jump at an edge, buy once it is affordable, fire when lined up.
 With a plan, work through its current subgoal; a sequence can do several steps of it at once.
 When the game waits for input (see the hint), send the next 3 to 5 moves as one sequence: each move a short
 step that holds its key about 100 ms, then a pause step of about 250 ms with no keys, since many games ignore
@@ -194,6 +200,9 @@ before it, oldest first; the last image is now. Reply in two lines:
 Lesson: <what ended the run - a death, or the round or level simply ending - and what would score more next time>
 Cause: hit by danger, overwhelmed / too slow progress, round ended, or other'''
 
+JEFF = '''You watch a real-time browser game for a teammate who holds an action ready. Look at the screenshot and
+answer with one word, Yes or No: does it show the condition below right now?'''
+
 
 def parse(reply, width, height):
     """The player's reply -> a decision for autopilot.Agent (actions in pixels). Raises ValueError if none."""
@@ -203,6 +212,11 @@ def parse(reply, width, height):
     write = re.search(r'^\s*WRITE:\s*(.+)$', reply, re.M)
     if write:
         return {'write': write.group(1).strip()}
+    when = re.search(r'^\s*WHEN:\s*(.+?)\s*\|\s*(\{.*)$', reply, re.M)
+    if when:
+        choice = json.JSONDecoder().raw_decode(when.group(2))[0]
+        return {'when': when.group(1)[:200], 'tool': choice['tool'],
+                'params': to_pixels(choice.get('params') or {}, width, height)}
     start = reply.find('{')
     if start < 0:
         reuse = re.search(r'\bREUSE\s*#?(\d+)', reply)
@@ -288,13 +302,15 @@ def python_block(reply):
 
 
 def chat(messages, max_tokens, priority=0):
-    """One reply from the vLLM server: (text, tokens generated). Lower priority is served first."""
-    body = json.dumps({'model': 'gemma', 'messages': messages, 'max_tokens': max_tokens, 'temperature': 0,
-                       'priority': priority}).encode()
+    """One reply from the SGLang server: (text, tokens generated, prompt tokens). Lower priority is served first
+    (the server runs with --schedule-low-priority-values-first). Thinking is off: every role answers directly."""
+    body = json.dumps({'model': 'qwen', 'messages': messages, 'max_tokens': max_tokens, 'temperature': 0,
+                       'priority': priority, 'chat_template_kwargs': {'enable_thinking': False}}).encode()
     request = urllib.request.Request(SERVER, body, {'Content-Type': 'application/json'})
     with urllib.request.urlopen(request, timeout=85) as response:
         out = json.load(response)
-    return out['choices'][0]['message']['content'], out['usage']['completion_tokens'], out['usage'].get('prompt_tokens')
+    return (out['choices'][0]['message']['content'] or '', out['usage']['completion_tokens'],
+            out['usage'].get('prompt_tokens'))
 
 
 class Agent(AutoPilot):
@@ -304,7 +320,7 @@ class Agent(AutoPilot):
 
     def ask(self, obs, role, event, system, text, max_tokens, images=(), lead=''):
         """lead: text that changes seldom (brief, note, checks, lessons). It goes before the images, which change
-        every call, so vLLM can reuse its cached prefix instead of computing it again."""
+        every call, so the server can reuse its cached prefix instead of computing it again."""
         content = [{'type': 'text', 'text': lead}] if lead else []
         for jpeg in [*images, obs.image]:
             frame = Image.open(io.BytesIO(jpeg)).convert('RGB')
@@ -320,7 +336,7 @@ class Agent(AutoPilot):
         began = time.time()
         try:
             reply, tokens, prompt_tokens = chat([{'role': 'system', 'content': system}, {'role': 'user', 'content': content}],
-                                 max_tokens, priority=0 if role == 'player' else 1)   # the player goes first
+                                 max_tokens, priority=0 if role in ('player', 'jeff') else 1)   # play goes first
         finally:
             with Agent.lock:
                 Agent.in_flight -= 1
@@ -391,6 +407,12 @@ class Agent(AutoPilot):
             'display_box': fix and display_box(fix.group(0)),
         }
         return decision
+
+    def trigger(self, obs, condition):
+        # shortcut: a plain Yes/No token; read logprobs for a tunable threshold once replays show false yeses
+        reply = self.ask(obs, 'jeff', condition[:60], JEFF, 'Answer:', 1,   # condition before the image: cached
+                         lead=self.brief(obs) + f'Condition: {condition}\n')
+        return reply.strip().lower().startswith('yes')
 
     def write(self, obs, goal, view):
         playing = view['playing']

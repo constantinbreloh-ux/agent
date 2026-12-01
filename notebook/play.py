@@ -36,7 +36,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
     screen = display(HTML('<i>Starting...</i>'), display_id=True)
     status = display(HTML(''), display_id=True)
     sheet = []
-    log = open('/kaggle/working/replies.txt', 'w')   # every Gemma reply, to read after the run
+    log = open('/kaggle/working/replies.txt', 'w')   # every model reply, to read after the run
     for name in GAMES:
         game = Game(name, video_dir=f'/kaggle/working/video_{name}')
         game.initialize({'minutes': PLAY_SECONDS / 60})
@@ -84,7 +84,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
             roles = {role: f"{sum(r[5] == role for r in replies)} calls, {median(r[3] for r in replies if r[5] == role)} s, "
                            f"{median(r[4] for r in replies if r[5] == role)} tok out, "
                            f"{median(r[7] for r in replies if r[5] == role and r[7])} tok in"
-                     for role in ('player', 'writer', 'variant', 'checker', 'analyst', 'planner')}
+                     for role in ('player', 'jeff', 'writer', 'variant', 'checker', 'analyst', 'planner')}
             alone = median(r[3] for r in replies if r[5] == 'player' and r[6] == 1)
             shared = median(r[3] for r in replies if r[5] == 'player' and r[6] > 1)
             stuck = [(round(t), e[:60]) for t, e in agent.events if e.startswith('no progress')]
@@ -102,6 +102,8 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                     (e['id'], e['parent'], e['desc'][:40], e['status'], round(agent.gain(e)))
                     for e in agent.library],
                 'roles': roles, 'player s alone / with others': (alone, shared),
+                'jeff armed / calls / fired / expired': (agent.stats['jeff armed'], agent.stats['jeff calls'],
+                                                         agent.stats['jeff fired'], agent.stats['jeff expired']),
                 'skip share while writing': round(agent.stats['skips while writing'] / agent.stats['steps while writing'], 2)
                 if agent.stats['steps while writing'] else None,
                 'first scene change → first action s': agent.first_play_delay,

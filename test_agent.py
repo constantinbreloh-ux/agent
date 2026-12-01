@@ -1,4 +1,4 @@
-"""Self-check for autopilot.py and gemma.py without the competition harness or a GPU: python test_agent.py"""
+"""Self-check for autopilot.py and qwen.py without the competition harness or a GPU: python test_agent.py"""
 import io
 import sys
 import time
@@ -818,39 +818,71 @@ bad.image = b'not a jpeg'
 assert agent.step(bad, []).tool == 'skip' and agent.events[-1][1].startswith('agent error'), agent.events
 print('no raise ok')
 
-# 13. Gemma: parsing.
-import http.server, json, threading  # noqa: E401,E402
-import gemma  # noqa: E402
+# 12b. Jeff: an armed action waits for its condition, plays on Jeff's yes and not before, and the player sleeps meanwhile.
+class Watcher(FakeModel):
+    calls_armed = 0
 
-assert gemma.parse('{"tool":"click","params":{"x":999,"y":0}}', 641, 481) == {'tool': 'click', 'params': {'x': 640, 'y': 0}}
-seq = gemma.parse('Sure: {"tool":"sequence","params":{"steps":[{"keys":[],"buttons":[],"x":500,"y":500,"duration_ms":0}]}}', 2000, 2000)
+    def think(self, obs, event, view):
+        self.calls_armed += self.armed is not None
+        return super().think(obs, event, view)
+
+    def trigger(self, obs, condition):
+        self.looks = getattr(self, 'looks', 0) + 1
+        time.sleep(0.1)
+        return self.looks >= 3   # the third look sees it
+agent = Watcher([{'when': 'the gap is in front', 'tool': 'press_key', 'params': {'key': 'Space'}}])
+actions = play(agent, 2.4)
+fired = [i for i, a in enumerate(actions) if a.tool == 'press_key']
+assert len(fired) == 1 and fired[0] > 3, actions   # only after Jeff's yes
+assert (agent.stats['jeff armed'], agent.stats['jeff fired'], agent.stats['jeff calls']) == (1, 1, 3), agent.stats
+assert agent.armed is None and 'jeff fired: the gap is in front' in texts(agent), texts(agent)
+assert agent.calls_armed == 0, agent.seen   # no player call while armed
+
+# ... and when the condition never shows, the action is dropped after JEFF_S and the player is asked again.
+autopilot.JEFF_S = 1
+agent = FakeModel([{'when': 'never', 'tool': 'press_key', 'params': {'key': 'Space'}}])   # the base Jeff says no
+actions = play(agent, 2.4)
+assert not any(a.tool == 'press_key' for a in actions) and agent.stats['jeff expired'] == 1, agent.stats
+assert 'the condition did not show within 1 s: never' in agent.seen, agent.seen
+autopilot.JEFF_S = 10
+print('jeff ok')
+
+# 13. Qwen: parsing.
+import http.server, json, threading  # noqa: E401,E402
+import qwen  # noqa: E402
+
+assert qwen.parse('{"tool":"click","params":{"x":999,"y":0}}', 641, 481) == {'tool': 'click', 'params': {'x': 640, 'y': 0}}
+seq = qwen.parse('Sure: {"tool":"sequence","params":{"steps":[{"keys":[],"buttons":[],"x":500,"y":500,"duration_ms":0}]}}', 2000, 2000)
 assert seq['params']['steps'][0]['x'] == 1000, seq
-assert gemma.parse('```python\ndef control(frame, mem):\n    return None\n```', 1, 1) == {'controller': 'def control(frame, mem):\n    return None\n'}
-assert gemma.parse('Progress: alive, 3 lives\nKEEP', 1, 1) == {'keep': True}
-assert gemma.parse('Progress: alive\nREUSE #3', 1, 1) == {'reuse': 3}
-assert gemma.parse('Progress: 40\nWRITE: dodge the red shots, fire at green ships', 1, 1) == {'write': 'dodge the red shots, fire at green ships'}
-assert gemma.parse('{"tool":"drag","params":{"x":0,"y":0,"x2":999,"y2":999}}', 641, 481)['params'] == {'x': 0, 'y': 0, 'x2': 640, 'y2': 480}
+assert qwen.parse('```python\ndef control(frame, mem):\n    return None\n```', 1, 1) == {'controller': 'def control(frame, mem):\n    return None\n'}
+assert qwen.parse('Progress: alive, 3 lives\nKEEP', 1, 1) == {'keep': True}
+assert qwen.parse('Progress: alive\nREUSE #3', 1, 1) == {'reuse': 3}
+assert qwen.parse('Progress: 40\nWRITE: dodge the red shots, fire at green ships', 1, 1) == {'write': 'dodge the red shots, fire at green ships'}
+assert qwen.parse('{"tool":"drag","params":{"x":0,"y":0,"x2":999,"y2":999}}', 641, 481)['params'] == {'x': 0, 'y': 0, 'x2': 640, 'y2': 480}
+assert qwen.parse('Progress: 3\nWHEN: the coin box is lit | {"tool":"click","params":{"x":999,"y":0}}', 641, 481) == \
+    {'when': 'the coin box is lit', 'tool': 'click', 'params': {'x': 640, 'y': 0}}
+assert '{"tool":"press_key","params":{"key":"Space"}}' in qwen.PLAYER   # the f-string kept the example's braces
 try:
-    gemma.parse('I will press space', 1, 1)
+    qwen.parse('I will press space', 1, 1)
     raise AssertionError('should fail')
 except ValueError:
     pass
-probes = gemma.parse_probe('Q (build): {"tool":"press_key","params":{"key":"q"}}\nleft click: {"tool":"click","params":{"x":999,"y":0}}\nnonsense', 641, 481)
+probes = qwen.parse_probe('Q (build): {"tool":"press_key","params":{"key":"q"}}\nleft click: {"tool":"click","params":{"x":999,"y":0}}\nnonsense', 641, 481)
 assert [p[0] for p in probes] == ['no input (the screen alone)', 'Q (build)', 'left click'] and probes[2][1]['params']['x'] == 640, probes
-assert gemma.parse_probe('Q (build): {"tool":"press_key","params":{"key":"q"}} | at: 500,0', 641, 481)[1] == \
+assert qwen.parse_probe('Q (build): {"tool":"press_key","params":{"key":"q"}} | at: 500,0', 641, 481)[1] == \
     ('Q (build) [target 500,0]', {'tool': 'press_key', 'params': {'key': 'q'}}, (320, 0))
-assert gemma.state_of('Progress: 3\nState: game over\nKEEP') == 'game_over' and gemma.state_of('State: dancing') is None
-assert gemma.metrics_of('Metric: money | direction: higher | prediction: if a ship explodes, then money rises\n'
+assert qwen.state_of('Progress: 3\nState: game over\nKEEP') == 'game_over' and qwen.state_of('State: dancing') is None
+assert qwen.metrics_of('Metric: money | direction: higher | prediction: if a ship explodes, then money rises\n'
                         'Metric 2: lives | direction: survive | prediction: if hit, then lives fall') == [
     {'metric': 'money', 'direction': 'higher', 'prediction': 'if a ship explodes, then money rises'},
     {'metric': 'lives', 'direction': 'survive', 'prediction': 'if hit, then lives fall'}]
-assert gemma.display_box('Progress display: 0,930,999,999') == (0, 930, 999, 999)
-assert gemma.display_box('Progress display: none\nCorrection: Progress display: (10, 900, 300, 990)') == (10, 900, 300, 990)
-assert gemma.display_box('Progress display: none') is None
-assert gemma.first_number('score 1,250 dollars') == 1250.0 and gemma.first_number('alive') is None
+assert qwen.display_box('Progress display: 0,930,999,999') == (0, 930, 999, 999)
+assert qwen.display_box('Progress display: none\nCorrection: Progress display: (10, 900, 300, 990)') == (10, 900, 300, 990)
+assert qwen.display_box('Progress display: none') is None
+assert qwen.first_number('score 1,250 dollars') == 1250.0 and qwen.first_number('alive') is None
 print('parse ok')
 
-# 14. Gemma's requests to the vLLM server, against a fake one: roles, priorities, images, the log.
+# 14. Qwen's requests to the SGLang server, against a fake one: roles, priorities, images, the log, Jeff.
 class FakeServer(http.server.BaseHTTPRequestHandler):
     reply = '{"tool":"click","params":{"x":0,"y":999}}'
     def do_POST(self):
@@ -861,8 +893,8 @@ class FakeServer(http.server.BaseHTTPRequestHandler):
 
 server = http.server.HTTPServer(('127.0.0.1', 0), FakeServer)
 threading.Thread(target=server.serve_forever, daemon=True).start()
-gemma.SERVER = f'http://127.0.0.1:{server.server_port}/v1/chat/completions'
-agent = gemma.Agent()
+qwen.SERVER = f'http://127.0.0.1:{server.server_port}/v1/chat/completions'
+agent = qwen.Agent()
 o = obs(5.0)
 o.info = {'description': 'd', 'controls': 'c', 'width': 64, 'height': 48, 'remaining_s': 9}
 FakeServer.reply = 'Progress: score 1,250\nNote: Progress display: 0,900,999,999\n{"tool":"click","params":{"x":0,"y":999}}'
@@ -870,6 +902,7 @@ decision = agent.think(o, 'ready', agent._view(5.0))
 assert decision['tool'] == 'click' and decision['params'] == {'x': 0, 'y': 47}, decision
 assert decision['updates']['progress'] == ('score 1,250', 1250.0) and decision['updates']['display_box'] == (0, 900, 999, 999), decision
 assert FakeServer.body['priority'] == 0, FakeServer.body   # the player goes first
+assert FakeServer.body['model'] == 'qwen' and FakeServer.body['chat_template_kwargs'] == {'enable_thinking': False}, FakeServer.body
 user = FakeServer.body['messages'][1]['content']
 assert [c['type'] for c in user] == ['text', 'image_url', 'text'], user   # the stable lead first, for the prefix cache
 assert user[0]['text'].startswith('Brief: d') and user[1]['image_url']['url'].startswith('data:image/jpeg;base64,'), user
@@ -894,7 +927,7 @@ assert agent.write(o, 'aim at ships', agent._view(5.0)).startswith('# skill: aim
 assert 'perceive' not in FakeServer.body['messages'][0]['content']   # real time: one controller, no modules
 assert agent.repair(o, {'id': 2, 'desc': 'aim', 'code': 'x', 'error': 'ValueError()'}, agent._view(5.0)).startswith('# skill: aim')
 assert 'Error: ValueError()' in FakeServer.body['messages'][1]['content'][-1]['text']
-assert gemma.modules_of('```python\n# progress: x\ndef control(f, m, w): pass\n```') is None   # no perception
+assert qwen.modules_of('```python\n# progress: x\ndef control(f, m, w): pass\n```') is None   # no perception
 agent.memory['mode'] = 'turn-based'
 FakeServer.reply = '```python\n# skill: step\ndef control(frame, mem): return None\n```'
 assert agent.write(o, 'step', agent._view(5.0)).startswith('# skill: step') and FakeServer.body['max_tokens'] == 1500
@@ -922,4 +955,11 @@ FakeServer.reply = 'Done: 1, 3'
 assert agent.check_plan(o, agent._view(5.0)) == {'done': [1, 3]}
 FakeServer.reply = 'Done: none'
 assert agent.check_plan(o, agent._view(5.0)) == {'done': []}
-print('gemma ok')
+FakeServer.reply = 'Yes'
+assert agent.trigger(o, 'the gap is ahead') is True
+assert FakeServer.body['max_tokens'] == 1 and FakeServer.body['priority'] == 0, FakeServer.body   # one token, beside the player
+jeff = FakeServer.body['messages'][1]['content']
+assert 'Condition: the gap is ahead' in jeff[0]['text'] and jeff[1]['type'] == 'image_url', jeff   # cached part first
+FakeServer.reply = 'No.'
+assert agent.trigger(o, 'the gap is ahead') is False
+print('qwen ok')

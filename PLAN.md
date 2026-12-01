@@ -41,14 +41,16 @@ step(obs) ──► Frame in Puffer legen, Wake-Events prüfen
   (Kein Docker auf Kaggle; Sandbox nur leichtgewichtig – reicht, da nur unser eigenes Modell Code schreibt.)
 - Wake-Events: Controller-Handoff oder -Fehler, `sequence` fertig, Szenenwechsel (Pixeldiff), Timeout,
   abgelehnte Aktion (`obs.last_action`), neues Spiel.
-- Modell: Gemma 4 31B (4-bit) im vLLM-Server (0.34.0, Wheels aus dem Notebook `gga-vllm-wheels`). Plain transformers schaffte nur 18–23 Tokens/s.
+- Modell: Qwen3.8-Flash-Next (125B MoE, ~6B aktiv, INT4 AutoRound, MTP-Drafter) im SGLang-Server (Pennyroyal-Fork
+  0.5.19, Startcode aus dem öffentlichen Notebook „GGA LB[0.360]“). Vorher: Gemma 4 31B in vLLM 0.34.0, verworfen,
+  weil Qwen deutlich schneller antwortet (siehe `research/vllm-priority.md`); der Gemma-Stand liegt in der Git-History.
 - Budget: 32 × 10 min ≈ 5,3 h Spielzeit – passt in 9 h.
 
 ## Arbeitsweise
 
-Gemma (62 GB) läuft nur auf Kaggle. Hier wird nur der modellfreie Teil getestet (`python test_agent.py`).
+Qwen (181 GB) läuft nur auf Kaggle. Hier wird nur der modellfreie Teil getestet (`python test_agent.py`).
 `python kaggle_run.py` baut `gga_autopilot.ipynb`, lädt es als neue Version des privaten Kaggle-Notebooks
-`constantinbreloh/gga-autopilot` hoch (Inputs, GPU und Image kopiert vom Gemma-Starter), wartet auf den Lauf
+`constantinbreloh/gga-autopilot` hoch (Inputs, GPU und Image kopiert von kozykappas „GGA LB[0.360]“), wartet auf den Lauf
 und lädt Log + `replies.txt` nach `runs/<version>/`. Der Kaggle-Token liegt im Session-Proxy, nicht im Repo.
 
 ## Schritte
@@ -57,7 +59,7 @@ und lädt Log + `replies.txt` nach `runs/<version>/`. Der Kaggle-Token liegt im 
    `python -m gga.game --game off_line --agent agent.py` mit Dummy-Agent laufen lassen.
 2. ✅ **Async-Gerüst ohne LLM** (`autopilot.py`, Test: `python test_agent.py`): `Agent` mit Hintergrund-Thread, Frame-Puffer, Spielwechsel-Erkennung,
    Wake-Events. Fake-„LLM“, das nach 3 s eine feste Aktion liefert → prüft, dass `step()` nie blockiert.
-3. 🧪 **Gemma-Anbindung** (`gemma.py`, Notebook: `python make_notebook.py` → `gga_autopilot.ipynb`, in Kaggle testen). Ursprünglich: **Baseline-LLM**: Starter-Notebook-Modell anbinden, eine Aktion pro Aufruf (Messlatte auf den 4 Beispielspielen).
+3. 🧪 **Modell-Anbindung** (`qwen.py`, bis Dezember `gemma.py`; Notebook: `python make_notebook.py` → `gga_autopilot.ipynb`, in Kaggle testen). Ursprünglich: **Baseline-LLM**: Starter-Notebook-Modell anbinden, eine Aktion pro Aufruf (Messlatte auf den 4 Beispielspielen).
 4. **`sequence` nutzen**: Modell darf Aktionsfolgen ausgeben.
 5. **Controller**: Modell schreibt `control()`, Ausführung pro `step()`, Ersetzen/Stoppen, Handoff.
 6. **Prompt**: Regeln aus dem Paper („Prefer sequence when it is enough“, „Test an uncertain control
@@ -77,7 +79,8 @@ und lädt Log + `replies.txt` nach `runs/<version>/`. Der Kaggle-Token liegt im 
 ## Sub-Agent-System (Stufe 0–2 eingebaut, Stufe 3 offen)
 
 Dirigent = Python (`autopilot.Agent._step`), einziger Schreiber von Memory und Library. Rollen über denselben
-vLLM-Server (`--scheduling-policy priority`, Spieler priority 0, Rest 1), höchstens 2 Hintergrund-Aufrufe:
+SGLang-Server (`--enable-priority-scheduling --schedule-low-priority-values-first`, Spieler und Jeff priority 0,
+Rest 1, `MAXREQ 4`), höchstens 2 Hintergrund-Aufrufe:
 Spieler (Aktion / KEEP / REUSE / WRITE: Ziel), Schreiber, Varianten-Schreiber, Prüfer (alle 10 s KEEP/REPLACE),
 Analyst (Notiz, Steuerungs-Check, Lehre). Ergebnisse tragen ihre Szene; falsche Szene → Library statt Start.
 Stufe 0: neuer Bildinhalt nur gegen die letzten 30 s. Stufe 3 (Turnier) folgt im nächsten Lauf.
@@ -88,3 +91,19 @@ Module (Lauf 20/21) holten bei asteroid ~1/10 der Punkte von Version 12 (Lauf 22
 der schrittweise verbessert wird: REPLACE des Prüfers → Bearbeitung mit dessen Grund (≤ ~10 Zeilen), als Probe gegen
 den alten; schlechter oder Absturz → zurück zum alten. Neu geschrieben erst nach 2 solchen Fehlschlägen.
 Ein abstürzender Controller wird mit der Fehlermeldung repariert (höchstens 2×). Menü/Neustart ist kein Ersatzgrund.
+
+## Jeff: Planer + Auslöser (eingebaut, ungetestet auf Kaggle)
+
+Der Spieler kann statt einer Aktion `WHEN: <Bedingung> | <Aktion als JSON>` antworten. Der Dirigent hält die Aktion
+scharf; Jeff (`trigger()` in `qwen.py`: derselbe Server, `max_tokens 1`, priority 0, Brief + Bedingung vor dem Bild für
+den Prefix-Cache) schaut sich pro Aufruf das neueste Bild an und sagt Ja/Nein. Bei Ja spielt der Dirigent die Aktion.
+Höchstens ein Jeff-Aufruf gleichzeitig; der Spieler wird nicht gefragt, solange eine Aktion scharf ist.
+Verfällt nach `JEFF_S` (10 s) oder wenn der Entscheidungszähler steigt (Szenenwechsel usw.); dann wird der Spieler
+gefragt. Vorbild: System 1/System 2 bei ZETA, Two-Tier-Agent (Orchestrator + Picker) im 0,360-Notebook.
+
+- Bedingungen, die Pixel entscheiden können (Farbe, Abstand), gehören in einen Controller (`WRITE:`): der prüft jeden
+  Takt in Millisekunden. Modell-Jeff nur für langsamere Entscheidungen (Menü, Kaufen, Zielwahl).
+- Abkürzung: Ja/Nein als Text. Eine Schwelle über `logprobs` (SGLang hat `logprobs`/`top_logprobs` im Chat-Endpunkt)
+  erst, wenn Läufe zu viele falsche Ja zeigen.
+- Messen im ersten Lauf: `jeff armed / calls / fired / expired` in der Messzeile pro Spiel und die Jeff-Latenz in
+  `replies.txt` (Rolle `jeff`). Zum Vergleich: der Drex-Picker im 0,360-Notebook brauchte 195–263 ms pro Bild.
