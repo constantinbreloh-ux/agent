@@ -163,3 +163,19 @@ Controller; nicht belegt). Aus dem Log: json 0,022 (171× `{"tool":"REUSE #2"}` 
 270–420 Sensor-Aufrufe pro Runde. Danach: REUSE/WRITE/KEEP in jeder Schreibweise als JSON-Tool, `MouseLeft`/
 `MouseRight` als Maustaste in `line`, `sheet.json` nach jedem Spiel, Notebook-Speicher alle 30 s ins Log.
 Lauf 34: nur die beiden besten, line und element + json, à 120 s.
+
+## Lernen: getestete Controller-Vorlagen mit Gate (Ansatz aus SIGame + VALVE)
+
+Grundsatz: der Agent bewertet sich nie selbst. Einziges Signal ist der Rohwert der Score-Leser der Jam-Spiele
+(`alexchilton/gga-open-jam-games-test-set`, 33 Spiele mit Leser), gelesen aus dem Spielcode. Die Normwerte des
+Datasets deckeln bei 1,0 = Zufalls-Agent, darum Vergleiche über Rohwerte relativ zur eigenen Basis je Spiel.
+Aufteilung fest in `learn/split.json`: train 13 / val 10 / test 10, nach Genre und trivial/nicht-trivial gemischt.
+Notebook `gga-learn` (`python kaggle_run.py --learn`), nie abgegeben; Ergebnisse nach jedem Spiel in `learn.json`.
+
+- A. Basis (gebaut): der heutige Agent auf val + test, 2 min je Spiel → Rohwert je Spiel, Vergleichsbasis.
+- B. Entwickeln (offen): je Trainingsspiel bis zu 4 Versuche à 60 s; zwischen den Versuchen sieht Qwen Rohwert-
+  Verlauf, Ereignisse, Controller-Code und Jeffs Antworten und überarbeitet den Controller. Der beste nach Rohwert
+  wird eine Vorlage (Genre, Spielbeschreibung, Code mit ASK).
+- C. Gate (offen): der Agent mit Vorlagen (der Schreiber bekommt die Vorlage des passenden Genres) gegen den Agent
+  ohne, gepaart auf val, 2 Durchgänge; übernommen nur bei mittlerem Gewinn ≥ Marge, sonst verworfen.
+- D. Test (offen): einmal am Ende auf test; nur das zählt als Beleg.

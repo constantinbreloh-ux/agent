@@ -2,6 +2,7 @@
 
 python kaggle_run.py           build, push as a new version, wait, download output to runs/<version>/
 python kaggle_run.py --fetch   only wait for and download the latest version
+python kaggle_run.py --learn   the same for the learning notebook gga-learn (jam games attached), output to runs/gga-learn-<v>/
 
 Auth: the session proxy injects the real Kaggle token; the token below is only a placeholder.
 """
@@ -18,6 +19,8 @@ from kagglesdk.kernels.types.kernels_api_service import (
 
 USER = 'constantinbreloh'
 SLUG = 'gga-autopilot'
+LEARN = 'gga-learn'                                   # learning runs on the jam games; never submitted
+JAM = 'alexchilton/gga-open-jam-games-test-set'       # 54 js13k games, 33 with score readers (learn/split.json)
 # copy inputs (Qwen3.8-Flash-Next, its drafter, the Pennyroyal wheelhouse), GPU and image from this public notebook:
 # its image has the Python 3.12 the Pennyroyal wheels need
 TEMPLATE_USER, TEMPLATE = 'kozykappa', 'gga-lb-0-360'
@@ -32,14 +35,17 @@ def request(cls, **fields):
     return r
 
 
-def push():
+def push(slug=SLUG):
     subprocess.run([sys.executable, str(here / 'make_notebook.py')], check=True)
     t = api.get_kernel(request(ApiGetKernelRequest, user_name=TEMPLATE_USER, kernel_slug=TEMPLATE)).metadata
+    learn = slug == LEARN
     r = api.save_kernel(request(
-        ApiSaveKernelRequest, slug=f'{USER}/{SLUG}', new_title='GGA AutoPILOT', text=(here / 'gga_autopilot.ipynb').read_text(),
+        ApiSaveKernelRequest, slug=f'{USER}/{slug}', new_title='GGA learn' if learn else 'GGA AutoPILOT',
+        text=(here / ('gga_learn.ipynb' if learn else 'gga_autopilot.ipynb')).read_text(),
         language='python', kernel_type='notebook', is_private=True, enable_gpu=True, enable_internet=False,
         machine_shape=t.machine_shape, docker_image=t.docker_image, competition_data_sources=t.competition_data_sources,
-        model_data_sources=t.model_data_sources, dataset_data_sources=t.dataset_data_sources, kernel_data_sources=[]))
+        model_data_sources=t.model_data_sources,
+        dataset_data_sources=[*t.dataset_data_sources, *([JAM] if learn else [])], kernel_data_sources=[]))
     if r.error or r.invalid_model_sources or r.invalid_competition_sources or r.invalid_kernel_sources:
         sys.exit(f'push failed: {r.error} {r.invalid_model_sources} {r.invalid_competition_sources} {r.invalid_kernel_sources}')
     print(f'pushed version {r.version_number}: {r.url}')
@@ -72,6 +78,7 @@ def fetch(version, slug=SLUG):
 
 
 if __name__ == '__main__':
-    version = 'latest' if '--fetch' in sys.argv else push()
-    wait()
-    fetch(version)
+    slug = LEARN if '--learn' in sys.argv else SLUG
+    version = 'latest' if '--fetch' in sys.argv else push(slug)
+    wait(slug)
+    fetch(version, slug)
