@@ -40,6 +40,8 @@ Shift, Escape. Every reply except skip replaces what is still playing.
 #         text (one plain English sentence)
 #   hist  what the player sees of the past: text (the note and its last 6 replies), last3 (+ the screens of the last
 #         3 s), all (+ every screen of the last 12 s, and its last 20 replies)
+SURVIVE = ('Staying alive comes first in every game: a lost life or run costs more than any points it could '
+           'win. Work on progress whenever nothing threatens.')
 VARIANT = {'act': 'pixel', 'proto': 'line', 'hist': 'text'}   # line: run 32, no format errors, the shortest replies
 
 MOUSE_TOOL = re.compile(r'\{"tool":"(click|move|drag|scroll)"')
@@ -122,7 +124,7 @@ step that holds its key about 100 ms, then a pause step of about 250 ms with no 
 input while a move still plays. Then look again before more.
 Prefer a sequence for fixed routes and menu paths. If a menu or game-over screen shows, start the game the
 way the brief or the screen says. If something did not help, try something different. Never repeat what
-the library lists as failed. While the game plays, never only wait: move, dodge or act until a controller takes
+the library lists as failed. {SURVIVE} While the game plays, never only wait: move, dodge or act until a controller takes
 over (run 5: four waits at the start of a dodging game, hit after 1.7 s).'''
 
 
@@ -158,7 +160,7 @@ Rules:
   Find yourself and targets by kind, never by a guessed color; never aim at self. Lead moving targets and dodge by
   where things will be; never dodge into a blocked side or the area's edge: go the other way or along the edge.
 - Act on what you detect: aim at the targets you found, move away from the threats you found.
-- Serve what counts in this game (the game note): survive, score, go fast or get far.
+- Serve what counts in this game (the game note): survive, score, go fast or get far. ''' + SURVIVE + '''
 - Fast, well under 0.1 s per call: numpy color masks, never Python loops over pixels.
 - Give control back when something happens it cannot handle.
 Reply with one python block only.'''
@@ -241,6 +243,18 @@ One per line, exactly: <n>. <subgoal> | check: <what the screen shows once it is
 PLAN_CHECK = '''Below is a plan of subgoals. The images show the last seconds of the game, the last one is now.
 Reply with one line: Done: <the numbers of the subgoals the screen shows as reached, e.g. 1, 2; or none>'''
 
+GENRES = '''What usually matters, by kind of game (a guide; the brief and the screen decide):
+  shooter: dodge shots and enemies, then destroy enemies; aim where they will be
+  platformer, runner: do not fall or touch hazards, then get further and collect
+  dodger, survival, arcade: avoid everything that hurts; time alive is the score
+  racing, driving: stay on the track, then go faster
+  puzzle, board, card: make legal moves that bring the solution or win closer; avoid moves you cannot undo
+  strategy, builder, idle, simulation, management: grow resources and production, build and upgrade what
+    produces more, defend what you have
+  clicker: click what pays, then buy what pays more over time
+Not every game shows a score. Then pick what shows getting better: resources, production, population, money,
+level, distance, items, or with nothing else, time alive.'''
+
 NOTE = '''Look at the screen and the brief, then write a short game note, exactly these nine lines:
 Type: <the kind of game, e.g. shooter, platformer, puzzle, racing, strategy, idle, card>
 Goal: <what you must do to win or do well>
@@ -254,10 +268,16 @@ Metric: <the NAME of the number on screen that measures it, not its value> | dir
   do or see something>, then <how that number changes>
 Metric 2: <a second guess at the metric, in the same form, in case the prediction of the first fails>
 Strategy: <from the direction: survive -> take few risks, never restart on purpose; higher or lower -> try
-  many approaches, a restart is cheap; and your first plan>'''
+  many approaches, a restart is cheap; and your first plan>
+''' + SURVIVE
 
 REVISE = NOTE + '''
-The game is running now. Your note so far is below; correct every line this screen shows better.'''
+The game is running now: the images show its last seconds, oldest first, the last one is now. Your note so far is
+below; it was written before the game was seen playing, from the brief and the first screen. Decide every line
+again from what these screens show, above all Type, What counts and Metric: which number, bar or count on screen
+changes while the game is played, and which way when it goes well. Copy a line only if the screens confirm it.
+
+''' + GENRES
 
 PROBE = '''The game is running. Plan a quick control check: one test action for each control the brief names
 (each key, each mouse action), so you see what each one does. Skip any that restart, pause, quit, or open
@@ -279,7 +299,7 @@ Lesson: <what ended the run - a death, or the round or level simply ending - and
 Cause: hit by danger, overwhelmed / too slow progress, round ended, or other'''
 
 DEVELOP = '''You develop the controller for this game between short attempts; the next attempt starts it the moment play
-shows, and the score above is the only measure that counts. Keep what raised the score, change what lost it or did
+shows, and the score above is the only measure that counts. ''' + SURVIVE + ''' Keep what raised the score, change what lost it or did
 nothing. Build on the controller of the best attempt, not on the last one. A question the watcher answers always yes
 or always no tells nothing: ask a better one. Take colors from the measured list. The screenshots are
 the last attempt, oldest first: one every 5 s, then its last seconds; the last one is now. Reply with the whole
@@ -838,9 +858,11 @@ class Agent(AutoPilot):
         width, height = obs.info['width'], obs.info['height']
         if task == 'note':
             revise = view['note'] is not None
+            # revised in play, from its last seconds: the metric is read from the running game (run 35: the
+            # first note's guesses were copied unchanged), not derived from the brief and a menu
             reply = self.ask(obs, 'analyst', 'note revised' if revise else 'note', REVISE if revise else NOTE,
                              'Your note so far:\n' + self.note_text(view) if revise else 'Your note:', 250,
-                             lead=self.brief(obs))
+                             view['frames'][-6:-1] if revise else (), lead=self.brief(obs))
             return {'note': reply.strip(), 'display_box': display_box(reply), 'metrics': metrics_of(reply)}
         if task == 'probe':
             reply = self.ask(obs, 'analyst', 'control check', PROBE + '\n\n' + TOOLS,

@@ -1053,6 +1053,15 @@ assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': False} and
 assert agent.replies[-2][1].endswith('after attempt 1') and agent.replies[-1][1].endswith('(no thinking)')
 assert agent.replies[-1][8] == '?', agent.replies[-1]   # the fake server sends no finish_reason
 server.RequestHandlerClass = FakeServer
+# the note is revised in play from its last seconds, with the genre guide; the first note has neither
+FakeServer.reply = 'Type: builder\nMetric: Energy | direction: higher | prediction: if I build, then it rises'
+agent.analyse(o, 'note', {'note': None, 'fixes': [], 'frames': [o.image] * 8})
+first = FakeServer.body['messages']
+assert [c['type'] for c in first[1]['content']].count('image_url') == 2 and 'by kind of game' not in first[0]['content']
+assert agent.analyse(o, 'note', {'note': 'Type: puzzle', 'fixes': [], 'frames': [o.image] * 8})['metrics'][0]['metric'] == 'Energy'
+again = FakeServer.body['messages']
+assert [c['type'] for c in again[1]['content']].count('image_url') == 7 and 'grow resources and production' in again[0]['content']
+assert qwen.SURVIVE in again[0]['content'] and qwen.SURVIVE in first[0]['content']
 FakeServer.reply = '1: hazard\n2: Self'
 assert agent.classify(o, [o.image, o.image], None) == ['hazard', 'self'] and FakeServer.body['max_tokens'] == 24
 # the developer builds on the best attempt, learns what the score counts and gets the colors as control() sees them
