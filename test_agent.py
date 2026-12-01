@@ -845,6 +845,27 @@ actions = play(agent, 2.4)
 assert not any(a.tool == 'press_key' for a in actions) and agent.stats['jeff expired'] == 1, agent.stats
 assert 'the condition did not show within 1 s: never' in agent.seen, agent.seen
 autopilot.JEFF_S = 10
+
+# ... and as a controller's sensor: the ASK questions in turn, the answers in mem["jeff"] for control() to read.
+SENSED = '''# skill: fire only while lined up
+P = {"fire": "Space"}
+ASK = {"lined_up": "is an enemy straight above the gun?", "danger": "is a shot about to hit the ship?"}
+def control(frame, mem):
+    if mem.get("jeff", {}).get("lined_up"):
+        return {"tool": "press_key", "params": {"key": P["fire"]}}
+    return {"tool": "skip", "params": {}}
+'''
+class Sensor(FakeModel):
+    def trigger(self, obs, condition):
+        self.questions = getattr(self, 'questions', []) + [condition]
+        return 'straight above' in condition
+agent = Sensor([{'controller': SENSED}])
+actions = play(agent, 2.4)
+assert agent.entry['ask'] == {'lined_up': 'is an enemy straight above the gun?', 'danger': 'is a shot about to hit the ship?'}
+assert {'is an enemy straight above the gun?', 'is a shot about to hit the ship?'} <= set(agent.questions), agent.questions
+assert agent.controller_mem['jeff'] == {'lined_up': True, 'danger': False}, agent.controller_mem
+assert actions[0].tool == 'skip' and any(a.tool == 'press_key' for a in actions), actions   # fires once Jeff said yes
+assert agent.stats['jeff sensor calls'] >= 2, agent.stats
 print('jeff ok')
 
 # 13. Qwen: parsing.
@@ -861,7 +882,7 @@ assert qwen.parse('Progress: 40\nWRITE: dodge the red shots, fire at green ships
 assert qwen.parse('{"tool":"drag","params":{"x":0,"y":0,"x2":999,"y2":999}}', 641, 481)['params'] == {'x': 0, 'y': 0, 'x2': 640, 'y2': 480}
 assert qwen.parse('Progress: 3\nWHEN: the coin box is lit | {"tool":"click","params":{"x":999,"y":0}}', 641, 481) == \
     {'when': 'the coin box is lit', 'tool': 'click', 'params': {'x': 640, 'y': 0}}
-assert '{"tool":"press_key","params":{"key":"Space"}}' in qwen.PLAYER   # the f-string kept the example's braces
+assert '{"tool":"press_key","params":{"key":"Space"}}' in qwen.player_prompt()   # the f-string kept the example's braces
 # a sequence cut off mid-reply keeps its complete steps (run 30: 16% of the player's replies)
 cut = 'Progress: 0\n{"tool": "sequence", "params": {"steps": [{"keys": ["a"], "duration_ms": 400}, {"keys": ["b"], "x": 999, "duration_ms": 400}, {"keys": ["c"], "x": 25'
 assert qwen.parse(cut, 641, 481) == {'tool': 'sequence', 'params': {'steps': [{'keys': ['a'], 'duration_ms': 400},
@@ -920,7 +941,7 @@ assert user[0] == user[3] and user[0]['image_url']['url'].startswith('data:image
 assert user[1]['text'].startswith('Brief: d') and 'ready' in user[2]['text'] and 'Brief' not in user[2]['text'], user
 assert agent.replies[-1][5] == 'player' and agent.replies[-1][6] == 1 and agent.replies[-1][7] == 700, agent.replies[-1]
 assert decision['updates']['log'] == '[ready] {"tool":"click","params":{"x":0,"y":999}}', decision['updates']['log']
-assert 'Controller library' in user[2]['text'] and FakeServer.body['max_tokens'] == 1000
+assert 'Controller library' in user[2]['text'] and FakeServer.body['max_tokens'] == 300
 agent.entry = {'id': 1, 'readings': []}
 agent._update(decision['updates'], 5.0)
 assert agent.entry['readings'] == [(5.0, 1250.0)] and agent.memory['display_box'] == (0, 900, 999, 999), agent.memory
@@ -974,4 +995,56 @@ jeff = FakeServer.body['messages'][1]['content']
 assert 'Condition: the gap is ahead' in jeff[1]['text'] and jeff[0] == jeff[-1], jeff
 FakeServer.reply = 'No.'
 assert agent.trigger(o, 'the gap is ahead') is False
+
+# Test variants. Output protocol: the same action as a command line and as a sentence; WRITE written as a JSON tool.
+qwen.VARIANT.update(proto='line')
+assert qwen.parse('Progress: 3\nACTION: hold ArrowRight 500; press Space', 1000, 1000)['params']['steps'] == [
+    {'keys': ['ArrowRight'], 'buttons': [], 'duration_ms': 500}, {'keys': ['Space'], 'buttons': [], 'duration_ms': 100},
+    {'keys': [], 'buttons': [], 'duration_ms': 50}, {'keys': [], 'buttons': [], 'duration_ms': 50}]
+assert qwen.parse('WHEN: the gap shows | click 999 0', 641, 481)['params']['steps'][0] == \
+    {'keys': [], 'buttons': ['left'], 'x': 640, 'y': 0, 'duration_ms': 100}
+assert qwen.parse('State: menu\nKEEP', 1, 1) == {'keep': True}
+for bad in ('ACTION: jump now', 'ACTION: click 5'):
+    try:
+        qwen.parse(bad, 1, 1)
+        raise AssertionError(bad)
+    except ValueError:
+        pass
+qwen.VARIANT.update(proto='text')
+said = qwen.parse('Progress: 3\nI hold the right arrow for 500 ms, then press Space.', 1000, 1000)['params']['steps']
+assert [s['keys'] for s in said[:2]] == [['ArrowRight'], ['Space']] and said[0]['duration_ms'] == 500, said
+assert qwen.parse('I right-click at 412, 230', 1000, 1000)['params']['steps'][0]['buttons'] == ['right']
+try:
+    qwen.parse('Progress: 3\nState: playing\nI look around.', 1, 1)
+    raise AssertionError('a sentence without an action must fail')
+except ValueError:
+    pass
+qwen.VARIANT.update(proto='json')
+assert qwen.parse('{"tool": "write", "params": {"goal": "hold the line"}}', 1, 1) == {'write': 'hold the line'}
+assert 'ACTION: <commands>' in qwen.player_prompt({'act': 'pixel', 'proto': 'line', 'hist': 'text'})
+assert 'Why:' in qwen.player_prompt({'act': 'pixel', 'proto': 'why', 'hist': 'text'})
+
+# Action interface: keys only refuses the mouse; a named click is located by a second call.
+assert '"tool":"click"' not in qwen.player_prompt({'act': 'keys', 'proto': 'json', 'hist': 'text'})
+qwen.VARIANT.update(act='keys')
+FakeServer.reply = 'Progress: 1\n{"tool":"click","params":{"x":5,"y":5}}'
+try:
+    agent.think(o, 'ready', agent._view(5.0))
+    raise AssertionError('keys only must refuse a click')
+except ValueError as e:
+    assert 'keys only' in str(e)
+qwen.VARIANT.update(act='element')
+FakeServer.reply = '412, 230'
+assert agent.locate(o, {'target': 'the door', 'button': 'left'}) == {'button': 'left', 'x': 25, 'y': 10}
+assert FakeServer.body['priority'] == 0 and FakeServer.body['max_tokens'] == 12 and 'Find: the door' in str(FakeServer.body)
+qwen.VARIANT.update(act='pixel')
+
+# History: the screens of the last 3 s go between the fixed text and the question; the current one first and last.
+qwen.VARIANT.update(hist='last3')
+FakeServer.reply = 'Progress: 1\n{"tool":"skip","params":{}}'
+agent.think(o, 'ready', agent._view(5.0))
+kinds = [c['type'] for c in FakeServer.body['messages'][1]['content']]
+assert kinds == ['image_url', 'text', 'image_url', 'image_url', 'image_url', 'text', 'image_url'], kinds
+assert 'screens of the last 3 s' in FakeServer.body['messages'][1]['content'][5]['text']
+qwen.VARIANT.update(hist='text')
 print('qwen ok')

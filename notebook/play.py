@@ -6,7 +6,12 @@ from IPython.display import HTML, Image as Frame, display
 from gga.game import Game
 
 GAMES = ['asteroid_capitalist', 'blarglike', 'cavebots', 'off_line']
-PLAY_SECONDS = 120             # per game; in the competition a game runs for 10 minutes
+PLAY_SECONDS = 60              # per game and round; in the competition a game runs for 10 minutes
+# Test rounds: one factor changed at a time against the defaults (qwen.py's VARIANT), each on every game.
+ROUNDS = [('baseline', {}), ('act: element', {'act': 'element'}), ('act: keys', {'act': 'keys'}),
+          ('proto: why + json', {'proto': 'why'}), ('proto: line', {'proto': 'line'}), ('proto: text', {'proto': 'text'}),
+          ('hist: last 3 s', {'hist': 'last3'}), ('hist: last 12 s', {'hist': 'all'})]
+DEFAULT_VARIANT = dict(VARIANT)
 # Overfitting test: the same facts in other words. Note, mode and metric should come out the same; if they do
 # not, the agent depends on how a brief is phrased rather than on what it says. A run of its own: REWORD = True.
 REWORD = False
@@ -37,126 +42,148 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
     status = display(HTML(''), display_id=True)
     sheet = []
     log = open('/kaggle/working/replies.txt', 'w')   # every model reply, to read after the run
-    for name in GAMES:
-        game = Game(name, video_dir=f'/kaggle/working/video_{name}')
-        game.initialize({'minutes': PLAY_SECONDS / 60})
-        tools = game.tools()
-        first_reply = len(Agent.replies)
-        turns, refused, step_s, tools_used, keys = 0, [], [], Counter(), Counter()
-        while not game.is_terminal():
-            obs = game.get_observation()
-            if REWORD:
-                obs.info.update(REWORDED.get(name, {}))
-            began = time.time()
-            action = agent.step(obs, tools)
-            step_s.append(time.time() - began)
-            result = game.handle_tool(action.tool, action.params)
-            turns += 1
-            tools_used[('controller: ' if agent.controller else '') + action.tool] += 1
-            keys.update(agent.keys_of(action))   # every key pressed, by anyone
-            if not result['ok'] and not game.is_terminal():
-                refused.append(result.get('error'))
-            if turns % 5 == 0:
-                screen.update(Frame(data=obs.image, width=640))
-                status.update(HTML(f'{name}: {obs.elapsed_s:.0f} s, controller {"on" if agent.controller else "off"}, '
-                                   f'last event: <code>{agent.events[-1][1][:120] if agent.events else ""}</code>'))
-        game.stop()
-        score = game.get_score()   # local runs only: the game's own counter, normalized 0..1 like the leaderboard
-        replies = Agent.replies[first_reply:]
-        log.write(f'##### {name}\n')   # written first: an error in the measurements below must not lose it
-        for elapsed, event, reply, secs, tokens, role, together, prompt_tokens in replies:
-            log.write(f'=== {elapsed:.1f} s, {event} ({secs:.1f} s, {tokens} tokens, {together} at once)\n{reply}\n\n')
-        log.flush()
-        print('Events:', [(round(t, 1), e[:100]) for t, e in agent.events])
-        try:
-            writes = [r for r in replies if r[5] in ('writer', 'variant')]
-            # the main signal from now on: the best number read, scaled like the leaderboard (games.json reference;
-            # for a survival metric, the longest attempt)
-            sc = specs[name]['scoring']
-            best = agent.best_reading()
-            longest = max(agent.attempts + [obs.elapsed_s - agent.attempt_t])
-            value = longest if (agent.metric() or {}).get('direction') == 'survive' else best
-            floor = sc.get('floor', 0)
-            estimate = None if value is None else round(min(max((value - floor) / (sc['reference'] - floor), 0), 1), 3)
-            def median(values):
-                values = list(values)
-                return round(statistics.median(values), 1) if values else None
-            roles = {role: f"{sum(r[5] == role for r in replies)} calls, {median(r[3] for r in replies if r[5] == role)} s, "
-                           f"{median(r[4] for r in replies if r[5] == role)} tok out, "
-                           f"{median(r[7] for r in replies if r[5] == role and r[7])} tok in"
-                     for role in ('player', 'jeff', 'writer', 'variant', 'checker', 'analyst', 'planner')}
-            alone = median(r[3] for r in replies if r[5] == 'player' and r[6] == 1)
-            shared = median(r[3] for r in replies if r[5] == 'player' and r[6] > 1)
-            stuck = [(round(t), e[:60]) for t, e in agent.events if e.startswith('no progress')]
-            row = {
-                'game': name, 'reworded brief': REWORD and name in REWORDED, 'metric': specs[name]['scoring']['metric'], 'score': score,
-                'best reading': best, 'longest attempt s': round(longest), 'estimated score': estimate,
-                'skip share': round(tools_used['skip'] / max(turns, 1), 2), 'refused': len(refused), 'refusals': refused[:3],
-                'step max ms': round(max(step_s) * 1000),
-                'replies': len(replies), 'reply s median': round(statistics.median(r[3] for r in replies), 1) if replies else None,
-                'tokens median': statistics.median(r[4] for r in replies) if replies else None,
-                'controller writes/min': round(len(writes) / (PLAY_SECONDS / 60), 1),
-                'attempts': len(agent.attempts) + 1, 'attempt s': [round(a) for a in agent.attempts],
-                'restart → playing s': agent.restart_delays, 'no-progress wakes': stuck,
-                'library (id, from, what, status, read progress/min)': [
-                    (e['id'], e['parent'], e['desc'][:40], e['status'], round(agent.gain(e)))
-                    for e in agent.library],
-                'roles': roles, 'player s alone / with others': (alone, shared),
-                'jeff armed / calls / fired / expired': (agent.stats['jeff armed'], agent.stats['jeff calls'],
-                                                         agent.stats['jeff fired'], agent.stats['jeff expired']),
-                'skip share while writing': round(agent.stats['skips while writing'] / agent.stats['steps while writing'], 2)
-                if agent.stats['steps while writing'] else None,
-                'first scene change → first action s': agent.first_play_delay,
-                'start screen left after s': agent.left_start_t,
-                'A start exit, helper back-outs': (str(agent.start_exit)[:120], agent.stats['helper back-outs']),
-                'B layers (attempt s, gain/min)': {k: v for k, v in agent.layers.items()}, 'B layer chosen': agent.prefer or 'undecided',
-                'C idle share without controller': round(agent.stats['idle steps'] / max(agent.stats['steps without controller'], 1), 2),
-                'D constraints': agent.memory['constraints'],
-                'E frozen s, unstick runs, changed after': (agent.stats['frozen s'], agent.stats['unstick runs'],
-                                                            agent.stats['unstick changed the screen']),
-                'checker verdicts': dict(agent.verdicts),
-                'player replies dropped share': round(agent.stats['player replies dropped'] / agent.stats['player replies'], 2)
-                if agent.stats['player replies'] else None,
-                'idle share (skip, no controller, no sequence)': round(agent.stats['idle steps'] / max(agent.stats['steps'], 1), 2),
-                'keys used': dict(keys.most_common()),
-                'keys outside the control check': dict(agent.used_keys.most_common()),
-                'control keys used outside the check': (
-                    sum(any(k in agent.used_keys for k in keys) for _, keys in agent.probe_keys if keys),
-                    sum(1 for _, keys in agent.probe_keys if keys)),
-                'mode': agent.memory['mode'], 'metric (model)': agent.metric(),
-                'metric (games.json)': specs[name]['scoring'].get('metric') + ' / ' + specs[name]['scoring'].get('direction', ''),
-                'metric switches': agent.stats['metric switches'],
-                'game over by pixels / state / start screen': (agent.stats['game over by pixels'], agent.stats['game over by state'],
-                                                               agent.stats['game over by start screen']),
-                'game overs at s': [round(t) for t, e in agent.events if e.startswith('game over or next level')],
-                'state samples': agent.memory['states'][::max(1, len(agent.memory['states']) // 10)][:10],
-                'plan (reached/total)': (sum(g['done'] for g in agent.memory['plan']), len(agent.memory['plan'])),
-                'plan': [g['goal'][:60] for g in agent.memory['plan']],
-                'variant patch / full (calls, median s, median tok)': [
-                    (len(c), median(r[3] for r in c), median(r[4] for r in c)) for c in (
-                        [r for r in replies if r[5] == 'variant' and r[1].startswith('variant: P of')],
-                        [r for r in replies if r[5] == 'variant' and not r[1].startswith('variant: P of')])],
-                'modules (id, kind, status, s)': [(e['id'], e['kind'], e['status'], round(agent.runtime(e, obs.elapsed_s)))
-                                                  for e in agent.library if e.get('kind', 'controller') != 'controller'],
-                'disabled on purpose': DISABLE,
-                'diagnoses (s, module, why)': agent.diagnoses, 'patches': dict(agent.patches),
-                'danger share': round(agent.stats['danger ticks'] / agent.stats['module ticks'], 2)
-                if agent.stats['module ticks'] else None,
-                'round ends (level_end, no death)': agent.stats['game over by round end'],
-                'game over per min': round(len(agent.attempts) / max(obs.elapsed_s / 60, 1e-9), 2),
-                'controller share': round(sum(v for k, v in tools_used.items() if k.startswith('controller')) / max(turns, 1), 2),
-                'controller stops per min': round(len(agent.stops) / max(obs.elapsed_s / 60, 1e-9), 2),
-                'stop reasons': dict(Counter(f"{status}: {re.sub(r'[#0-9.]+', '#', reason)[:40]}"
-                                             for _, status, reason in agent.stops).most_common(8)),
-                'variants': dict(agent.variants), 'display box': agent.memory.get('display_box'),
-                'display ticks like a clock': agent.ticking,
-                'probes': agent.memory.get('probes'), 'note': agent.memory.get('note'),
-                'lessons': agent.memory.get('lessons'), 'actions': dict(tools_used),
-            }
-        except Exception as e:   # one game's measurements failing must not end the run
-            import traceback
-            row = {'game': name, 'error': traceback.format_exc()}
-        sheet.append(row)
-        print(json.dumps(row, indent=1, ensure_ascii=False, default=str))
+    for label, change in ROUNDS:
+        VARIANT.clear()
+        VARIANT.update(DEFAULT_VARIANT, **change)
+        log.write(f'##### round {label}\n')
+        for name in GAMES:
+            game = Game(name, video_dir=f'/kaggle/working/video_{name}')
+            game.initialize({'minutes': PLAY_SECONDS / 60})
+            tools = game.tools()
+            first_reply = len(Agent.replies)
+            turns, refused, step_s, tools_used, keys = 0, [], [], Counter(), Counter()
+            while not game.is_terminal():
+                obs = game.get_observation()
+                if REWORD:
+                    obs.info.update(REWORDED.get(name, {}))
+                began = time.time()
+                action = agent.step(obs, tools)
+                step_s.append(time.time() - began)
+                result = game.handle_tool(action.tool, action.params)
+                turns += 1
+                tools_used[('controller: ' if agent.controller else '') + action.tool] += 1
+                keys.update(agent.keys_of(action))   # every key pressed, by anyone
+                if not result['ok'] and not game.is_terminal():
+                    refused.append(result.get('error'))
+                if turns % 5 == 0:
+                    screen.update(Frame(data=obs.image, width=640))
+                    status.update(HTML(f'{name}: {obs.elapsed_s:.0f} s, controller {"on" if agent.controller else "off"}, '
+                                       f'last event: <code>{agent.events[-1][1][:120] if agent.events else ""}</code>'))
+            game.stop()
+            score = game.get_score()   # local runs only: the game's own counter, normalized 0..1 like the leaderboard
+            replies = Agent.replies[first_reply:]
+            log.write(f'##### {name}\n')   # written first: an error in the measurements below must not lose it
+            for elapsed, event, reply, secs, tokens, role, together, prompt_tokens in replies:
+                log.write(f'=== {elapsed:.1f} s, {event} ({secs:.1f} s, {tokens} tokens, {together} at once)\n{reply}\n\n')
+            log.flush()
+            print('Events:', [(round(t, 1), e[:100]) for t, e in agent.events])
+            try:
+                writes = [r for r in replies if r[5] in ('writer', 'variant')]
+                # the main signal from now on: the best number read, scaled like the leaderboard (games.json reference;
+                # for a survival metric, the longest attempt)
+                sc = specs[name]['scoring']
+                best = agent.best_reading()
+                longest = max(agent.attempts + [obs.elapsed_s - agent.attempt_t])
+                value = longest if (agent.metric() or {}).get('direction') == 'survive' else best
+                floor = sc.get('floor', 0)
+                estimate = None if value is None else round(min(max((value - floor) / (sc['reference'] - floor), 0), 1), 3)
+                def median(values):
+                    values = list(values)
+                    return round(statistics.median(values), 1) if values else None
+                roles = {role: f"{sum(r[5] == role for r in replies)} calls, {median(r[3] for r in replies if r[5] == role)} s, "
+                               f"{median(r[4] for r in replies if r[5] == role)} tok out, "
+                               f"{median(r[7] for r in replies if r[5] == role and r[7])} tok in"
+                         for role in ('player', 'jeff', 'locate', 'writer', 'variant', 'checker', 'analyst', 'planner')}
+                alone = median(r[3] for r in replies if r[5] == 'player' and r[6] == 1)
+                shared = median(r[3] for r in replies if r[5] == 'player' and r[6] > 1)
+                stuck = [(round(t), e[:60]) for t, e in agent.events if e.startswith('no progress')]
+                row = {
+                    'round': label, 'game': name, 'reworded brief': REWORD and name in REWORDED,
+                'reply failures': sum(e.startswith('your last reply failed') for _, e in agent.events), 'metric': specs[name]['scoring']['metric'], 'score': score,
+                    'best reading': best, 'longest attempt s': round(longest), 'estimated score': estimate,
+                    'skip share': round(tools_used['skip'] / max(turns, 1), 2), 'refused': len(refused), 'refusals': refused[:3],
+                    'step max ms': round(max(step_s) * 1000),
+                    'replies': len(replies), 'reply s median': round(statistics.median(r[3] for r in replies), 1) if replies else None,
+                    'tokens median': statistics.median(r[4] for r in replies) if replies else None,
+                    'controller writes/min': round(len(writes) / (PLAY_SECONDS / 60), 1),
+                    'attempts': len(agent.attempts) + 1, 'attempt s': [round(a) for a in agent.attempts],
+                    'restart → playing s': agent.restart_delays, 'no-progress wakes': stuck,
+                    'library (id, from, what, status, read progress/min)': [
+                        (e['id'], e['parent'], e['desc'][:40], e['status'], round(agent.gain(e)))
+                        for e in agent.library],
+                    'roles': roles, 'player s alone / with others': (alone, shared),
+                    'jeff armed / calls / fired / expired': (agent.stats['jeff armed'], agent.stats['jeff calls'],
+                                                             agent.stats['jeff fired'], agent.stats['jeff expired']),
+                    'skip share while writing': round(agent.stats['skips while writing'] / agent.stats['steps while writing'], 2)
+                    if agent.stats['steps while writing'] else None,
+                    'first scene change → first action s': agent.first_play_delay,
+                    'start screen left after s': agent.left_start_t,
+                    'A start exit, helper back-outs': (str(agent.start_exit)[:120], agent.stats['helper back-outs']),
+                    'B layers (attempt s, gain/min)': {k: v for k, v in agent.layers.items()}, 'B layer chosen': agent.prefer or 'undecided',
+                    'C idle share without controller': round(agent.stats['idle steps'] / max(agent.stats['steps without controller'], 1), 2),
+                    'D constraints': agent.memory['constraints'],
+                    'E frozen s, unstick runs, changed after': (agent.stats['frozen s'], agent.stats['unstick runs'],
+                                                                agent.stats['unstick changed the screen']),
+                    'checker verdicts': dict(agent.verdicts),
+                    'player replies dropped share': round(agent.stats['player replies dropped'] / agent.stats['player replies'], 2)
+                    if agent.stats['player replies'] else None,
+                    'idle share (skip, no controller, no sequence)': round(agent.stats['idle steps'] / max(agent.stats['steps'], 1), 2),
+                    'keys used': dict(keys.most_common()),
+                    'keys outside the control check': dict(agent.used_keys.most_common()),
+                    'control keys used outside the check': (
+                        sum(any(k in agent.used_keys for k in keys) for _, keys in agent.probe_keys if keys),
+                        sum(1 for _, keys in agent.probe_keys if keys)),
+                    'mode': agent.memory['mode'], 'metric (model)': agent.metric(),
+                    'metric (games.json)': specs[name]['scoring'].get('metric') + ' / ' + specs[name]['scoring'].get('direction', ''),
+                    'metric switches': agent.stats['metric switches'],
+                    'game over by pixels / state / start screen': (agent.stats['game over by pixels'], agent.stats['game over by state'],
+                                                                   agent.stats['game over by start screen']),
+                    'game overs at s': [round(t) for t, e in agent.events if e.startswith('game over or next level')],
+                    'state samples': agent.memory['states'][::max(1, len(agent.memory['states']) // 10)][:10],
+                    'plan (reached/total)': (sum(g['done'] for g in agent.memory['plan']), len(agent.memory['plan'])),
+                    'plan': [g['goal'][:60] for g in agent.memory['plan']],
+                    'variant patch / full (calls, median s, median tok)': [
+                        (len(c), median(r[3] for r in c), median(r[4] for r in c)) for c in (
+                            [r for r in replies if r[5] == 'variant' and r[1].startswith('variant: P of')],
+                            [r for r in replies if r[5] == 'variant' and not r[1].startswith('variant: P of')])],
+                    'modules (id, kind, status, s)': [(e['id'], e['kind'], e['status'], round(agent.runtime(e, obs.elapsed_s)))
+                                                      for e in agent.library if e.get('kind', 'controller') != 'controller'],
+                    'disabled on purpose': DISABLE,
+                    'diagnoses (s, module, why)': agent.diagnoses, 'patches': dict(agent.patches),
+                    'danger share': round(agent.stats['danger ticks'] / agent.stats['module ticks'], 2)
+                    if agent.stats['module ticks'] else None,
+                    'round ends (level_end, no death)': agent.stats['game over by round end'],
+                    'game over per min': round(len(agent.attempts) / max(obs.elapsed_s / 60, 1e-9), 2),
+                    'controller share': round(sum(v for k, v in tools_used.items() if k.startswith('controller')) / max(turns, 1), 2),
+                    'controller stops per min': round(len(agent.stops) / max(obs.elapsed_s / 60, 1e-9), 2),
+                    'stop reasons': dict(Counter(f"{status}: {re.sub(r'[#0-9.]+', '#', reason)[:40]}"
+                                                 for _, status, reason in agent.stops).most_common(8)),
+                    'variants': dict(agent.variants), 'display box': agent.memory.get('display_box'),
+                    'display ticks like a clock': agent.ticking,
+                    'probes': agent.memory.get('probes'), 'note': agent.memory.get('note'),
+                    'lessons': agent.memory.get('lessons'), 'actions': dict(tools_used),
+                }
+            except Exception as e:   # one game's measurements failing must not end the run
+                import traceback
+                row = {'round': label, 'game': name, 'error': traceback.format_exc()}
+            sheet.append(row)
+            print(json.dumps(row, indent=1, ensure_ascii=False, default=str))
     log.close()
     json.dump(sheet, open('/kaggle/working/sheet.json', 'w'), indent=1, ensure_ascii=False, default=str)
+    VARIANT.clear()
+    VARIANT.update(DEFAULT_VARIANT)   # the submission plays the defaults
+    # One line per round: mean estimated score over the games, format failures, refused actions, the player's speed.
+    summary = []
+    for label, _ in ROUNDS:
+        rows = [r for r in sheet if r.get('round') == label and 'error' not in r]
+        scores = [r['estimated score'] for r in rows if r['estimated score'] is not None]
+        player = [r['roles']['player'] for r in rows]
+        summary.append({'round': label, 'games': len(rows),
+                        'mean estimated score': round(sum(scores) / len(scores), 3) if scores else None,
+                        'per game': {r['game']: r['estimated score'] for r in rows},
+                        'reply failures': sum(r['reply failures'] for r in rows),
+                        'refused actions': sum(r['refused'] for r in rows),
+                        'player (calls, s, tok out, tok in)': player,
+                        'jeff armed / calls / fired / expired': [r['jeff armed / calls / fired / expired'] for r in rows]})
+    print(json.dumps(summary, indent=1, ensure_ascii=False))
+    json.dump(summary, open('/kaggle/working/variants.json', 'w'), indent=1, ensure_ascii=False, default=str)

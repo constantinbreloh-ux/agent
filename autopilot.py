@@ -16,6 +16,8 @@ whether play is stuck.
 - jeff     (one at a time, beside the player): the player may arm an action with a condition (WHEN); Jeff looks at
            the newest screen and says yes or no, and on yes the conductor plays it. It is dropped after JEFF_S or
            on a change of situation. Conditions that pixels can decide belong in a controller instead.
+           A controller may also hand Jeff up to JEFF_ASK_MAX yes/no questions (ASK = {...}): Jeff answers them in
+           turn while it plays, into mem["jeff"], so control() decides with pixels and Jeff's last answers.
 At most MAX_BACKGROUND background calls run at once; the player runs beside them.
 
 Without a model, about once a second, the conductor measures image signals: new screen content against
@@ -95,6 +97,7 @@ TICKING = 8                # a display that changed in this many of the last 10 
 NOTE_RECHECK_S = 20        # the analyst revises the note once at this game time
 MAX_BACKGROUND = 2         # background model calls at once
 JEFF_S = 10                # an armed action waits this long for its condition, then the player is asked again
+JEFF_ASK_MAX = 3           # yes/no questions a controller may hand Jeff (its ASK dict); Jeff answers them in turn
 XY = {'x', 'y', 'x2', 'y2'}
 GRID = 1000                # the model's coordinates: 0-999 over the screen, in actions and controllers alike
 
@@ -343,6 +346,7 @@ class Agent:
         self.memory['numbers'] = []                    # (game time, number) read for the current metric, by anyone
         self.last_input_t, self.program_left = -1.0, 0.0
         self.armed = None                     # {when, action, until, epoch, jeff: future}: an action Jeff watches for
+        self.sense = None                     # {entry, name, t, future}: Jeff's current answer for a controller's ASK
 
     def _view(self, t, **extra):
         """A snapshot for a model role: copies, so threads never see memory change under them."""
@@ -426,6 +430,8 @@ class Agent:
             action = self._probe(t, image)
         elif action is None and self.queue and t >= self.queue_t:
             action, self.queue_t = self.queue.pop(0), t + REPLAY_GAP_S
+        if self.controller and self.entry.get('ask'):
+            self._sense(obs, t)
         if action is None and self.controller:
             action = self._run_controller(t, image)
         if action is None and self.armed:
@@ -753,6 +759,24 @@ class Agent:
 
     # --- the player's decisions ---
 
+    def _sense(self, obs, t):
+        """Jeff as the running controller's sensor: its ASK questions in turn, one call at a time, the answers in
+        mem["jeff"] (True/False) and their screen's game time in mem["jeff_t"], for control() to read."""
+        s, e = self.sense, self.entry
+        if s and s['entry'] is e and s['future'].done():
+            try:
+                self.controller_mem.setdefault('jeff', {})[s['name']] = bool(s['future'].result())
+                self.controller_mem.setdefault('jeff_t', {})[s['name']] = s['t']
+            except Exception as err:
+                self.events.append((t, f'jeff failed: {err!r}'))
+        if s and not s['future'].done():
+            return   # one call at a time; a stale controller's call just finishes unread
+        names = list(e['ask'])
+        name = names[(names.index(s['name']) + 1) % len(names)] if s and s['entry'] is e else names[0]
+        self.sense = {'entry': e, 'name': name, 't': t,
+                      'future': self.jeff_pool.submit(self.trigger, obs, e['ask'][name])}
+        self.stats['jeff sensor calls'] += 1
+
     def _watch(self, obs, t, image):
         """Jeff's turn: play the armed action once Jeff sees its condition; drop it when it is stale."""
         a = self.armed
@@ -844,6 +868,9 @@ class Agent:
         try:
             exec(code, namespace)   # trusted: only our own model writes this code
             entry['fn'] = namespace[ENTRY_FN[kind]]
+            ask = namespace.get('ASK')
+            if kind == 'controller' and isinstance(ask, dict) and ask:
+                entry['ask'] = {str(k): str(v)[:200] for k, v in list(ask.items())[:JEFF_ASK_MAX]}
         except Exception as e:
             entry['status'], entry['reason'] = 'crashed', repr(e)
             raise
@@ -913,6 +940,7 @@ class Agent:
         if entry.get('kind') == 'modules':   # every start gives switched-off modules a fresh chance
             entry['fn'] = ModuleSet({kind: self.library[i - 1] for kind, i in entry['parts'].items()}, self.disabled)
         self.controller, self.entry, self.controller_mem = entry['fn'], entry, {}
+        self.armed, self.sense = None, None   # a controller takes over from an armed action and starts sensing anew
         self._bump()
         self.play_scenes.add(self.scene_id)
         self.controller_start = self.controller_t = entry['since'] = t

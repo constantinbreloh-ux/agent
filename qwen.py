@@ -31,29 +31,83 @@ Shift, Escape. Every reply except skip replaces what is still playing.
     a timed program of up to 200 steps that plays while you think. Each step holds exactly its keys and
     buttons (all else is released) for duration_ms; x, y are optional. The last step stays held.'''
 
-PLAYER = f'''You play a real-time browser game from screenshots, as the fast player of a team. The game keeps
+# Test variants (play.py switches them between test rounds; the submission plays the defaults):
+#   act   what one action can say:  pixel (x, y on the grid), element (click a named thing, a locate call finds it),
+#         keys (keyboard only)
+#   proto how the reply wraps it:   json, why (one line of reasoning, then json), line (ACTION: commands),
+#         text (one plain English sentence)
+#   hist  what the player sees of the past: text (the note and its last 6 replies), last3 (+ the screens of the last
+#         3 s), all (+ every screen of the last 12 s, and its last 20 replies)
+VARIANT = {'act': 'pixel', 'proto': 'json', 'hist': 'text'}
+
+MOUSE_TOOL = re.compile(r'\{"tool":"(click|move|drag|scroll)"')
+TOOLS_KEYS = ('\n'.join(line for line in TOOLS.splitlines() if not MOUSE_TOOL.match(line))
+              + '\nThis round you play with the keyboard only: no mouse tools, no buttons or x, y in sequence steps.')
+TOOLS_ELEMENT = (TOOLS.replace('{"tool":"click","params":{"x":500,"y":500}}                     click;',
+                               '{"tool":"click","params":{"target":"the PLAY button"}}   click on what you name (a helper finds it);')
+                 .replace('{"tool":"move","params":{"x":500,"y":500}}                      move the pointer',
+                          '{"tool":"move","params":{"target":"the red enemy ship"}}   move the pointer onto what you name,'))
+COMMANDS = '''Commands. Coordinates are on a 0-999 grid over the screen (x: left to right, y: top to bottom); times in ms.
+press KEY [MS]        tap a key, held MS ms (default 100). KEY: a character or ArrowLeft, Space, Enter, Shift, Escape
+hold KEY+KEY [MS]     hold keys together for MS ms (default 500), then release
+click X Y             left click; rclick X Y for a right click
+move X Y              move the pointer without clicking (aiming, hovering)
+drag X1 Y1 X2 Y2      press, move, release
+wait MS               do nothing
+Commands joined with ; play one after another while you think, e.g. hold ArrowRight 500; press Space'''
+WHEN_EXAMPLES = [   # condition, then the action as json, as commands and as a sentence
+    ('the player stands at the edge of the platform', '{"tool":"press_key","params":{"key":"Space"}}', 'press Space',
+     'I press Space'),
+    ('the money shown is at least the price of the next upgrade', '{"tool":"click","params":{"x":850,"y":200}}',
+     'click 850 200', 'I click at 850, 200'),
+    ('the flower is on the tile right of the player', '{"tool":"press_key","params":{"key":"ArrowRight"}}',
+     'press ArrowRight', 'I press ArrowRight'),
+    ('an enemy ship is straight above the player', '{"tool":"press_key","params":{"key":"Space"}}', 'press Space',
+     'I press Space'),
+    ('the gap in the wall is in front of the bird', '{"tool":"press_key","params":{"key":"Space"}}', 'press Space',
+     'I press Space'),
+]
+
+
+def player_prompt(v=None):
+    v = v or VARIANT
+    tools = {'line': COMMANDS, 'text': COMMANDS + '\nSay them in a sentence with the same verbs.'}.get(
+        v['proto'], {'keys': TOOLS_KEYS, 'element': TOOLS_ELEMENT}.get(v['act'], TOOLS))
+    action, form = {'line': ('ACTION: <commands>', 2), 'text': ('one plain English sentence saying what you do, e.g. '
+                                                                'I hold ArrowRight for 500 ms, then press Space.', 3)
+                    }.get(v['proto'], ('one action as JSON on one line, from the tools above', 1))
+    examples = []
+    for condition, *forms in WHEN_EXAMPLES:
+        if v['act'] == 'keys' and 'click' in forms[0]:
+            continue
+        example = forms[form - 1]
+        if v['act'] == 'element' and 'click' in example:
+            example = '{"tool":"click","params":{"target":"the BUY button of the next upgrade"}}'
+        examples.append(f'                   WHEN: {condition} | {example}')
+    reply = ('Your reply is these lines and nothing else: no explanation, no reasoning, no text before or after them.'
+             if v['proto'] != 'why' else
+             'Your reply is these lines and nothing else.\nWhy: <one short line: what the screen shows and why your '
+             'next move fits it>')
+    examples = '\n'.join(examples)
+    return f'''You play a real-time browser game from screenshots, as the fast player of a team. The game keeps
 running while you think: answer quickly and keep the game moving.
 
-{TOOLS}
+{tools}
 
-Your reply is these lines and nothing else: no explanation, no reasoning, no text before or after them.
+{reply}
 Progress: <just the number of the current metric (below) on this screen, e.g. 120; or unknown>
 State: <what this screen shows: menu, playing, paused, game_over, level_end or loading>
   (a screen with a result but no "game over" - "you earned", "level complete", a score summary - is level_end:
   the round ended, nobody died; so is a menu that shows the result of the run just played)
 Note: <only if a line of the game note is wrong: the corrected line, e.g. "Progress display: 0,930,999,999">
 Then exactly one of:
-- one action as JSON on one line, from the tools above
-- WHEN: <condition> | <one action as JSON>
+- {action}
+- WHEN: <condition> | <one action in the same form>
                    a conditional action: it is kept ready and played the moment the screen shows the condition
                    (a watcher looks every few hundred ms, for up to 10 s). Use it whenever the right moment
                    matters: a too early or too late action fails while the right one at the right time scores.
                    Examples, one per kind of game:
-                   WHEN: the player stands at the edge of the platform | {{"tool":"press_key","params":{{"key":"Space"}}}}
-                   WHEN: the money shown is at least the price of the next upgrade | {{"tool":"click","params":{{"x":850,"y":200}}}}
-                   WHEN: the flower is on the tile right of the player | {{"tool":"press_key","params":{{"key":"ArrowRight"}}}}
-                   WHEN: an enemy ship is straight above the player | {{"tool":"press_key","params":{{"key":"Space"}}}}
-                   WHEN: the gap in the wall is in front of the bird | {{"tool":"press_key","params":{{"key":"Space"}}}}
+{examples}
 - KEEP             while a controller plays and works
 - REUSE #<id>      restart a controller from the library
 - WRITE: <goal>    a writer writes a controller for this goal (what it should find on screen and what it
@@ -66,6 +120,7 @@ input while a move still plays. Then look again before more.
 Prefer a sequence for fixed routes and menu paths. If a menu or game-over screen shows, start the game the
 way the brief or the screen says. If something did not help, try something different. Never repeat what
 the library lists as failed.'''
+
 
 CONTROLLER = '''A controller is Python code that plays every 200 ms from the screen:
 ```python
@@ -83,6 +138,11 @@ Rules:
 - The first line is "# skill: <one line>"; it is the only comment. No other comments, docstrings or blank lines.
 - The second line is P = {...} on one line: every color, threshold, distance, speed and key the code uses.
   The code reads them from P and has no other such numbers, so a teammate can tune it by changing P alone.
+- Optionally a third line ASK = {...} on one line: up to 3 yes/no questions about the screen that pixels cannot
+  answer well, e.g. ASK = {"danger": "is an enemy shot about to hit the player?", "lined_up": "is an enemy
+  straight in front of the gun?"}. A watcher answers them in turn while the controller plays (each answer is a few
+  hundred ms old); read mem.get("jeff", {}).get("danger"): True, False, or None before the first answer. Decide
+  with pixels every call and with these answers where they help: dodge while danger, fire while lined_up.
 - Use the coordinates from frame as they are: frame already is the grid, never rescale them.
 - Act on what you detect: aim at the targets you found, move away from the threats you found.
 - Serve what counts in this game (the game note): survive, score, go fast or get far.
@@ -205,6 +265,9 @@ before it, oldest first; the last image is now. Reply in two lines:
 Lesson: <what ended the run - a death, or the round or level simply ending - and what would score more next time>
 Cause: hit by danger, overwhelmed / too slow progress, round ended, or other'''
 
+LOCATE = '''Find the named thing on the screenshot. Reply with its centre as x,y on a 0-999 grid (x: left to right,
+y: top to bottom), e.g. 412,230, and nothing else.'''
+
 JEFF = '''You watch a real-time browser game for a teammate who holds an action ready. Look at the screenshot and
 answer with one word, Yes or No: does it show the condition below right now?'''
 
@@ -217,21 +280,108 @@ def parse(reply, width, height):
     write = re.search(r'^\s*WRITE:\s*(.+)$', reply, re.M)
     if write:
         return {'write': write.group(1).strip()}
-    when = re.search(r'^\s*WHEN:\s*(.+?)\s*\|\s*(\{.*)$', reply, re.M)
+    when = re.search(r'^\s*WHEN:\s*(.+?)\s*\|\s*(.+)$', reply, re.M)
     if when:
-        choice = action_json(when.group(2))
+        choice = action_of(when.group(2), VARIANT['proto'])
         return {'when': when.group(1)[:200], 'tool': choice['tool'],
                 'params': to_pixels(choice.get('params') or {}, width, height)}
-    start = reply.find('{')
-    if start < 0:
+    try:
+        choice = action_of(reply, VARIANT['proto'])
+    except ValueError:
         reuse = re.search(r'\bREUSE\s*#?(\d+)', reply)
         if reuse:
             return {'reuse': int(reuse.group(1))}
         if re.search(r'\bKEEP\b', reply):
             return {'keep': True}
-        raise ValueError('reply had no JSON action, KEEP, REUSE or WRITE')
-    choice = action_json(reply[start:])
-    return {'tool': choice['tool'], 'params': to_pixels(choice.get('params') or {}, width, height)}
+        raise
+    params = choice.get('params') or {}
+    if choice['tool'] in ('write', 'keep', 'reuse'):   # run 31: the player wrote WRITE as a JSON tool, 69 times
+        return ({'write': str(params.get('goal') or params.get('text') or '')} if choice['tool'] == 'write'
+                else {'keep': True} if choice['tool'] == 'keep' else {'reuse': int(params.get('id', 0))})
+    return {'tool': choice['tool'], 'params': to_pixels(params, width, height)}
+
+
+VERBS = r'press|tap|hold|rclick|click|move|drag|wait'
+KEY_NAMES = {'up': 'ArrowUp', 'down': 'ArrowDown', 'left': 'ArrowLeft', 'right': 'ArrowRight', 'space': 'Space',
+             'enter': 'Enter', 'return': 'Enter', 'esc': 'Escape', 'escape': 'Escape', 'shift': 'Shift',
+             'ctrl': 'Control', 'control': 'Control', 'tab': 'Tab', 'backspace': 'Backspace',
+             **{f'arrow{d}': f'Arrow{d.title()}' for d in ('up', 'down', 'left', 'right')}}
+
+
+def key_name(word):
+    word = word.strip('\'".,!')
+    return KEY_NAMES.get(word.lower(), word)
+
+
+def action_of(text, proto):
+    """One action dict (grid coordinates) from text written in the reply form `proto`. ValueError if none."""
+    if proto in ('json', 'why'):
+        start = text.find('{')
+        if start < 0:
+            raise ValueError('reply had no JSON action, KEEP, REUSE or WRITE')
+        return action_json(text[start:])
+    if proto == 'line':
+        found = re.search(rf'^\s*(?:ACTION:\s*)?((?:{VERBS})\b.*)$', text, re.M | re.I)
+        if not found:
+            raise ValueError('reply had no ACTION line, KEEP, REUSE or WRITE')
+        return commands(found.group(1))
+    words = ' '.join(line for line in text.splitlines() if not re.match(r'\s*(Progress|State|Note|Why)\s*:', line))
+    said = sentence_commands(words)
+    if not said:
+        raise ValueError('the sentence names no action (press, hold, click, move, drag or wait)')
+    return commands(said)
+
+
+def sentence_commands(text):
+    """'I hold ArrowRight for 500 ms, then press Space.' -> 'hold ArrowRight 500; press Space', the line form."""
+    # shortcut: a few patterns, not language understanding; the test measures how often they suffice
+    out = []
+    for clause in re.split(rf'\bthen\b|;|\band\b(?=\s+(?:{VERBS}|right[- ]click))', text, flags=re.I):
+        found = re.search(rf'\b(right[- ]click|{VERBS})\w*\b(.*)', clause, re.I)
+        if not found:
+            continue
+        verb = 'rclick' if found.group(1).lower().startswith('right') else found.group(1).lower()
+        nums = re.findall(r'\d+', found.group(2))
+        if verb in ('press', 'tap', 'hold'):
+            keys = [key_name(w) for w in re.findall(r"[A-Za-z0-9']+", found.group(2))
+                    if w.lower() in KEY_NAMES or (len(w.strip("'")) == 1 and not w.isdigit())]
+            out.append(f"{verb} {'+'.join(keys)} {' '.join(nums[:1])}".strip())
+        else:
+            out.append(' '.join([verb, *nums]))
+    return '; '.join(out)
+
+
+def commands(text):
+    """'press Space; hold ArrowRight+Space 500; click 412 230' -> one sequence action in grid coordinates."""
+    steps = []
+    for cmd in filter(None, (c.strip() for c in text.split(';'))):
+        verb, *args = cmd.split()
+        nums = [int(float(a)) for a in args if re.fullmatch(r'-?\d+(?:\.\d+)?', a)]
+        words = [a for a in args if not re.fullmatch(r'-?\d+(?:\.\d+)?', a)]
+        try:
+            v = verb.lower()
+            if v in ('press', 'tap'):
+                steps += [{'keys': [key_name(words[0])], 'duration_ms': nums[0] if nums else 100}, {'duration_ms': 50}]
+            elif v == 'hold':
+                steps.append({'keys': [key_name(k) for k in words[0].split('+')], 'duration_ms': nums[0] if nums else 500})
+            elif v in ('click', 'rclick'):
+                steps += [{'buttons': ['left' if v == 'click' else 'right'], 'x': nums[0], 'y': nums[1], 'duration_ms': 100},
+                          {'x': nums[0], 'y': nums[1], 'duration_ms': 50}]
+            elif v == 'move':
+                steps.append({'x': nums[0], 'y': nums[1], 'duration_ms': 100})
+            elif v == 'drag':
+                steps += [{'buttons': ['left'], 'x': nums[0], 'y': nums[1], 'duration_ms': 100},
+                          {'buttons': ['left'], 'x': nums[2], 'y': nums[3], 'duration_ms': 300}]
+            elif v == 'wait':
+                steps.append({'duration_ms': nums[0] if nums else 500})
+            else:
+                raise ValueError
+        except (ValueError, IndexError):
+            raise ValueError(f'not a command: {cmd[:60]}') from None
+    if not steps:
+        raise ValueError('no command')
+    steps.append({'duration_ms': 50})   # the last step of a sequence stays held: end with everything released
+    return {'tool': 'sequence', 'params': {'steps': [{'keys': [], 'buttons': [], **st} for st in steps]}}
 
 
 def action_json(text):
@@ -367,7 +517,7 @@ class Agent(AutoPilot):
         began = time.time()
         try:
             reply, tokens, prompt_tokens = chat([{'role': 'system', 'content': system}, {'role': 'user', 'content': content}],
-                                 max_tokens, priority=0 if role in ('player', 'jeff') else 1)   # play goes first
+                                 max_tokens, priority=0 if role in ('player', 'jeff', 'locate') else 1)   # play goes first
         finally:
             with Agent.lock:
                 Agent.in_flight -= 1
@@ -424,12 +574,24 @@ class Agent(AutoPilot):
                 + f"Controller library:\n{view['library']}\n"
                 + (f"The writer is writing: {view['writing']}\n" if view['writing'] else '')
                 + self.plan_text(view)
-                + "Your recent replies, oldest first:\n" + ('\n'.join(view['log'][-6:]) or 'none') + '\nYour reply:')
-        # 1000: no real cap on the reply, only a guard against a greedy loop running to the 85 s timeout
-        reply = self.ask(obs, 'player', event, PLAYER, text, 1000, lead=self.context(obs, view))
+                + "Your recent replies, oldest first:\n"
+                + ('\n'.join(view['log'][-20 if VARIANT['hist'] == 'all' else -6:]) or 'none') + '\n')
+        older = {'last3': view['frames'][-3:], 'all': view['frames']}.get(VARIANT['hist'], [])
+        if older:
+            text += f'Before your reply come the screens of the last {len(older)} s, one per second, oldest first.\n'
+        # 300, from run 31 (no cap): every reply outside long sequences fit (max 189 tokens); a sequence step costs
+        # ~27 tokens, so a cut sequence keeps ~10 steps, the 5 moves + pauses a turn-based game plays (TURN_MOVES).
+        # Latency ~0.42 s + 4.4 ms per token: at most ~1.7 s.
+        reply = self.ask(obs, 'player', event, player_prompt(), text + 'Your reply:', 300, older,
+                         lead=self.context(obs, view))
         progress = re.search(r'^\s*Progress:\s*(.+)$', reply, re.M)
         fix = re.search(r'^\s*Note:\s*(.+)$', reply, re.M)
         decision = parse(reply, obs.info['width'], obs.info['height'])
+        if VARIANT['act'] == 'keys' and (decision.get('tool') in ('click', 'move', 'drag', 'scroll') or any(
+                st.get('buttons') or 'x' in st for st in (decision.get('params') or {}).get('steps') or [])):
+            raise ValueError('this round is keys only: no click, move, drag, scroll, buttons or x, y')
+        if (decision.get('params') or {}).get('target'):   # element test: a locate call turns the name into x, y
+            decision['params'] = self.locate(obs, decision['params'])
         decision['updates'] = {
             'state': state_of(reply),
             'log': f'[{event[:60]}] ' + ' '.join(' '.join(line for line in reply.splitlines()   # these are kept apart
@@ -439,6 +601,15 @@ class Agent(AutoPilot):
             'display_box': fix and display_box(fix.group(0)),
         }
         return decision
+
+    def locate(self, obs, params):
+        target = str(params.pop('target'))
+        reply = self.ask(obs, 'locate', target[:60], LOCATE, f'Find: {target}\nAnswer:', 12)
+        found = re.search(r'(\d+)\D+(\d+)', reply)
+        if not found:
+            raise ValueError(f'could not find on the screen: {target[:60]}')
+        return to_pixels({**params, 'x': int(found.group(1)), 'y': int(found.group(2))},
+                         obs.info['width'], obs.info['height'])
 
     def trigger(self, obs, condition):
         # shortcut: a plain Yes/No token; read logprobs for a tunable threshold once replays show false yeses

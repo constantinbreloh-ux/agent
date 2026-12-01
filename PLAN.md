@@ -119,3 +119,20 @@ kam nie vor. Danach:
 3. `WHEN:` steht als zweite Option direkt nach der Aktion, mit einem Beispiel pro Spieltyp.
 4. Jede Anfrage: aktuelles Bild zuerst und zuletzt, ältere Bilder einmal dazwischen. Kostet doppelte Bild-Tokens
    und den Prefix-Cache nach dem System-Prompt; im nächsten Lauf an Antwortzeit und Prompt-Tokens pro Rolle messen.
+
+## Lauf 31 und danach: Token-Grenze, Jeff als Sensor, Testvarianten
+
+Lauf 31: keine Formatfehler mehr (79 → 0), Jeff 6 Aufrufe à 0,2 s, 1× ausgelöst; doppeltes Bild ≈ +700 Prompt-Tokens
+bei gleicher Antwortzeit. off_line litt unter `{"tool": "write", ...}` als JSON (69×) → wird jetzt wie `WRITE:` gelesen.
+- Spieler `max_tokens` 300, aus Lauf 31 abgelesen: alle Antworten außer langen Sequenzen passen (max 189), ein
+  Sequenz-Schritt kostet ~27 Tokens, Latenz ≈ 0,42 s + 4,4 ms/Token → höchstens ~1,7 s.
+- Jeff als Sensor: ein Controller kann `ASK = {"name": "<Ja/Nein-Frage>"}` (≤ 3) definieren; Jeff beantwortet die
+  Fragen reihum, solange er spielt, in `mem["jeff"]` (und `mem["jeff_t"]`: Spielzeit des Bildes). Der Controller
+  entscheidet weiter jeden Takt mit Pixeln und nutzt Jeffs letzte Antworten, z. B. ausweichen bei danger, schießen bei
+  lined_up.
+- Testvarianten (`VARIANT` in `qwen.py`, die Abgabe spielt die Standardwerte): Aktions-Schnittstelle pixel / element
+  (Qwen lokalisiert den Namen, Rolle `locate`) / keys; Ausgabeprotokoll json / why (Begründung + json) / line
+  (`ACTION: press Space; click 412 230`) / text (freier Satz, einfache Muster); Verlauf text (Notiz + letzte 6 Antworten)
+  / last3 (+ Bilder der letzten 3 s) / all (+ Bilder der letzten 12 s, letzte 20 Antworten). `notebook/play.py` spielt
+  8 Runden (Basis + je ein Faktor) auf allen 4 Spielen à 60 s und schreibt `variants.json`. Ein Lauf pro Variante:
+  Unterschiede zwischen Runden sind Hinweise, keine Belege.
