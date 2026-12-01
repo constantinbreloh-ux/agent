@@ -154,3 +154,12 @@ Danach: `line` ist Standard; Satz-Parser nimmt nur die Tasten direkt nach dem Ve
 gültig); jeder Controller muss `ASK` (≥ 1 Frage) haben und `mem["jeff"]` lesen (`JEFF_REQUIRED`), sonst bekommt der
 Schreiber einen zweiten Versuch mit dem Hinweis, und der Dirigent lädt ihn nicht. Lauf 33: 4 Runden à 120 s
 (json, line, element + json, text).
+
+## Lauf 33: Kernel-Absturz nach 11 von 16 Spielen
+
+Der Notebook-Kernel starb ohne Meldung während off_line in Runde 3 (vermutlich Speicher; ~40 s nach einem neuen
+Controller; nicht belegt). Aus dem Log: json 0,022 (171× `{"tool":"REUSE #2"}` abgelehnt), line 0,049 (73×
+`hold MouseLeft+…` abgelehnt), element + json 0,060 (3 Spiele). Jeff-Pflicht griff: 0 Controller abgelehnt,
+270–420 Sensor-Aufrufe pro Runde. Danach: REUSE/WRITE/KEEP in jeder Schreibweise als JSON-Tool, `MouseLeft`/
+`MouseRight` als Maustaste in `line`, `sheet.json` nach jedem Spiel, Notebook-Speicher alle 30 s ins Log.
+Lauf 34: nur die beiden besten, line und element + json, à 120 s.

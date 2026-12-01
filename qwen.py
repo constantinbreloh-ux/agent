@@ -49,7 +49,8 @@ TOOLS_ELEMENT = (TOOLS.replace('{"tool":"click","params":{"x":500,"y":500}}     
                           '{"tool":"move","params":{"target":"the red enemy ship"}}   move the pointer onto what you name,'))
 COMMANDS = '''Commands. Coordinates are on a 0-999 grid over the screen (x: left to right, y: top to bottom); times in ms.
 press KEY [MS]        tap a key, held MS ms (default 100). KEY: a character or ArrowLeft, Space, Enter, Shift, Escape
-hold KEY+KEY [MS]     hold keys together for MS ms (default 500), then release
+hold KEY+KEY [MS]     hold keys together for MS ms (default 500), then release; MouseLeft / MouseRight hold a
+                      mouse button at the pointer, e.g. move 500 300; hold MouseLeft+ArrowUp 800 (aim, fire, fly)
 click X Y             left click; rclick X Y for a right click
 move X Y              move the pointer without clicking (aiming, hovering)
 drag X1 Y1 X2 Y2      press, move, release
@@ -301,9 +302,12 @@ def parse(reply, width, height):
             return {'keep': True}
         raise
     params = choice.get('params') or {}
-    if choice['tool'] in ('write', 'keep', 'reuse'):   # run 31: the player wrote WRITE as a JSON tool, 69 times
-        return ({'write': str(params.get('goal') or params.get('text') or '')} if choice['tool'] == 'write'
-                else {'keep': True} if choice['tool'] == 'keep' else {'reuse': int(params.get('id', 0))})
+    # the player's own commands written as a JSON tool: run 31 {"tool": "write"} 69x, run 33 {"tool": "REUSE #2"} 171x
+    own = re.match(r'\s*(write|keep|reuse)\b\s*#?\s*(\d+)?', str(choice['tool']), re.I)
+    if own:
+        kind = own.group(1).lower()
+        return ({'write': str(params.get('goal') or params.get('text') or '')} if kind == 'write' else {'keep': True}
+                if kind == 'keep' else {'reuse': int(own.group(2) or params.get('id', 0))})
     return {'tool': choice['tool'], 'params': to_pixels(params, width, height)}
 
 
@@ -312,6 +316,10 @@ KEY_NAMES = {'up': 'ArrowUp', 'down': 'ArrowDown', 'left': 'ArrowLeft', 'right':
              'enter': 'Enter', 'return': 'Enter', 'esc': 'Escape', 'escape': 'Escape', 'shift': 'Shift',
              'ctrl': 'Control', 'control': 'Control', 'tab': 'Tab', 'backspace': 'Backspace',
              **{f'arrow{d}': f'Arrow{d.title()}' for d in ('up', 'down', 'left', 'right')}}
+
+
+MOUSE_BUTTONS = {'mouseleft': 'left', 'leftmouse': 'left', 'mouse1': 'left', 'lmb': 'left', 'mouse': 'left',
+                 'leftclick': 'left', 'mouseright': 'right', 'rightmouse': 'right', 'mouse2': 'right', 'rmb': 'right'}
 
 
 def key_name(word):
@@ -382,10 +390,12 @@ def commands(text):
         words = [a for a in args if not re.fullmatch(r'-?\d+(?:\.\d+)?', a)]
         try:
             v = verb.lower()
-            if v in ('press', 'tap'):
-                steps += [{'keys': [key_name(words[0])], 'duration_ms': nums[0] if nums else 100}, {'duration_ms': 50}]
-            elif v == 'hold':
-                steps.append({'keys': [key_name(k) for k in words[0].split('+')], 'duration_ms': nums[0] if nums else 500})
+            if v in ('press', 'tap', 'hold'):   # run 33: 'hold MouseLeft+ArrowUp 500' (73x): mouse buttons go to buttons
+                names = [key_name(k) for k in words[0].split('+')]
+                held = {'keys': [k for k in names if k.lower() not in MOUSE_BUTTONS],
+                        'buttons': [MOUSE_BUTTONS[k.lower()] for k in names if k.lower() in MOUSE_BUTTONS],
+                        'duration_ms': nums[0] if nums else 100 if v != 'hold' else 500}
+                steps += [held, {'duration_ms': 50}] if v != 'hold' else [held]
             elif v in ('click', 'rclick'):
                 steps += [{'buttons': ['left' if v == 'click' else 'right'], 'x': nums[0], 'y': nums[1], 'duration_ms': 100},
                           {'x': nums[0], 'y': nums[1], 'duration_ms': 50}]

@@ -1041,6 +1041,13 @@ except ValueError:
     pass
 qwen.VARIANT.update(proto='json')
 assert qwen.parse('{"tool": "write", "params": {"goal": "hold the line"}}', 1, 1) == {'write': 'hold the line'}
+assert qwen.parse('{"tool":"REUSE #2","params":{}}', 1, 1) == {'reuse': 2}   # run 33: 171x refused
+assert qwen.parse('{"tool":"Keep"}', 1, 1) == {'keep': True}
+qwen.VARIANT.update(proto='line')   # run 33: 'hold MouseLeft+ArrowUp 800' 73x refused: the mouse goes to buttons
+held = qwen.parse('ACTION: move 500 300; hold MouseLeft+ArrowUp 800', 1000, 1000)['params']['steps']
+assert held[1] == {'keys': ['ArrowUp'], 'buttons': ['left'], 'duration_ms': 800}, held
+assert qwen.parse('ACTION: press rmb', 1, 1)['params']['steps'][0]['buttons'] == ['right']
+qwen.VARIANT.update(proto='json')
 assert 'ACTION: <commands>' in qwen.player_prompt({'act': 'pixel', 'proto': 'line', 'hist': 'text'})
 assert 'Why:' in qwen.player_prompt({'act': 'pixel', 'proto': 'why', 'hist': 'text'})
 

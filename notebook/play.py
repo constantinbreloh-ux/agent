@@ -8,9 +8,14 @@ from gga.game import Game
 GAMES = ['asteroid_capitalist', 'blarglike', 'cavebots', 'off_line']
 PLAY_SECONDS = 120             # per game and round; in the competition a game runs for 10 minutes
 # Test rounds: one factor changed at a time against the defaults (qwen.py's VARIANT), each on every game.
-# Run 32 tested all 8 variants for 60 s; this run repeats the promising ones for 120 s (line is now the default).
-ROUNDS = [('proto: json', {'proto': 'json'}), ('proto: line (default)', {}),
-          ('act: element + json', {'act': 'element', 'proto': 'json'}), ('proto: text', {'proto': 'text'})]
+# Runs 32-33 compared 8 variants; this run plays only the two best: line (the default) and element + json.
+ROUNDS = [('proto: line (default)', {}), ('act: element + json', {'act': 'element', 'proto': 'json'})]
+
+
+def rss_mb():
+    # run 33: the kernel died without a message; the notebook's memory, printed into the log, should show why
+    status = open('/proc/self/status').read()
+    return int(re.search(r'VmRSS:\s*(\d+)', status).group(1)) // 1024, int(re.search(r'VmHWM:\s*(\d+)', status).group(1)) // 1024
 DEFAULT_VARIANT = dict(VARIANT)
 # Overfitting test: the same facts in other words. Note, mode and metric should come out the same; if they do
 # not, the agent depends on how a brief is phrased rather than on what it says. A run of its own: REWORD = True.
@@ -65,6 +70,9 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 keys.update(agent.keys_of(action))   # every key pressed, by anyone
                 if not result['ok'] and not game.is_terminal():
                     refused.append(result.get('error'))
+                if turns % 150 == 0:   # every 30 s of game time, into the log: survives a dying kernel
+                    print(f'memory: {name} {obs.elapsed_s:.0f} s, notebook RSS {rss_mb()[0]} MB, peak {rss_mb()[1]} MB, '
+                          f'controller {agent.entry["id"] if agent.entry else None}', flush=True)
                 if turns % 5 == 0:
                     screen.update(Frame(data=obs.image, width=640))
                     status.update(HTML(f'{name}: {obs.elapsed_s:.0f} s, controller {"on" if agent.controller else "off"}, '
@@ -99,6 +107,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 stuck = [(round(t), e[:60]) for t, e in agent.events if e.startswith('no progress')]
                 row = {
                     'round': label, 'game': name, 'reworded brief': REWORD and name in REWORDED,
+                'notebook RSS MB (now, peak)': rss_mb(),
                 'reply failures': sum(e.startswith('your last reply failed') for _, e in agent.events),
                 'controllers refused (no Jeff check)': sum('a controller needs ASK' in e for _, e in agent.events),
                 'jeff sensor calls': agent.stats['jeff sensor calls'], 'metric': specs[name]['scoring']['metric'], 'score': score,
@@ -170,6 +179,8 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 row = {'round': label, 'game': name, 'error': traceback.format_exc()}
             sheet.append(row)
             print(json.dumps(row, indent=1, ensure_ascii=False, default=str))
+            # after every game: a dying kernel then loses at most the game it died in (run 33 lost all of them)
+            json.dump(sheet, open('/kaggle/working/sheet.json', 'w'), indent=1, ensure_ascii=False, default=str)
     log.close()
     json.dump(sheet, open('/kaggle/working/sheet.json', 'w'), indent=1, ensure_ascii=False, default=str)
     VARIANT.clear()
