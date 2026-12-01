@@ -13,6 +13,7 @@ import time
 import urllib.request
 from pathlib import Path
 
+import requests
 from kagglesdk import KaggleClient
 from kagglesdk.kernels.types.kernels_api_service import (
     ApiGetKernelRequest, ApiGetKernelSessionStatusRequest, ApiListKernelSessionOutputRequest, ApiSaveKernelRequest)
@@ -55,7 +56,13 @@ def push(slug=SLUG):
 def wait(slug=SLUG):
     last = None
     while True:
-        s = api.get_kernel_session_status(request(ApiGetKernelSessionStatusRequest, user_name=USER, kernel_slug=slug))
+        try:
+            s = api.get_kernel_session_status(request(ApiGetKernelSessionStatusRequest, user_name=USER, kernel_slug=slug))
+        except requests.HTTPError as e:
+            if e.response is None or e.response.status_code != 429:
+                raise
+            time.sleep(120)   # Kaggle rate-limits status calls (429): wait it out, the run goes on regardless
+            continue
         status = str(s.status).split('.')[-1]
         if status != last:
             print(time.strftime('%H:%M:%S'), status, s.failure_message or '')

@@ -23,6 +23,13 @@ extra = importlib.util.module_from_spec(loader)
 loader.loader.exec_module(extra)   # points gga.game at the jam games and registers their score readers
 from gga.game import Game  # noqa: E402  (after the patch above)
 
+waited = time.time()   # run 3: the weights loaded in 614 s, not ~300, past setup's 12.5 min; learning has no start limit
+while not _flash_healthy():
+    if FLASH_PROC.poll() is not None or time.time() - waited > 20 * 60:
+        raise RuntimeError(f'the model server is not answering; see {LOG}')
+    time.sleep(5)
+print(f'model server answers, after {time.time() - waited:.0f} s more', flush=True)
+
 
 def rss_mb():
     return int(re.search(r'VmRSS:\s*(\d+)', open('/proc/self/status').read()).group(1)) // 1024
@@ -100,7 +107,10 @@ else:
             if k + 1 < ATTEMPTS and last is not None:
                 began, first = time.time(), len(Agent.replies)
                 frames = attempts[-1]['frames'] + [jpeg for _, jpeg in agent.last_frames][-3:]
-                seed = agent.develop(last, frames, attempts) or seed
+                try:
+                    seed = agent.develop(last, frames, attempts) or seed
+                except OSError as e:   # the server down or too slow: keep the last controller, do not lose the run
+                    print(f'developer for {name} failed: {e!r}', flush=True)
                 log.write(f'##### developer {name} after attempt {k + 1}\n' + replies_text(first))   # run B logged none
                 log.flush()
                 print(f'developer for {name} after attempt {k + 1}: {time.time() - began:.0f} s, '
