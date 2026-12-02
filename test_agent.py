@@ -338,6 +338,11 @@ for i in range(9):
 assert [a.tool for a in agent.queue] == ['click', 'press_key', 'press_key', 'press_key'] and agent.stats['unstick runs'] == 1
 agent._unstick(9.0, still + 50, image)
 assert agent.stats['unstick changed the screen'] == 1, agent.stats
+agent = Agent()   # U1: not in a game that waits for input (glitched_15: Escape opened the help, Space resets it)
+agent.memory['note'], agent.last_input_t = 'Type: puzzle', 2.0
+for i in range(9):
+    agent._unstick(float(i), still, image)
+assert agent.queue == [] and agent.stats['unstick runs'] == 0
 print('package ok')
 
 agent = Agent()
@@ -969,6 +974,10 @@ for bad, hint in (('ACTION: press', 'press KEY [MS], the key first'), ('ACTION: 
         raise AssertionError('should fail: ' + bad)
     except ValueError as e:
         assert hint in str(e), (bad, e)
+# C2: a click may name what it should hit; the name leaves the step, the game never sees it
+named = qwen.parse('ACTION: click 700 505 Send army; click 10 10', 1000, 1000)
+assert named['targets'] == [(0, 'Send army')] and all('target' not in st for st in named['params']['steps']), named
+assert 'targets' not in qwen.parse('WHEN: a ship | click 5 5 the ship', 1000, 1000)
 steps = qwen.parse('ACTION: repeat 20 press 2; wait 250', 1000, 1000)['params']['steps']
 assert len(steps) == 20 * 3 + 1 and steps[0]['keys'] == ['2'] and steps[2]['duration_ms'] == 250 and steps[3]['keys'] == ['2'], steps[:4]
 assert len(qwen.parse('ACTION: repeat 500 press 2', 1000, 1000)['params']['steps']) <= 200   # a sequence holds 200 steps
@@ -1138,6 +1147,20 @@ assert agent.develop(o, [o.image] * 5, [{**attempt, 'playbook': 'old plan'}]) ==
 asked = FakeServer.body['messages'][1]['content'][-2]['text']
 assert 'Playbook of the best attempt:\nold plan' in asked and 'playbook lines only' in asked and 'Colors on' not in asked, asked
 assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and 'coach' in FakeServer.body['messages'][0]['content']
+# C2: in a slow game a named click is looked for in a zoomed crop and moved only if Jeff confirms the ring
+qwen.VARIANT.update(proto='line')
+for answers, spot in ((['ACTION: click 700 505 Send army', '500,500', 'Yes'], (44, 22)),
+                      (['ACTION: click 700 505 Send army', '500,500', 'No'], (44, 23)),
+                      (['ACTION: click 700 505 Send army', 'none'], (44, 23))):
+    replies = list(answers)
+    server.RequestHandlerClass = Ordered
+    decision = agent.think(o, 'ready', agent._view(5.0))
+    server.RequestHandlerClass = FakeServer
+    steps = decision['params']['steps']
+    assert (steps[0]['x'], steps[0]['y']) == spot == (steps[1]['x'], steps[1]['y']) and not replies, (answers, steps)
+    assert 'targets' not in decision and 'target' not in steps[0]
+assert agent.replies[-1][5] == 'locate' and agent.stats['clicks refined'] == 1 and agent.stats['clicks kept'] == 2
+qwen.VARIANT.update(proto='json')
 qwen.Agent.playbook, agent.memory['note'], agent.memory['mode'] = None, None, None
 FakeServer.reply = '{"tool":"click","params":{"x":0,"y":999}}'
 agent.think(o, 'ready', agent._view(5.0))

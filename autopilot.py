@@ -1645,7 +1645,8 @@ class Agent:
                 self.stats['unstick changed the screen'] += 1
             return
         self.stats['frozen s'] += 1
-        if (t - self.still_t >= UNSTICK_S and self.last_input_t > self.still_t and not self.controller
+        # U1: not in a game that waits for input: v8, glitched_15: its Escape opened the help, and Space resets that puzzle
+        if (t - self.still_t >= UNSTICK_S and self.last_input_t > self.still_t and not self.controller and not self.slow()
                 and not self.program_left and not self.queue and not self._helping(t)
                 and t - self.unstick_t >= UNSTICK_EVERY_S):
             self.unstick_t, self.unstick_pending = t, True

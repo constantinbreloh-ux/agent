@@ -17,7 +17,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 
 ## Subgoals
 - S1 [done] Developer learns between attempts (phase B). Finding F1.
-- S2 [evaluating] Thinking games: D1 (player thinks when the game waits) + D2 (developer writes a playbook, not a controller).
+- S2 [v8 done: terraform up, petty/glitched flat] Thinking games: D1 (player thinks when the game waits) + D2 (developer writes a playbook, not a controller).
       Test run gga-learn v7: petty_kingdoms, glitched_15, terraform x 3 attempts. parent: F3
 - S3 [T1-T5 built, T6 open] Tools review against "Writing effective tools for agents" (Anthropic, 2025-09-11). parent: F4
 - S4 [pending] Phase C: gate templates vs none, paired on val, 2 rounds (PLAN.md). Wait for S2: templates should cover both kinds of games.
@@ -63,13 +63,28 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
       passive action-conditioned displacement; the control check already presses each named key); controllers get
       ahead/threats/best_move; 4: classifier off in slow games. C2 and E2: decide after v8.
 
+- F17 v8: rainbow_dash 4200/1100/2100 (always 0 before: press 2 fix works); attempts 2-3 had developer controllers and
+      scored below the player's attempt 1. terraform 18/30/36 (rises each attempt). petty_kingdoms 1/1/1, glitched_15 1/0/1.
+      slow() stayed fixed per game. Thinking: 18 of 79 hit the limit (v7 22 of 61), median 276 tokens. repeat unused;
+      keydown/keyup 12x each. 4 failures logged. 12 replies carried Qwen's native <tool_call> XML after the ACTION line.
+- F18 C2 evidence (v8 notes by the player itself): glitched_15 "Tile centers ... playbook coords were too low/right, so
+      earlier clicks missed"; petty_kingdoms "Send army button is at y~472 (not 505)". Clicks miss in thinking games.
+- F19 The unstick helper (screen still 6 s despite inputs -> click middle, Enter, Space, Escape) fired in glitched_15
+      and opened the help overlay (Escape) / Space resets that puzzle. In slow games it does harm.
+
+- F20 Built (uncommitted, tests green): C2 (slow games only: the player names each click, 'click 700 505 Send army';
+      a crop of 30% of the screen around it, enlarged to 768 px, is searched; Jeff checks a magenta ring there; only a
+      confirmed spot replaces the player's; at most 5 clicks a reply; stats 'clicks refined' / 'clicks kept').
+      U1: unstick helper off in slow games. Test run gga-learn v9 pushed (user approved): petty, glitched, terraform
+      (C2/U1) + dodge_that_shit, far_from_ground_control, cat_out (W1/W2), 3 attempts each.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
 - H3 rainbow_dash scores > 0 once `press 2` works (F4).
 
 - H4 E1 (active self test) is worth more as the ACD source of a predictor than as a self finder alone.
-- H5 C2 (click refinement) matters more now: thinking games are click-only and a wrong click there is silent.
+- H5 [v8: supported, F18] C2 (click refinement) matters more now: thinking games are click-only and a wrong click there is silent.
       Check in v8 whether misclicks happen before building.
 - H6 Prediction (W1 helper predict/time-to-contact, W2 lookahead over candidate moves) helps reflex games;
       a per-game code world model from the developer (W3) later, in phase B.
@@ -82,7 +97,8 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
 - Committed ea72532: T1-T5.
-- Open: learn.py GAMES = 3 thinking games + rainbow_dash, ATTEMPTS = 3 for v8 (reset to None/4 before a full run).
+- Committed c2fdd85: W1/W2/4.
+- Open: C2, U1 (qwen.py, autopilot.py, test_agent.py); learn.py GAMES = 6 games, ATTEMPTS = 3 for v9 (reset to None/4 before a full run).
 
 ## Folded history (newest last)
 - N1 Runs B..v5: developer budget 12000 + no-thinking fallback; server wait; 429 retry; best-attempt parent; palette; 10-20 frames.

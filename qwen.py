@@ -6,11 +6,12 @@ import json
 import re
 import threading
 import time
+import types
 import urllib.request
 from collections import Counter
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from autopilot import GRID, JEFF_READ, Agent as AutoPilot, to_pixels
 
@@ -55,7 +56,7 @@ COMMANDS = '''Commands. Coordinates are on a 0-999 grid over the screen (x: left
 press KEY [MS]        tap a key, held MS ms (default 100). KEY: a character or ArrowLeft, Space, Enter, Shift, Escape
 hold KEY+KEY [MS]     hold keys together for MS ms (default 500), then release; MouseLeft / MouseRight hold a
                       mouse button at the pointer, e.g. move 500 300; hold MouseLeft+ArrowUp 800 (aim, fire, fly)
-click X Y             left click; rclick X Y for a right click
+click X Y [NAME]      left click; rclick X Y for a right click; NAME: what the click should hit
 move X Y              move the pointer without clicking (aiming, hovering)
 drag X1 Y1 X2 Y2      press, move, release
 wait MS               do nothing
@@ -328,7 +329,8 @@ seconds; the last one is now. Reply with the playbook lines only.'''
 COACH = 'You coach the player of a browser game between short attempts. Plain text, no code.'
 SLOW = ('This game waits for your input: there is time to think, but keep it short: a few sentences on the screen '
         '(numbers, whose turn, what each choice leads to), then decide. Play one move of at most 5 inputs and look at '
-        'its result before the next. Do not repeat a move the screen did not answer.\n')
+        'its result before the next. Do not repeat a move the screen did not answer. Name what each click should hit '
+        'after its coordinates, e.g. click 700 505 Send army button: a helper then places it exactly.\n')
 SLOW_THINK_TOKENS = 2200   # v7: 1500 cut 22 of 60 thoughts; 90% of the rest fit 1380. ~15 s at most, ~3 s median
 DEVELOP_THINK_TOKENS = 10500   # run B: 2500 (+1500 code) ran out mid-thought in 36 of 39 calls; offline, time is cheap
 
@@ -341,6 +343,12 @@ images between are crops, in order, each around one thing that moves. For each c
 <n>: self, enemy, hazard, pickup, shot or other
 self = what the player steers; enemy = an opponent to shoot or that attacks; hazard = something to avoid;
 pickup = something to collect; shot = a projectile; other = background, effects, text. Use the brief.'''
+
+ZOOM_LOCATE = '''The image is an enlarged part of a game screen. Find the named thing in it. Reply with its centre as
+x,y on a 0-999 grid over this image (x: left to right, y: top to bottom), e.g. 412,230, or none if it is not in the
+image, and nothing else.'''
+ZOOM = 0.3          # C2: the crop around a named click, as a share of the screen's width and height (about 2.5x zoom)
+ZOOM_CLICKS = 5     # ... at most this many clicks of one reply are looked up (two calls each, ~0.5 s)
 
 LOCATE = '''Find the named thing on the screenshot. Reply with its centre as x,y on a 0-999 grid (x: left to right,
 y: top to bottom), e.g. 412,230, and nothing else.'''
@@ -360,8 +368,9 @@ def parse(reply, width, height):
     when = re.search(r'^\s*(?:ACTION:\s*)?WHEN:\s*(.+?)\s*\|\s*(.+)$', reply, re.M)
     if when:
         choice = action_of(when.group(2), VARIANT['proto'])
-        return {'when': when.group(1)[:200], 'tool': choice['tool'],
-                'params': to_pixels(choice.get('params') or {}, width, height)}
+        params = to_pixels(choice.get('params') or {}, width, height)
+        named(params)   # a WHEN action plays later, on another screen: its names are not looked up
+        return {'when': when.group(1)[:200], 'tool': choice['tool'], 'params': params}
     try:
         choice = action_of(reply, VARIANT['proto'])
     except ValueError:
@@ -378,7 +387,14 @@ def parse(reply, width, height):
         kind = own.group(1).lower()
         return ({'write': str(params.get('goal') or params.get('text') or '')} if kind == 'write' else {'keep': True}
                 if kind == 'keep' else {'reuse': int(own.group(2) or params.get('id', 0))})
-    return {'tool': choice['tool'], 'params': to_pixels(params, width, height)}
+    params = to_pixels(params, width, height)
+    targets = named(params)
+    return {'tool': choice['tool'], 'params': params, **({'targets': targets} if targets else {})}
+
+
+def named(params):
+    """Takes the click names out of a sequence's steps: [(step index, name)]."""
+    return [(i, step.pop('target')) for i, step in enumerate(params.get('steps') or []) if 'target' in step]
 
 
 VERBS = r'press|tap|hold|rclick|click|move|drag|wait|scroll|keydown|keyup|repeat'
@@ -506,7 +522,8 @@ def commands(text):
                         'duration_ms': nums[0] if nums else 100 if v != 'hold' else 500}
                 steps += [held, {'duration_ms': 50}] if v != 'hold' else [held]
             elif v in ('click', 'rclick'):
-                steps += [{'buttons': ['left' if v == 'click' else 'right'], 'x': nums[0], 'y': nums[1], 'duration_ms': 100},
+                named = {'target': ' '.join(words)[:60]} if words else {}   # C2: 'click 700 505 Send army'
+                steps += [{'buttons': ['left' if v == 'click' else 'right'], 'x': nums[0], 'y': nums[1], 'duration_ms': 100, **named},
                           {'x': nums[0], 'y': nums[1], 'duration_ms': 50}]
             elif v == 'move':
                 steps.append({'x': nums[0], 'y': nums[1], 'duration_ms': 100})
@@ -673,6 +690,12 @@ def motion(seen, calls, shown=10):
             + '\n'.join(lines) + '\n')
 
 
+def to_jpeg(image):
+    out = io.BytesIO()
+    image.save(out, 'JPEG', quality=90)
+    return out.getvalue()
+
+
 def python_block(reply):
     code = re.search(r'```python\n(.*?)(```|$)', reply, re.S)
     return code and code.group(1)
@@ -806,6 +829,9 @@ class Agent(AutoPilot):
         if VARIANT['act'] == 'keys' and (decision.get('tool') in ('click', 'move', 'drag', 'scroll') or any(
                 st.get('buttons') or 'x' in st for st in (decision.get('params') or {}).get('steps') or [])):
             raise ValueError('this round is keys only: no click, move, drag, scroll, buttons or x, y')
+        targets = decision.pop('targets', None)
+        if targets and view.get('slow'):   # C2: there is time to place each named click exactly
+            self.refine(obs, decision['params']['steps'], targets[:ZOOM_CLICKS])
         if (decision.get('params') or {}).get('target'):   # element test: a locate call turns the name into x, y
             decision['params'] = self.locate(obs, decision['params'])
         decision['updates'] = {
@@ -817,6 +843,42 @@ class Agent(AutoPilot):
             'display_box': fix and display_box(fix.group(0)),
         }
         return decision
+
+    def refine(self, obs, steps, targets):
+        """C2 (GUI-Lens, arXiv 2608.03270): v8, glitched_15: 'playbook coords were too low/right, so earlier
+        clicks missed'. Each named click is looked for in an enlarged crop around it; Jeff checks a ring drawn at
+        the spot; only a confirmed spot replaces the player's."""
+        for i, name in targets:
+            step = steps[i]
+            spot = self.pinpoint(obs, step['x'], step['y'], name)
+            self.stats['clicks refined' if spot else 'clicks kept'] += 1
+            if spot:
+                for later in steps[i:i + 2]:   # the click and the release step after it
+                    if (later.get('x'), later.get('y')) == (step['x'], step['y']) and later is not step:
+                        later['x'], later['y'] = spot
+                step['x'], step['y'] = spot
+
+    def pinpoint(self, obs, x, y, name):
+        """(x, y) in pixels of the named thing near x, y, confirmed by Jeff; or None."""
+        screen = Image.open(io.BytesIO(obs.image)).convert('RGB')
+        width, height = screen.size
+        cw, ch = max(2, int(width * ZOOM)), max(2, int(height * ZOOM))
+        x0, y0 = min(max(x - cw // 2, 0), width - cw), min(max(y - ch // 2, 0), height - ch)
+        crop = screen.crop((x0, y0, x0 + cw, y0 + ch))
+        crop = crop.resize((round(cw * 768 / max(cw, ch)), round(ch * 768 / max(cw, ch))), Image.LANCZOS)
+        zoomed = types.SimpleNamespace(elapsed_s=obs.elapsed_s, image=to_jpeg(crop), info=obs.info)
+        reply = self.ask(zoomed, 'locate', f'zoom: {name[:50]}', ZOOM_LOCATE, f'Find: {name}\nAnswer:', 12)
+        found = re.search(r'(\d+)\D+(\d+)', reply)
+        if not found or 'none' in reply.lower():
+            return None
+        gx, gy = (min(int(v), GRID - 1) for v in found.groups())
+        ring = crop.copy()
+        cx, cy, r = gx * (crop.width - 1) // (GRID - 1), gy * (crop.height - 1) // (GRID - 1), max(8, crop.width // 40)
+        ImageDraw.Draw(ring).ellipse((cx - r, cy - r, cx + r, cy + r), outline=(255, 0, 255), width=max(3, r // 3))
+        check = types.SimpleNamespace(elapsed_s=obs.elapsed_s, image=to_jpeg(ring), info=obs.info)
+        if not self.trigger(check, f'the magenta ring sits on {name}'):
+            return None
+        return x0 + gx * (cw - 1) // (GRID - 1), y0 + gy * (ch - 1) // (GRID - 1)
 
     def locate(self, obs, params):
         target = str(params.pop('target'))
