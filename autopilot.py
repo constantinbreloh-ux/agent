@@ -150,7 +150,10 @@ DANGER_KINDS = ('enemy', 'hazard', 'shot')
 CONTACT_S = 3.0            # E2: a death or a score change is blamed on what touched self this long before it was seen
 OWN_S = 0.5                # O2: a thing that appears this soon after a non-steering key, next to self, is self's own shot
 OWN_GAP = 3 * HIT_GAP      # ... this close to self (grid units)
-OWN_BIN = 2                # ... a color seen spawning so this often: all things of that color are own shots
+OWN_BIN = 3                # ... a color seen spawning so this often: all things of that color are own shots
+TELEPORT_MIN = 3           # P4: this many moving things tracked 3+ calls lost at once, and ...
+TELEPORT_SHARE = 0.7       # ... this share of them: the scene was reset (a death that reloads the page), not things moving
+SELF_FRESH_S = 0.4         # ... next to a self seen at most this long ago (v12, cat_out: 36 colors "own" by a stale self)
 ACD_MIN = 20               # O6: calls with a key held (and without it) before its effect on a thing counts (PlaySmith)
 ACD_EFFECT = 3             # ... mean move with the key minus without, grid units a call
 
@@ -321,12 +324,19 @@ def objects(frame, mem):
         for k in ('acd', 'own', 'roamed', 'was_self'):
             if k in p:
                 o[k] = p[k]
+    known = [j for j, p in enumerate(tr['objs']) if p['age'] >= 3 and p.get('roamed')]   # moving things only
+    lost = [j for j in known if j not in taken]
+    if len(lost) >= TELEPORT_MIN and len(lost) >= TELEPORT_SHARE * len(known):
+        tr['reset_t'] = now   # P4, dodge_that_shit: a death reloads the page and every sprite jumps to its start at once
     keys = set(tr.get('keys', ()))
     steer = [STEER[k] for k in keys if k in STEER]
     ex, ey = sum(d[0] for d in steer), sum(d[1] for d in steer)
-    if keys - set(STEER):   # O2: a key that does not steer may fire: what appears at self soon after is its shot
-        tr['fire_t'], tr['fire_keys'] = now, sorted(keys - set(STEER))
-    me_last, kinds, own_bins = tr.get('self'), mem.get('kinds', {}), tr.setdefault('own_bins', Counter())
+    pressed = keys - set(STEER) - tr.get('prev_keys', set())
+    tr['prev_keys'] = keys
+    if pressed:   # O2: a key that does not steer may fire: what appears at self soon after is its shot. P3, v12:
+        tr['fire_t'], tr['fire_keys'] = now, sorted(pressed)   # only when pressed, not every call it is held
+    me_last = tr.get('self') if now - tr.get('self_t', -9) <= SELF_FRESH_S else None   # P3: not a self seen long ago
+    kinds, own_bins = mem.get('kinds', {}), tr.setdefault('own_bins', Counter())
     for o in found:
         moved = o['_moved'] = (o['x'] - o.pop('px', o['x']), o['y'] - o.pop('py', o['y']))
         b = tuple(v // KIND_BIN for v in o['color'])
@@ -361,7 +371,7 @@ def objects(frame, mem):
         me['kind'], me['was_self'] = 'self', True
         me['blocked'] = [name for name, (dx, dy) in DIRECTIONS.items()
                          if (dx and np.sign(ex) == dx and abs(moved[0]) <= 2) or (dy and np.sign(ey) == dy and abs(moved[1]) <= 2)]
-        tr['self'], tr['effects'] = me, key_effects(me)
+        tr['self'], tr['self_t'], tr['effects'] = me, now, key_effects(me)
         for name, (dx, dy) in DIRECTIONS.items():
             if (dx and np.sign(ex) == dx) or (dy and np.sign(ey) == dy):
                 speed = abs(moved[0] if dx else moved[1]) / dt
@@ -528,6 +538,7 @@ class Agent:
         self.kind_votes, self.kinds_asked = {}, {}   # O4: color bin -> the classifier's answers; -> when last asked
         self.track_mem = {'_track': {}, 'kinds': self.kinds}   # objects() every step, shared with controllers
         self.moving, self.held, self.warned_danger = [], set(), False
+        self.key_plan = []                    # P2: (from, to, keys) of the input playing, game time
         self.contacts, self.confirmed = deque(maxlen=200), {}   # E2: (time, color bin) touching self; bin -> kind
         self.c2_moves, self.c2_open = 0, None  # C2 check in qwen.refine: move count, (arm, preview) awaiting its answer
         self.restart_t, self.restart_delays = None, []
@@ -609,7 +620,7 @@ class Agent:
         image = Image.open(io.BytesIO(obs.image)).convert('RGB')
         self.track_mem['now'] = t   # what moves, every step: for the player's signals, the classifier, controllers
         self.moving = objects(np.asarray(image.resize((GRID, GRID), Image.NEAREST)), self.track_mem)
-        if not self.on_start and (t - self.scene_entered_t >= PLAY_S or self.was_playing):
+        if (t - self.scene_entered_t >= PLAY_S and not self.on_start) or self.was_playing:
             self.play_scenes.add(self.scene_id)   # v10/v11: without a controller the first play scene counted as a
                                                   # menu until it gave way, so the classifier never ran there
         if self.track_mem['_track'].get('reset_t') == t and self.ever_played and not self._menu_now():
@@ -683,20 +694,28 @@ class Agent:
             self.future_epoch, self.future_screen, self.future_t, self.wake = self.epoch, self._screen(), t, None
         self._schedule(obs, t)
         self._measure(t, action, obs, probing)
-        self.track_mem['_track']['keys'] = self._steering(action)
+        self.track_mem['_track']['keys'] = self._steering(action, t)
         return action or Action('skip')   # skip lets running inputs play on
 
-    def _steering(self, action):
-        """The keys down while the next screen comes, lower case: what objects() checks "self" against."""
-        if action is None:
-            return set(self.held)
-        p = action.params
-        if action.tool == 'key_down':
-            self.held.add(str(p.get('key', '')).lower())
-        elif action.tool == 'key_up':
-            self.held.discard(str(p.get('key', '')).lower())
-        keys = [p.get('key')] if action.tool == 'press_key' else [k for st in p.get('steps', []) for k in st.get('keys', [])]
-        return self.held | {str(k).lower() for k in keys if k}
+    def _steering(self, action, t):
+        """The keys down while the next screen comes, lower case: what objects() checks "self" against. P2, v12: the
+        keys of a sequence or a held press counted at its first step only, so self was known in 0-17 of ~240 play
+        steps; now each input's steps are laid out in time (the last step of a sequence stays held)."""
+        if action is not None and action.tool not in ('skip', 'wait'):
+            p, plan, at = action.params, [], t
+            if action.tool == 'key_down':
+                self.held.add(str(p.get('key', '')).lower())
+            elif action.tool == 'key_up':
+                self.held.discard(str(p.get('key', '')).lower())
+            elif action.tool == 'press_key':
+                plan.append((t, t + (p.get('hold_ms') or 100) / 1000, {str(p.get('key', '')).lower()}))
+            for st in p.get('steps') or []:
+                plan.append((at, at + (st.get('duration_ms') or 0) / 1000, {str(k).lower() for k in st.get('keys') or []}))
+                at = plan[-1][1]
+            if p.get('steps'):
+                plan[-1] = (plan[-1][0], float('inf'), plan[-1][2])
+            self.key_plan = plan   # shortcut: assumes a new input replaces the one still playing, unverified
+        return self.held | {k for a, b, ks in self.key_plan if a < t + 0.2 and b > t for k in ks if k}
 
     def _classify(self, obs, t, image):
         """E3, run 36: named from tiny crops, on menus and dozens of times a game, the classifier called the
@@ -795,7 +814,9 @@ class Agent:
         return 'start' if self.on_start else self.scene_id
 
     def _on_menu(self):
-        return self.on_start or self.scene_id not in self.play_scenes
+        # P1, v12: dodge's play screen matched its start screen (on_start) all game although the player said
+        # "playing" 56x: a menu all game, so no classifier, no E2, and C1 pressed Escape into the running game
+        return (self.on_start and not self.was_playing) or self.scene_id not in self.play_scenes
 
     def _bump(self, game_over=False):
         self.epoch += 1
@@ -1707,7 +1728,7 @@ class Agent:
             self.events.append((t, f'game over already counted ({why})'))
             return
         ended = t - self.attempt_t        # measured before the next attempt's clock starts
-        self.over_seen = True
+        self.over_seen, self.was_playing = True, False   # P1: the start screen is a menu again until play is reported
         self._fail_trial(t, 'the round ended' if source == 'round end' else 'the run ended', alive=ended,
                          judge=source != 'round end')   # a round that simply ended judges no one
         self.attempts.append(ended)

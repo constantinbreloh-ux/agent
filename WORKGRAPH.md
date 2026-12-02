@@ -126,6 +126,16 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 - F31 Two code causes of E2's blindness (F29), found while building O1-O6: the pixel game-over path called _bump()
       without game_over, so learn_kinds never ran there; and _on_menu() was true for the first play scene until it
       gave way unless a controller had started, so the classifier (menu-gated) never ran while the player played.
+- F32 v12 (O1-O6, 3 attempts): dodge 1.8 x3, boing 38/37/37, cat_out 30/31/24, super_section 0/256/0 (v11:
+      0/555/1712) -> no score change. 'E2 check' shows where the chain breaks: (1) dodge, boing and super_section
+      1/3 had 0 play steps: the conductor took play for a menu all game (in dodge on_start likely stays true: the
+      play screen differs from the first screen in < 3% of preview pixels; unverified), so classifier and E2 never
+      ran, and C1 pressed Escape/Space/clicks into running games ("menu screen unchanged", 35x in v12, 95x v11).
+      (2) self known in 0-17 of ~240 play steps (cat_out, super_section): keys of a running sequence or held
+      press are not in tr['keys'] after its first step, so steering evidence is missing. (3) O2 misfires: cat_out
+      counted 36 colors as own shots (Space held = fire_t every call; a stale self) -> real hazards may be hidden.
+      (4) no death signal at all in 12 attempts (dodge reloads: no full-screen change seen either). super_section 3
+      sat on a loading screen all attempt; 8 replies failed on "WHEN inside a command chain".
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
@@ -152,6 +162,12 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    (>= 20 calls each, >= 3 units) -> self for non-arrow games, and "space moves you up" in the signals.
    Also fixed: without a controller the first play scene counted as a menu (classifier never ran there).
    Next run: read 'E2 check' per game first.
+4. [built, user's call after F32] P1 a scene counts as play once "playing" was reported, even if it matches the
+   start screen (dodge); a game over resets that. P2 _steering() lays out each input's keys in time (a sequence's
+   last step stays held), so steering/ACD see held keys after the first step. P3 own shots only on a key press,
+   next to a self seen <= 0.4 s ago, a color after 3 such. P4 (read dodge's game.js: death = alert + page reload,
+   every sprite jumps back; no full-screen change) >= 3 moving things and >= 70% of them lost in one call =
+   reset = death signal. P5 'wait N; WHEN: c | cmd' parses (waits dropped). Test run v13: the v12 games, 3 attempts.
 4. Then S4 (phase C), with GAMES = None, ATTEMPTS = 4.
 
 ## Uncommitted changes (need approval)
@@ -159,7 +175,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 - Committed ea72532: T1-T5.
 - Committed c2fdd85: W1/W2/4.
 - Committed 5f8f5e4: C2, U1. 009e2ba: WORKGRAPH.
-- Committed 9f16862: K1, C2 check, C2b, E2, LONGER. 305d046: bloat removal (N9). Next commit: O1-O6, F29-F31.
+- Committed 9f16862: K1, C2 check, C2b, E2, LONGER. 305d046: bloat removal (N9). ab1d695: O1-O6, F29-F31. Next: P1-P5, F32.
 - Open: learn.py GAMES / ATTEMPTS 3 for v10/v11 (temporary, never committed; reset to None/4 before a full run).
 
 ## Folded history (newest last)

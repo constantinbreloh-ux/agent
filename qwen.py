@@ -298,7 +298,9 @@ def parse(reply, width, height):
     write = re.search(r'^\s*(?:ACTION:\s*)?WRITE:\s*(.+)$', reply, re.M)   # run 6: 'ACTION: WRITE: ...' 12x
     if write:
         return {'write': write.group(1).strip()}
-    when = re.search(r'^\s*(?:ACTION:\s*)?WHEN:\s*(.+?)\s*\|\s*(.+)$', reply, re.M)
+    # P5, v12: 'ACTION: wait 2000; WHEN: <condition> | press Space' failed 8x: waits before WHEN are dropped (the
+    # condition waits anyway); other commands before it still fail, as they would be lost
+    when = re.search(r'^\s*(?:ACTION:\s*)?(?:wait\s+\d+\s*;\s*)*WHEN:\s*(.+?)\s*\|\s*(.+)$', reply, re.M)
     if when:
         choice = action_of(when.group(2), VARIANT['proto'])
         params = to_pixels(choice.get('params') or {}, width, height)

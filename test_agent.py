@@ -854,6 +854,7 @@ steps = qwen.parse('ACTION: press 2; hold 1+ArrowUp 300', 641, 481)['params']['s
 assert steps[0]['keys'] == ['2'] and steps[0]['duration_ms'] == 100 and steps[2]['keys'] == ['1', 'ArrowUp'] and steps[2]['duration_ms'] == 300, steps
 assert qwen.parse('ACTION: WRITE: dodge the red ships', 641, 481) == {'write': 'dodge the red ships'}
 assert qwen.parse('ACTION: WHEN: a ship is near | press Space', 641, 481)['when'] == 'a ship is near'
+assert qwen.parse('ACTION: wait 2000; WHEN: the title shows | press Space', 641, 481)['when'] == 'the title shows'   # P5
 # scroll, keydown and keyup alone: tools of their own; scaled like every other position
 assert qwen.parse('ACTION: scroll 500 999 -100', 641, 481) == {'tool': 'scroll', 'params': {'x': 320, 'y': 480, 'dy': -100}}
 assert qwen.parse('ACTION: keydown right', 641, 481) == {'tool': 'key_down', 'params': {'key': 'ArrowRight'}}
@@ -1228,6 +1229,39 @@ assert track['_track']['effects']['space'][1] < -30 and [o['kind'] for o in foun
 plain.track_mem = track
 assert 'space moves you up' in plain._moving_text(), plain._moving_text()
 plain.track_mem = mem
+# P4: most tracked things lost in one call (dodge: a death reloads the page, every sprite jumps back) = a reset
+track = {}
+for k in range(6):
+    f = np.full((1000, 1000, 3), (20, 20, 40), np.uint8)
+    for i in range(4 if k else 0):   # nothing on the first screen: no ghosts where things stood
+        x = 100 + 200 * i if k < 5 else 900 - 200 * i
+        y = 100 + 30 * k if k < 5 else 850
+        f[y:y + 40, x:x + 40] = (200, 60, 60)
+    track['now'] = 0.2 * k
+    autopilot.objects(f, track)
+assert track['_track']['reset_t'] == 1.0, track['_track'].get('reset_t')
+# P1: a play screen that matches the start screen is no menu once the player reported play
+plain.on_start, plain.was_playing, plain.scene_id = True, False, 0
+plain.play_scenes.add(0)
+assert plain._on_menu()
+plain.was_playing = True
+assert not plain._on_menu()
+plain.on_start, plain.was_playing = False, False
+# P2: the keys of a sequence count while it plays, step by step; the last step stays held
+Act = autopilot.Action
+seq = Act('sequence', {'steps': [{'keys': ['ArrowLeft'], 'duration_ms': 500}, {'keys': ['Space'], 'duration_ms': 300}, {'keys': [], 'duration_ms': 50}]})
+assert plain._steering(seq, 10.0) == {'arrowleft'}
+assert plain._steering(None, 10.4) == {'arrowleft', 'space'} and plain._steering(None, 10.6) == {'space'}
+assert plain._steering(None, 11.0) == set()
+assert plain._steering(Act('press_key', {'key': 'd', 'hold_ms': 600}), 12.0) == {'d'} and plain._steering(None, 12.4) == {'d'}
+assert plain._steering(None, 12.8) == set()
+# P3: a held key fires once (when pressed), and only next to a self seen just now
+track = {'_track': {'keys': {'space'}, 'self': {'x': 500, 'y': 800, 'w': 40, 'h': 40, 'color': [60, 200, 60]}, 'self_t': 0.0}}
+f = np.full((1000, 1000, 3), (20, 20, 40), np.uint8)
+for k in range(4):
+    track['now'] = 0.2 * k
+    autopilot.objects(f, track)
+assert track['_track']['fire_t'] == 0.2, track['_track']['fire_t']   # the first call only sets the background
 
 # the same click on a still menu: the player hears it after SAME_ACTIONS; the same menu scene for MENU_STUCK_S
 # despite input: the conductor tries Escape and the likely start inputs itself (C1)
