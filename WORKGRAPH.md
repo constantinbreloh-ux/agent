@@ -161,6 +161,15 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
       contacts but no death with a contact -> S2 learned nothing (v14: terrain as pickups). boing 38: Space only,
       no steering keys -> S1 does not apply, self 0. One attempt per game: no score claim beyond "S1 finds self".
 
+- F36 v16 = full phase B (all 13 train games x 4 attempts, agent of items 1-9; 1 h 54 min from queue to end). Raw
+      best per attempt vs v6 (last full B, old agent): dodge 1.8 -> 7.8/8.2/8.3/6; far 680 -> 1400/1188/1036/876
+      (falls each attempt); rainbow_dash 0 -> 0/4300/13500/14200; reverse 400 -> 900; super_section 1546 -> 1932;
+      terraform 38 -> 58; boing 124 -> 79; cat_out 169 -> 30 x4; glitched 3 -> 2; hyperspace 9 -> 7; blast 6 -> 9;
+      petty 1, sopwith 0 unchanged. 11 templates; petty and sopwith none: the best attempt is chosen by max() and a tie
+      takes attempt 1, which has no developer code yet (so Strategy has no template for val's captain_katamov).
+      Same run of autopilot v37 on the 4 sample games: mean estimate 0.085 (v36 0.071); off_line attempts 3 -> 13 s,
+      cavebots 1 -> 94 s; blarglike 0.03 -> 0.01 (B6 step gap? unverified), asteroid restart 2 -> 9-18 s. Submitted.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
@@ -219,7 +228,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    B3 a restart key in quotes ('press "R" to restart') is found. B6 a brief that says inputs are ignored while a
    step animates -> an empty step after a key step lasts >= STEP_GAP_MS = 400 ms (unsicher: the gap is a guess).
    B4 (play area from the brief) waits for R2 (crop the model's images to the play area). B5 not needed. Not yet run.
-10. [user's call] Submit the current agent (gga-autopilot v37 = items 1-9), then a full phase-B run on all 13 train
+10. [done: v37 submitted, score pending; B = gga-learn v16, F36] Submit the current agent (gga-autopilot v37 = items 1-9), then a full phase-B run on all 13 train
    games, 4 attempts: fresh templates for phase C (the last full B was v6, an agent far older). Phase C is not yet in
    learn.py (only A and B): build it while B runs.
 
