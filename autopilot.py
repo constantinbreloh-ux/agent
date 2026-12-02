@@ -146,6 +146,80 @@ STEER = {'arrowleft': (-1, 0), 'a': (-1, 0), 'keya': (-1, 0), 'arrowright': (1, 
          'arrowup': (0, -1), 'w': (0, -1), 'keyw': (0, -1), 'arrowdown': (0, 1), 's': (0, 1), 'keys': (0, 1)}
 
 
+DIRECTIONS = {'left': (-1, 0), 'right': (1, 0), 'up': (0, -1), 'down': (0, 1)}
+HIT_GAP = 10               # threats()/best_move(): boxes closer than this many grid units count as touching
+LOOK_STEP = 0.1            # ... predicted every this many seconds
+DANGER_KINDS = ('enemy', 'hazard', 'shot')
+
+
+def ahead(o, s):
+    """W1: where thing o will be in s seconds (x, y), from its velocity and acceleration."""
+    return (o['x'] + o.get('vx', 0) * s + 0.5 * o.get('ax', 0) * s * s,
+            o['y'] + o.get('vy', 0) * s + 0.5 * o.get('ay', 0) * s * s)
+
+
+def _gap(a, ax, ay, b, bx, by):
+    """Grid units between the boxes of a at (ax, ay) and b at (bx, by); <= 0 when they overlap."""
+    return max(abs(ax - bx) - (a['w'] + b['w']) / 2, abs(ay - by) - (a['h'] + b['h']) / 2)
+
+
+def threats(mem, horizon=2.0):
+    """W1: the dangerous things that will touch self within horizon seconds if self stays: [{**thing, "t": seconds,
+    "side": left/right/above/below}], soonest first. Dangerous: enemy, hazard, shot. [] without a self."""
+    me, out = mem.get('self'), []
+    if not me:
+        return out
+    for o in (mem.get('_track') or {}).get('last') or []:
+        if o.get('kind') not in DANGER_KINDS:
+            continue
+        for k in range(int(horizon / LOOK_STEP) + 1):
+            x, y = ahead(o, k * LOOK_STEP)
+            if _gap(o, x, y, me, me['x'], me['y']) <= HIT_GAP:
+                side = (('left' if o['x'] < me['x'] else 'right') if abs(o['x'] - me['x']) >= abs(o['y'] - me['y'])
+                        else 'above' if o['y'] < me['y'] else 'below')
+                out.append({**o, 't': round(k * LOOK_STEP, 1), 'side': side})
+                break
+    return sorted(out, key=lambda o: o['t'])
+
+
+def best_move(mem, horizon=1.0):
+    """W2: try each direction self was seen to move in (and staying), predict self and every dangerous thing
+    horizon seconds ahead, and pick the move that keeps the most room; pickups pull a little. Never a blocked side,
+    never past the area's edge. {"move": "left"/.../"stay", "keys": [key], "room": {move: closest gap}} or None
+    without a self. Speeds come from what the steering keys did so far (mem["_track"]["speed"])."""
+    me, tr = mem.get('self'), mem.get('_track') or {}
+    if not me:
+        return None
+    things = [o for o in tr.get('last') or [] if o.get('kind') in DANGER_KINDS + ('pickup',)]
+    area = mem.get('area') or [0, 0, 999, 999]
+    moves = {'stay': (0, 0)}
+    for name, speed in (tr.get('speed') or {}).items():
+        if name not in (me.get('blocked') or []):
+            dx, dy = DIRECTIONS[name]
+            moves[name] = (dx * speed, dy * speed)
+    room, pull = {}, {}
+    for name, (vx, vy) in moves.items():
+        closest, pickup = 1e9, 1e9
+        for k in range(1, int(horizon / LOOK_STEP) + 1):
+            s = k * LOOK_STEP
+            mx, my = min(max(me['x'] + vx * s, area[0]), area[2]), min(max(me['y'] + vy * s, area[1]), area[3])
+            for o in things:
+                gap = _gap(o, *ahead(o, s), me, mx, my)
+                if o['kind'] == 'pickup':
+                    pickup = min(pickup, gap)
+                else:
+                    closest = min(closest, gap)
+        room[name], pull[name] = round(closest, 1), pickup
+    move = max(room, key=lambda n: (min(room[n], 200) - 0.1 * min(pull[n], 1000), n == 'stay'))
+    key = (tr.get('dirkey') or {}).get(move)
+    return {'move': move, 'keys': [key_case(key)] if key else [], 'room': room}
+
+
+def key_case(key):
+    """'arrowleft' -> 'ArrowLeft', 'keya' -> 'a': the steering keys are kept in lower case."""
+    return ('Arrow' + key[5:].title()) if key.startswith('arrow') else key[3:] if key.startswith('key') and len(key) == 4 else key
+
+
 def objects(frame, mem):
     """The things that move on the screen, for controllers: a list of {"x", "y", "w", "h", "vx", "vy", "color",
     "age", "kind"} on the 0-999 grid, velocity in grid units per second, color [r, g, b], age = calls tracked.
@@ -217,6 +291,8 @@ def objects(frame, mem):
         o, p = found[i], tr['objs'][j]
         o['vx'] = round(0.5 * (o['x'] - p['x']) / dt + 0.5 * p['vx'], 1)
         o['vy'] = round(0.5 * (o['y'] - p['y']) / dt + 0.5 * p['vy'], 1)
+        o['ax'] = round(0.5 * (o['vx'] - p['vx']) / dt + 0.5 * p.get('ax', 0.0), 1) if p['age'] > 1 else 0.0
+        o['ay'] = round(0.5 * (o['vy'] - p['vy']) / dt + 0.5 * p.get('ay', 0.0), 1) if p['age'] > 1 else 0.0
         o['age'], o['px'], o['py'], o['steered'] = p['age'] + 1, p['x'], p['y'], p.get('steered', 0)
     steer = [STEER[k] for k in tr.get('keys', ()) if k in STEER]
     ex, ey = sum(d[0] for d in steer), sum(d[1] for d in steer)
@@ -229,10 +305,17 @@ def objects(frame, mem):
         o['kind'] = kinds.get(tuple(v // KIND_BIN for v in o['color']), 'unknown')
         if o.get('steered', 0) >= SELF_AFTER:
             o['kind'] = 'self'
-            o['blocked'] = [name for name, (dx, dy) in (('left', (-1, 0)), ('right', (1, 0)), ('up', (0, -1)),
-                                                        ('down', (0, 1)))
+            o['blocked'] = [name for name, (dx, dy) in DIRECTIONS.items()
                             if (dx and np.sign(ex) == dx and abs(moved[0]) <= 2) or (dy and np.sign(ey) == dy and abs(moved[1]) <= 2)]
             tr['self'] = o
+            for name, (dx, dy) in DIRECTIONS.items():
+                if (dx and np.sign(ex) == dx) or (dy and np.sign(ey) == dy):
+                    speed = abs(moved[0] if dx else moved[1]) / dt
+                    if speed > 0:   # blocked moves say nothing about speed
+                        old = tr.setdefault('speed', {}).get(name)
+                        tr['speed'][name] = round(speed if old is None else 0.5 * old + 0.5 * speed, 1)
+                    tr.setdefault('dirkey', {})[name] = next(
+                        (k for k in tr.get('keys', ()) if STEER.get(k) == (dx, dy)), None)
         area = tr.get('area') or [o['x'], o['y'], o['x'], o['y']]
         tr['area'] = [min(area[0], o['x']), min(area[1], o['y']), max(area[2], o['x']), max(area[3], o['y'])]
     tr['objs'] = tr['last'] = found
@@ -627,7 +710,7 @@ class Agent:
         background "self" and swapped orange and blue in off_line, and a controller then dodged the wrong things.
         Now only in play, only things big enough, seen KIND_AGE calls and unlike the background, crops enlarged to
         KIND_CROP_PX with their color named, at most KINDS_CALLS calls a game. "self" stays the steering test's."""
-        if self._menu_now() or self.kinds_calls >= KINDS_CALLS:
+        if self._menu_now() or self.kinds_calls >= KINDS_CALLS or self.slow():
             return
         bg = self.track_mem['_track'].get('bg')
         if bg is None:
@@ -1073,8 +1156,10 @@ class Agent:
         """What moves now, by kind, for the player: run 35 (off_line) never used that orange hurts."""
         kinds = Counter(o['kind'] for o in self.moving if o['age'] >= 3)
         me = self.track_mem['_track'].get('self')
+        soon = threats(self.track_mem, 1.5)[:2]   # W1: what will hit, not only what is there
         return ((('; moving now: ' + ', '.join(f'{n} {k}' for k, n in kinds.most_common())) if kinds else '')
-                + (f"; you (self) were last seen at {me['x']},{me['y']}" if me else ''))
+                + (f"; you (self) were last seen at {me['x']},{me['y']}" if me else '')
+                + ''.join(f"; a {o['kind']} hits you in {o['t']:.1f} s from {'the ' * (o['side'] in ('left', 'right'))}{o['side']} if you stay" for o in soon))
 
     def _same_again(self, t, action, image):
         """Run 35: on menus the player clicked the same spot 67 times (asteroid_capitalist) and for 2 min
@@ -1139,7 +1224,7 @@ class Agent:
                  'desc': first.lstrip('#').replace('skill:', '').strip() if first.startswith('#') else first[:60],
                  'runtime': 0.0, 'readings': [], 'status': 'new', 'reason': ''}
         self.library.append(entry)
-        namespace = {'np': np, 'objects': objects}
+        namespace = {'np': np, 'objects': objects, 'ahead': ahead, 'threats': threats, 'best_move': best_move}
         try:
             exec(code, namespace)   # trusted: only our own model writes this code
             entry['fn'] = namespace[ENTRY_FN[kind]]

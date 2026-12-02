@@ -162,11 +162,16 @@ Rules:
   with pixels every call and with these answers where they help: dodge while danger, fire while lined_up.
   A controller without ASK, or one that never reads mem["jeff"], is rejected.
 - Use the coordinates from frame as they are: frame already is the grid, never rescale them.
-- Motion: objects(frame, mem) lists what moves: [{"x", "y", "w", "h", "vx", "vy", "color", "age", "kind"}] (grid
-  units, velocity per second, color [r, g, b]). kind: "self" (what the keys steer), "enemy", "hazard", "pickup",
+- Motion: objects(frame, mem) lists what moves: [{"x", "y", "w", "h", "vx", "vy", "ax", "ay", "color", "age",
+  "kind"}] (grid units, velocity per second, acceleration per second squared, color [r, g, b]). kind: "self" (what the keys steer), "enemy", "hazard", "pickup",
   "shot", "other", or "unknown" until named. mem["self"] is the player's own thing, kept while it stands still, with
   "blocked": directions it was steered but did not move (a wall). mem["area"] = [x0, y0, x1, y1]: where things
   moved so far. mem["now"] is the game time in s, mem["dt"] the s since the last call, mem["prev"] the last frame.
+  Prediction, after objects() in the same call: ahead(thing, s) -> (x, y) where it will be in s seconds;
+  threats(mem, horizon=2.0) -> the enemies, hazards and shots that will touch you if you stay, soonest first, each
+  with "t" (seconds) and "side"; best_move(mem, horizon=1.0) -> {"move": "left"/"right"/"up"/"down"/"stay",
+  "keys": [the key that moved you that way], "room": {move: closest gap}}: the move that keeps the most room,
+  from how fast your keys moved you so far. Dodge with best_move while threats() is not empty.
   Find yourself and targets by kind, never by a guessed color; never aim at self. Lead moving targets and dodge by
   where things will be; never dodge into a blocked side or the area's edge: go the other way or along the edge.
 - Act on what you detect: aim at the targets you found, move away from the threats you found.

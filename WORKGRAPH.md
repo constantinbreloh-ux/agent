@@ -51,19 +51,38 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
       budget 2200 + 'keep it short', tool_stats.py. Replay of v6 with the current parser: 46 -> 7 failures.
       test_agent.py once failed on 'step() blocked' (timing, passed on rerun).
 
+- F14 v6 classifier: 271 names, 173 'other', 37 self, 32 hazard, 18 enemy, 11 pickup; it also ran in thinking games
+      (petty 18, glitched 8, terraform 12 calls) where nothing moves that matters. Correctness unknown (no video).
+- F15 PlaySmith (arXiv 2611.35702): Observer (tracked objects) + action-conditioned displacement records (ACD:
+      action -> object motion) + code Predictor + controller that scores candidate action sequences H steps ahead.
+      8 browser games; Predictor on vs off: higher return in all 8 (Fruit Catcher 115 -> 316). Without ACD records the
+      prediction F1 falls 0.835 -> 0.536: knowing what one's own actions do is the main signal.
+
+- F16 Built (uncommitted, tests green): W1 ahead()/threats() (+ ax, ay in objects(); the player hears "a hazard hits
+      you in 0.5 s from above if you stay"); W2 best_move() from per-key self speeds measured in objects() (E1 as
+      passive action-conditioned displacement; the control check already presses each named key); controllers get
+      ahead/threats/best_move; 4: classifier off in slow games. C2 and E2: decide after v8.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
 - H3 rainbow_dash scores > 0 once `press 2` works (F4).
 
+- H4 E1 (active self test) is worth more as the ACD source of a predictor than as a self finder alone.
+- H5 C2 (click refinement) matters more now: thinking games are click-only and a wrong click there is silent.
+      Check in v8 whether misclicks happen before building.
+- H6 Prediction (W1 helper predict/time-to-contact, W2 lookahead over candidate moves) helps reflex games;
+      a per-game code world model from the developer (W3) later, in phase B.
+
 ## Plan (next)
-1. Get commit approval for T1-T5.
-2. Test run v8 on the thinking games + rainbow_dash (H3), measured with tool_stats.py.
+1. [done] T1-T5 committed (ea72532).
+2. [running] Test run gga-learn v8 (pushed, user approved) on the thinking games + rainbow_dash (H3), measured with tool_stats.py.
 3. Analyse v7 in detail (F9): why petty stays at 1, is 1500 thinking tokens enough (21 fallbacks), slow() flipping. Then S4.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
-- Open: qwen.py T1/T2/T4/T5, tool_stats.py (T3), test_agent.py tests.
+- Committed ea72532: T1-T5.
+- Open: learn.py GAMES = 3 thinking games + rainbow_dash, ATTEMPTS = 3 for v8 (reset to None/4 before a full run).
 
 ## Folded history (newest last)
 - N1 Runs B..v5: developer budget 12000 + no-thinking fallback; server wait; 429 retry; best-attempt parent; palette; 10-20 frames.

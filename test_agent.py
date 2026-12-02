@@ -1184,6 +1184,32 @@ assert [o['kind'] for o in found if o['color'] == [120, 70, 40]] == ['hazard'], 
 assert track['self']['color'] == [60, 200, 60] and track['self']['blocked'] == ['right'], track['self']
 assert track['area'][2] >= 620 and track['area'][1] <= 220, track['area']
 assert 'self' in qwen.motion([{**o, 'kind': 'self'} for o in mine] * 6, 10)
+# E1/W2: how fast the steering keys move self is measured on the way (40 units per 0.2 s: 200 a second)
+assert 190 < track['_track']['speed']['right'] < 210 and track['_track']['dirkey']['right'] == 'arrowright', track['_track'].get('speed')
+# W1: ahead() with acceleration; threats() finds what falls onto self; best_move() steps aside, never into a wall
+assert autopilot.ahead({'x': 0, 'y': 0, 'vx': 10, 'vy': 0, 'ay': 100}, 1.0) == (10, 50)
+me = {'x': 500, 'y': 800, 'w': 40, 'h': 40, 'kind': 'self', 'blocked': []}
+rock = {'x': 500, 'y': 600, 'w': 40, 'h': 40, 'vx': 0, 'vy': 300, 'kind': 'hazard', 'age': 5}
+mem = {'self': me, 'area': [100, 100, 900, 900],
+       '_track': {'last': [me, rock], 'speed': {'left': 200, 'right': 200}, 'dirkey': {'left': 'arrowleft', 'right': 'd'}}}
+hit = autopilot.threats(mem)
+assert len(hit) == 1 and 0.4 <= hit[0]['t'] <= 0.6 and hit[0]['side'] == 'above', hit
+move = autopilot.best_move(mem)
+assert move['move'] in ('left', 'right') and move['room']['stay'] < move['room'][move['move']], move
+me['blocked'] = ['left']
+assert autopilot.best_move(mem)['move'] == 'right' and autopilot.best_move(mem)['keys'] == ['d']
+mem['area'] = [500, 100, 900, 900]   # at the left edge already: right
+assert autopilot.best_move(mem)['move'] == 'right'
+assert autopilot.best_move({}) is None and autopilot.threats({}) == []
+assert autopilot.key_case('arrowleft') == 'ArrowLeft' and autopilot.key_case('keya') == 'a' and autopilot.key_case('Space') == 'Space'
+plain.track_mem = mem   # the player hears what will hit it
+assert 'a hazard hits you in 0.' in plain._moving_text() and 'from above if you stay' in plain._moving_text(), plain._moving_text()
+entry = plain._new_entry('# skill: t\nP = {}\nASK = {"a": "b?"}\ndef control(frame, mem):\n'
+                         '    mem["seen"] = (threats(mem), best_move(mem), ahead({"x": 1, "y": 2}, 1.0))\n'
+                         '    return {"tool": "skip", "params": {}}\n', 2.0)
+plain._start(entry, 2.0)
+plain._run_controller(2.0, Image.new('RGB', (64, 48)))
+assert plain.controller_mem['seen'] == ([], None, (1, 2)), plain.controller_mem['seen']
 
 # the same click on a still menu: the player hears it after SAME_ACTIONS; the same menu scene for MENU_STUCK_S
 # despite input: the conductor tries Escape and the likely start inputs itself (C1)
@@ -1221,6 +1247,10 @@ assert autopilot.color_name([20, 20, 40]) == 'black' and autopilot.color_name([1
 other_agent = Classifier(lambda a, event: {'tool': 'wait', 'params': {'duration_ms': 100}})
 play(other_agent, 1.0)   # the first screen is a menu: nothing is named there
 assert other_agent.kinds_calls == 0 and not any(e.startswith('classifier') for e in texts(other_agent))
+other_agent.memory['note'], other_agent.memory['mode'] = 'Type: puzzle', None   # 4: a game that waits: no names
+other_agent._menu_now = lambda: False
+other_agent._classify(None, 5.0, None)
+assert other_agent.kinds_calls == 0
 
 # Test variants. Output protocol: the same action as a command line and as a sentence; WRITE written as a JSON tool.
 qwen.VARIANT.update(proto='line')
