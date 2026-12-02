@@ -12,7 +12,8 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 
 ## Standing rules (from the user)
 - Ask before every `python kaggle_run.py` push (CLAUDE.md). A user request for a run counts as approval.
-- Commit only after explicit approval ("comitte"). Decline the Stop hook until then.
+- Commit and push automatically once a change is done and tests are green (user, after F35). Test runs
+  still only with the user's yes. Test settings in learn.py may be committed; reset them before a full run.
 - Nothing invented: unsure -> write "unsicher". No personal data in searches.
 
 ## Subgoals
@@ -153,6 +154,12 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
       move, so self cannot be found and E2 stays empty. Q1: boing's false reset deaths gone (2 signals, 1 contact).
       E2 noise: sopwith learned 4 green bins (terrain) as pickups and 6-7 colors as hazards from 300-500 contacts
       an attempt; boing learned 6 hazard colors from one death: contacts with big background things count.
+- F35 v15 (S1/S2; 1 attempt each, 15 min from queue to end): dodge 4.6 (v14 1.8 x3, v13 7.9/1.8/1.8): S1 steered
+      at 5 s and 10 s, then self known in 309 of 587 play steps (v14: 0), steering keys in 423 (v14: 26), 96
+      contacts, 4 reload deaths (2 with a contact) -> 3 hazard colors learned (black (1,1,1), grays (4,4,4),
+      (5,5,5); whether these are the falling sprites is unverified). sopwith 0: self in 228 of 283 steps, 1080
+      contacts but no death with a contact -> S2 learned nothing (v14: terrain as pickups). boing 38: Space only,
+      no steering keys -> S1 does not apply, self 0. One attempt per game: no score claim beyond "S1 finds self".
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
