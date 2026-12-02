@@ -208,7 +208,8 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 - Committed c2fdd85: W1/W2/4.
 - Committed 5f8f5e4: C2, U1. 009e2ba: WORKGRAPH.
 - Committed 9f16862: K1, C2 check, C2b, E2, LONGER. 305d046: bloat removal (N9). ab1d695: O1-O6, F29-F31. 2ba209c: P1-P5, F32. 9a96ae5: Q1/Q2, R1/R4, F33. Next: S1/S2, F34.
-- Open: learn.py GAMES / ATTEMPTS 3 for v10/v11 (temporary, never committed; reset to None/4 before a full run).
+- e7d2847 (user's call): the v15 test setting (3 games, ATTEMPTS 1) IS committed in learn.py; reset to GAMES = None,
+  ATTEMPTS = 4 before a full run.
 
 ## Folded history (newest last)
 - N1 Runs B..v5: developer budget 12000 + no-thinking fallback; server wait; 429 retry; best-attempt parent; palette; 10-20 frames.
