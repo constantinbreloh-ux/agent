@@ -1063,7 +1063,8 @@ again = FakeServer.body['messages']
 assert [c['type'] for c in again[1]['content']].count('image_url') == 7 and 'grow resources and production' in again[0]['content']
 assert qwen.SURVIVE in again[0]['content'] and qwen.SURVIVE in first[0]['content']
 FakeServer.reply = '1: hazard\n2: Self'
-assert agent.classify(o, [o.image, o.image], None) == ['hazard', 'self'] and FakeServer.body['max_tokens'] == 24
+assert agent.classify(o, [o.image, o.image], ['orange', 'blue'], None) == ['hazard', 'self'] and FakeServer.body['max_tokens'] == 24
+assert 'crop 1: the orange thing; crop 2: the blue thing' in FakeServer.body['messages'][1]['content'][-2]['text']
 # the developer builds on the best attempt, learns what the score counts and gets the colors as control() sees them
 FakeServer.reply = '```python\n# skill: x\nASK = {"a": "b?"}\ndef control(frame, mem): return mem.get("jeff")\n```'
 worse = {**attempt, 'raw': 2.0, 'code': '# skill: run left\ndef control(f, m): pass\n'}
@@ -1128,29 +1129,42 @@ assert track['self']['color'] == [60, 200, 60] and track['self']['blocked'] == [
 assert track['area'][2] >= 620 and track['area'][1] <= 220, track['area']
 assert 'self' in qwen.motion([{**o, 'kind': 'self'} for o in mine] * 6, 10)
 
-# the same click on a still menu: the player hears it after SAME_ACTIONS, then the conductor tries other input
-other_agent = FakeModel(lambda a, event: {'tool': 'click', 'params': {'x': 10, 'y': 10}})
+# the same click on a still menu: the player hears it after SAME_ACTIONS; the same menu scene for MENU_STUCK_S
+# despite input: the conductor tries Escape and the likely start inputs itself (C1)
+autopilot.MENU_STUCK_S = 1.0
+other_agent = FakeModel(lambda a, event: {'tool': 'click', 'params': {'x': 10 + int(a.last_t * 5), 'y': 10}})
 actions = play(other_agent, 4.0)
-assert any('changed nothing' in e for e in texts(other_agent)), texts(other_agent)
 others = [a for a in actions if a.tool == 'press_key' or (a.tool == 'click' and a.params['y'] != 10)]
-assert others and others[0].params == {'key': 'Escape'} and other_agent.stats['same input replaced'] >= 1, actions
+assert others and others[0].params == {'key': 'Escape', 'hold_ms': 100}, actions
+assert other_agent.stats['menu stuck tries'] >= 2 and any(e.startswith('menu screen unchanged') for e in texts(other_agent))
+other_agent = FakeModel(lambda a, event: {'tool': 'click', 'params': {'x': 10, 'y': 10}})
+play(other_agent, 2.0)
+assert any('changed nothing' in e for e in texts(other_agent)), texts(other_agent)
+autopilot.MENU_STUCK_S = 10
 
 # things that move get named once per color; dangerous ones make the player ask for a dodging controller
 class Classifier(FakeModel):
-    def classify(self, obs, crops, view):
-        self.crops = crops
+    def classify(self, obs, crops, names, view):
+        self.crops, self.names = crops, names
         return ['hazard'] * len(crops)
 other_agent = Classifier(lambda a, event: {'tool': 'wait', 'params': {'duration_ms': 100}})
+other_agent._menu_now = lambda: False   # in play: on menus nothing is named
 for k in range(12):
     img = Image.new('RGB', (64, 48), (20, 20, 40))
     img.paste((250, 150, 50), (5 + 4 * k, 20, 13 + 4 * k, 28))
     out = io.BytesIO()
     img.save(out, 'JPEG', quality=95)
-    other_agent.step(types.SimpleNamespace(elapsed_s=0.2 * k, image=out.getvalue(), program_left_s=0.0, last_action={}), [])
+    other_agent.step(types.SimpleNamespace(elapsed_s=0.2 * k, image=out.getvalue(), program_left_s=0.0, last_action={},
+                                           info={'description': 'Avoid the orange squares.', 'controls': 'arrows'}), [])
     time.sleep(0.05)
 assert any(e.startswith('classifier:') and 'hazard' in e for e in texts(other_agent)), texts(other_agent)
 assert any(e.startswith('things that hurt move') for e in texts(other_agent)) and 'hazard' in other_agent.kinds.values(), texts(other_agent)
-assert 'moving now:' in other_agent.memory['signals'] and Image.open(io.BytesIO(other_agent.crops[0])).size[0] > 4
+assert 'moving now:' in other_agent.memory['signals'] and min(Image.open(io.BytesIO(other_agent.crops[0])).size) >= 128
+assert other_agent.names == ['orange'] and other_agent.kinds_calls == 1, other_agent.names
+assert autopilot.color_name([20, 20, 40]) == 'black' and autopilot.color_name([110, 70, 40]) == 'brown'
+other_agent = Classifier(lambda a, event: {'tool': 'wait', 'params': {'duration_ms': 100}})
+play(other_agent, 1.0)   # the first screen is a menu: nothing is named there
+assert other_agent.kinds_calls == 0 and not any(e.startswith('classifier') for e in texts(other_agent))
 
 # Test variants. Output protocol: the same action as a command line and as a sentence; WRITE written as a JSON tool.
 qwen.VARIANT.update(proto='line')

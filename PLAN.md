@@ -183,3 +183,38 @@ Notebook `gga-learn` (`python kaggle_run.py --learn`), nie abgegeben; Ergebnisse
 - C. Gate (offen): der Agent mit Vorlagen (der Schreiber bekommt die Vorlage des passenden Genres) gegen den Agent
   ohne, gepaart auf val, 2 Durchgänge; übernommen nur bei mittlerem Gewinn ≥ Marge, sonst verworfen.
 - D. Test (offen): einmal am Ende auf test; nur das zählt als Beleg.
+
+## Stand 1.12. abends: Läufe 35/36, Wettbewerbsspiele, und was morgen ansteht
+
+Lauf 35 (4 Wettbewerbsspiele × 2 Runden à 120 s, Videos): Mittel 0,068 / 0,061. Größter Verlust: dieselbe wirkungslose
+Eingabe auf Menüs (cavebots: Credits 2 min, Klick knapp über OK; asteroid_capitalist: 67 Klicks neben PLAY auf dem
+Endbildschirm). Controller hielt weiße Pixel für das grüne Schiff (zielte auf sich, floh an den Rand); off_line ohne
+Controller, Orange nie ausgewichen.
+Lauf 36 (danach: `objects()` mit self/kind/blocked/area, Klassifizierer, Gefahrenmeldung, Gleich-Eingabe-Ersatz):
+asteroid_capitalist 690 / 1120 $ (vorher 470 / 260), off_line 42 / 15 (vorher 80 / 76: Klassifizierer vertauschte
+Orange und Blau, der Controller wich dem Falschen aus), cavebots Runde 2 wieder in den Credits (Spieler variierte
+die Klicks, der Ersatz griff nie).
+
+Seitdem gebaut, auf Kaggle noch ungetestet:
+- Priming: „Überleben zuerst“ für alle Rollen; Genre-Leitfaden und Kennzahl erst in der Notiz-Überarbeitung im Spiel,
+  mit den letzten Sekunden als Bildfolge (Lauf 35: die Überarbeitung kopierte die Menü-Notiz).
+- C1: Festhängen im Menü über das Bild (dieselbe Menü-Szene `MENU_STUCK_S` = 10 s trotz Eingaben, wie VideoGameBench
+  „stuck“ misst), dann Escape und die Start-Kandidaten (Space, Enter, Klicks y 500…300), eine je 1,5 s.
+- E3: Klassifizierer nur im Spiel, nur Dinge ≥ 15×15, ≥ 5 Aufrufe gesehen, unähnlich zum Hintergrund; Ausschnitte
+  auf ≥ 128 px vergrößert, Farbe als Wort („orange“); höchstens 6 Aufrufe je Spiel; „self“ nie vom Modell;
+  Gefahrenmeldung nur, wenn der Brief die Farbe nennt. Grund (See, Symbolize, Act, 2603.11601): Objektlisten helfen
+  nur, wenn sie stimmen; selbst erkannte, ungenaue verschlechtern das Spiel.
+
+Offen, Reihenfolge für morgen:
+1. Lernen, Phase C (Gate) starten: Vorlagen mit gegen ohne, gepaart auf val. Voraussetzung: Vorlagen aus einem vollen
+   Phase-B-Lauf über alle 13 Trainingsspiele mit dem jetzigen Entwickler (bisher nur 3 Spiele, Läufe gga-learn 4/5);
+   dafür in `notebook/learn.py` `GAMES = None`, `ATTEMPTS = 4`. Dann Phase C bauen (Schreiber bekommt die Vorlage des
+   passenden Genres) und laufen lassen.
+2. E1: „self“ aktiv testen: im Kontrolltest kurz links/rechts/hoch/runter und sehen, was sich bewegt (Contingency
+   Awareness, Bellemare 2012), statt auf zufällige Tastendrücke zu warten.
+3. E2: Arten aus Folgen bestätigen: berührt self eine Farbgruppe und sinken danach Leben/Gesundheit oder endet der Lauf
+   → hazard (bestätigt); steigt der Score → pickup. Bestätigung schlägt die Vermutung des Klassifizierers; erst
+   bestätigte Gefahren lösen die Bitte um einen Ausweich-Controller aus.
+4. C2: Klick-Präzisierung nach GUI-Lens (2608.03270): `locate` auf dem ganzen Bild, dann den Ausschnitt um die
+   Schätzung vergrößert erneut, dann Jeff prüfen lassen („liegt die Markierung auf dem Knopf?“).
+5. Testlauf auf den 4 Wettbewerbsspielen mit Videos, um C1/E3/Priming zu prüfen.

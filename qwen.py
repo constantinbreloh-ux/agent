@@ -813,8 +813,9 @@ class Agent(AutoPilot):
         return self.controller_code(obs, 'developer', f'after attempt {len(attempts)}', text,
                                     self.brief(obs), think=True, images=frames)
 
-    def classify(self, obs, crops, view):
-        reply = self.ask(obs, 'classifier', f'{len(crops)} things', KINDS, f'Crops 1 to {len(crops)}:',
+    def classify(self, obs, crops, names, view):
+        listed = '; '.join(f'crop {i}: the {n} thing' for i, n in enumerate(names, 1))
+        reply = self.ask(obs, 'classifier', f'{len(crops)} things', KINDS, f'{listed}. Your lines:',
                          8 * len(crops) + 8, crops, lead=self.brief(obs))
         named = {int(n): k.lower() for n, k in re.findall(r'(\d+)\s*[:.)]\s*(self|enemy|hazard|pickup|shot|other)',
                                                           reply, re.I)}

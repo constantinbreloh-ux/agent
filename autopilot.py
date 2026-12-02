@@ -52,8 +52,23 @@ NOVEL_SHARE = 0.005        # new if at least this share of pixels differs from e
 NOVEL_WINDOW_S = 30        # new against the screens of the last this many seconds, not the whole game
 DISPLAY_DIFF = 6           # mean abs change in the progress display box that counts as the display changing
 STUCK_S = 15               # no progress signal this long: wake the player
-SAME_ACTIONS = 3           # the player's same input this often on a still menu: tell it; twice as often: try others
+SAME_ACTIONS = 3           # the player's same input this often on a still menu: tell it
+MENU_STUCK_S = 10          # the same menu scene this long despite input: the conductor tries other inputs ...
+MENU_TRY_S = 1.5           # ... one every this many seconds
 KINDS_AT_ONCE = 4          # things the classifier names in one call
+KINDS_CALLS = 6            # ... at most this many calls a game
+KIND_AGE = 5               # ... only things tracked this many calls
+KIND_AREA = 15 * 15        # ... at least this big on the grid
+KIND_UNLIKE = 90           # ... and this far from the background's color (sum over R, G, B)
+KIND_CROP_PX = 128         # ... crops enlarged to at least this many pixels a side
+COLORS = {'black': (0, 0, 0), 'white': (255, 255, 255), 'gray': (128, 128, 128), 'red': (220, 40, 40),
+          'orange': (250, 150, 30), 'yellow': (240, 220, 40), 'green': (60, 190, 60), 'cyan': (40, 200, 220),
+          'blue': (40, 100, 230), 'purple': (140, 60, 200), 'pink': (240, 120, 190), 'brown': (130, 80, 40)}
+
+
+def color_name(rgb):
+    """The nearest of a few plain color names, as a brief would say it ('avoid the orange squares')."""
+    return min(COLORS, key=lambda n: sum((a - b) ** 2 for a, b in zip(rgb, COLORS[n])))
 DANGER = ('enemy', 'hazard')
 PROBE_WAIT = 4             # decision points (200 ms) to watch after each control-check action
 PROBE_PREP = 2             # decision points to wait after the move or click that sets up a situation
@@ -190,7 +205,7 @@ def objects(frame, mem):
         y, x = ys[at], xs[at]
         found.append({'x': round(float(x.mean()) * c + c // 2), 'y': round(float(y.mean()) * c + c // 2),
                       'w': int(x.max() - x.min() + 1) * c, 'h': int(y.max() - y.min() + 1) * c,
-                      'color': [int(v) for v in small[y, x].mean(0)], 'vx': 0.0, 'vy': 0.0, 'age': 1})
+                      'color': [int(v) for v in np.median(small[y, x], 0)], 'vx': 0.0, 'vy': 0.0, 'age': 1})   # median: edges blur
     pairs = sorted((abs(o['x'] - p['x']) + abs(o['y'] - p['y']), i, j)
                    for i, o in enumerate(found) for j, p in enumerate(tr['objs'])
                    if sum(abs(u - v) for u, v in zip(o['color'], p['color'])) < 90)
@@ -362,9 +377,9 @@ class Agent:
         """Jeff: True if the screen in obs shows `condition` now. One short call; it must answer quickly."""
         return False
 
-    def classify(self, obs, crops, view):
-        """Names what each crop (JPEG bytes around a thing that moves) is for the player: a list of self, enemy,
-        hazard, pickup, shot or other, in order. Or None."""
+    def classify(self, obs, crops, names, view):
+        """Names what each crop (JPEG bytes around a thing that moves; names: its color in a word) is for the
+        player: a list of self, enemy, hazard, pickup, shot or other, in order. Or None."""
         return None
 
     def write(self, obs, goal, view):
@@ -432,7 +447,8 @@ class Agent:
         self.novel_t = self.display_t = self.stuck_t = self.attempt_t = 0.0
         self.recent = deque(maxlen=10)        # the player's last actions, as (tool, key) patterns
         self.same = (None, None, 0)           # the player's last input (rounded), its screen, how often in a row
-        self.kinds, self.kinds_asked = {}, set()   # color bin -> what the classifier named it
+        self.stuck_menu = None                # C1: since when this menu scene shows despite input
+        self.kinds, self.kinds_asked, self.kinds_calls = {}, set(), 0   # color bin -> what the classifier named it
         self.track_mem = {'_track': {}, 'kinds': self.kinds}   # objects() every step, shared with controllers
         self.moving, self.held, self.warned_danger = [], set(), False
         self.restart_t, self.restart_delays = None, []
@@ -572,6 +588,7 @@ class Agent:
             action = self._run_controller(t, image)
         if action is None and self.armed:
             action = self._watch(obs, t, image)
+        action = self._menu_stuck(t, action, image)
         restarting = self.restart_pending and t - self.restart_t < RESTART_WAIT_S
         busy = (self.controller or self.probes or self.queue or obs.program_left_s > PREFETCH_S or restarting
                 or self.armed)
@@ -598,33 +615,52 @@ class Agent:
         return self.held | {str(k).lower() for k in keys if k}
 
     def _classify(self, obs, t, image):
-        """Things tracked a while whose color has no name yet: the classifier names up to KINDS_AT_ONCE."""
+        """E3, run 36: named from tiny crops, on menus and dozens of times a game, the classifier called the
+        background "self" and swapped orange and blue in off_line, and a controller then dodged the wrong things.
+        Now only in play, only things big enough, seen KIND_AGE calls and unlike the background, crops enlarged to
+        KIND_CROP_PX with their color named, at most KINDS_CALLS calls a game. "self" stays the steering test's."""
+        if self._menu_now() or self.kinds_calls >= KINDS_CALLS:
+            return
+        bg = self.track_mem['_track'].get('bg')
+        if bg is None:
+            return
+        ground = np.median(bg.reshape(-1, 3), axis=0)
         new = {}
         for o in self.moving:
             b = tuple(v // KIND_BIN for v in o['color'])
-            if o['age'] >= 3 and o['kind'] == 'unknown' and b not in self.kinds_asked and len(new) < KINDS_AT_ONCE:
+            if (o['age'] >= KIND_AGE and o['kind'] == 'unknown' and b not in self.kinds_asked and len(new) < KINDS_AT_ONCE
+                    and o['w'] * o['h'] >= KIND_AREA and np.abs(np.array(o['color']) - ground).sum() > KIND_UNLIKE):
                 new.setdefault(b, o)
         if not new:
             return
         crops = []
         for o in new.values():
-            box = to_pixels({'x': o['x'] - o['w'] // 2 - 20, 'y': o['y'] - o['h'] // 2 - 20,
-                             'x2': o['x'] + o['w'] // 2 + 20, 'y2': o['y'] + o['h'] // 2 + 20}, *image.size)
+            box = to_pixels({'x': o['x'] - o['w'], 'y': o['y'] - o['h'], 'x2': o['x'] + o['w'], 'y2': o['y'] + o['h']},
+                            *image.size)
+            crop = image.crop((max(box['x'], 0), max(box['y'], 0), box['x2'], box['y2']))
+            scale = max(1, -(-KIND_CROP_PX // max(min(crop.size), 1)))
             out = io.BytesIO()
-            image.crop((max(box['x'], 0), max(box['y'], 0), box['x2'], box['y2'])).save(out, 'JPEG', quality=90)
+            crop.resize((crop.width * scale, crop.height * scale), Image.NEAREST).save(out, 'JPEG', quality=90)
             crops.append(out.getvalue())
-        if self._job('kinds', 'classifier', self.classify, obs, crops, bins=list(new)):
+        names = [color_name(o['color']) for o in new.values()]
+        if self._job('kinds', 'classifier', self.classify, obs, crops, names, bins=list(new), names=names):
             self.kinds_asked.update(new)
+            self.kinds_calls += 1
 
     def _got_kinds(self, job, kinds, here, obs, t):
-        for b, kind in zip(job['bins'], kinds or []):
-            self.kinds[b] = kind
-        named = ', '.join(f'{[v * KIND_BIN + KIND_BIN // 2 for v in b]} {k}' for b, k in zip(job['bins'], kinds or []))
+        kinds = kinds or []
+        for b, kind in zip(job['bins'], kinds):
+            if kind != 'self':   # what the keys steer decides "self", not a guess from a crop
+                self.kinds[b] = kind
+        named = ', '.join(f'{name} {k}' for name, k in zip(job['names'], kinds))
         self.events.append((t, f'classifier: {named}'))
-        if any(k in DANGER for k in kinds or []) and not self.controller and self.writing is None and not self.warned_danger:
+        brief = ' '.join(str(v) for v in ((getattr(obs, 'info', None) or {}).get(k, '') for k in ('description', 'controls'))).lower()
+        sure = [n for n, k in zip(job['names'], kinds) if k in DANGER and n in brief]   # the brief names its color too
+        if sure and not self.controller and self.writing is None and not self.warned_danger:
             self.warned_danger = True   # run 35, off_line: the player dodged itself, 1-2 s late, and was hit
-            self._wake(t, f'things that hurt move on the screen ({named}): ask the writer for a controller that '
-                          'dodges them (WRITE); a player answering every second is too slow to dodge')
+            self._wake(t, f'things that hurt move on the screen ({named}; the brief names {", ".join(sure)}): ask the '
+                          'writer for a controller that dodges them (WRITE); a player answering every second is too '
+                          'slow to dodge')
 
     def _wake(self, t, event):
         self.events.append((t, event))
@@ -1034,31 +1070,44 @@ class Agent:
 
     def _same_again(self, t, action, image):
         """Run 35: on menus the player clicked the same spot 67 times (asteroid_capitalist) and for 2 min
-        (cavebots), just off the button. The same input on the same menu screen SAME_ACTIONS times: tell the
-        player; twice as often: try Escape, Enter and clicks above and below instead."""
+        (cavebots), just off the button. The same input on the same menu screen SAME_ACTIONS times: tell the player
+        (_menu_stuck tries other inputs itself once the screen stays the same)."""
         pattern = action.tool + re.sub(r'\d+', lambda m: str(round(int(m[0]), -1)), json.dumps(action.params, sort_keys=True))
-        states = self.memory['states']
-        menu = self._on_menu() or bool(states and states[-1][1] in ('menu', 'game_over', 'level_end'))
         last, screen, n = self.same
-        n = n + 1 if pattern == last and screen == self._screen() and menu and action.tool not in ('wait', 'skip') else 1
+        n = n + 1 if pattern == last and screen == self._screen() and self._menu_now() and action.tool not in ('wait', 'skip') else 1
         self.same = (pattern, self._screen(), n)
         if n == SAME_ACTIONS:
             self._wake(t, f'{action.tool} {json.dumps(action.params)[:80]} went in {n} times on this screen and '
                           'changed nothing: it does not hit what you mean. Aim at the middle of the button you mean, '
                           'or use other input (a key, Escape, another button)')
-        if n < 2 * SAME_ACTIONS:
+        return action
+
+    def _menu_now(self):
+        states = self.memory['states']
+        return self._on_menu() or bool(states and states[-1][1] in ('menu', 'game_over', 'level_end'))
+
+    def _menu_stuck(self, t, action, image):
+        """C1, run 36: in cavebots' credits the player varied its clicks (y 197, 215, 332, 557) for 2 min, all off
+        the OK button. Stuck is judged by the screen, as VideoGameBench does: the same menu scene for MENU_STUCK_S
+        although inputs went in. Then the conductor tries Escape and the likely start inputs, one every
+        MENU_TRY_S, until the scene changes."""
+        if not self._menu_now() or self.controller:
+            self.stuck_menu = None
             return action
-        p = action.params
-        x, y = p.get('x'), p.get('y')
-        if x is None and p.get('steps'):
-            x, y = p['steps'][0].get('x'), p['steps'][0].get('y')
-        others = [Action('press_key', {'key': 'Escape'}), Action('press_key', {'key': 'Enter'})]
-        if x is not None and y is not None:
-            others += [Action('click', {'x': x, 'y': min(max(round(y + d * image.size[1]), 0), image.size[1] - 1)})
-                       for d in (0.08, -0.08, 0.16, -0.16)]
-        other = others[(n - 2 * SAME_ACTIONS) % len(others)]
-        self.stats['same input replaced'] += 1
-        self.events.append((t, f'same input {n} times on a still menu: {other.tool} {other.params} instead'))
+        s = self.stuck_menu
+        if s is None or s['screen'] != self._screen():
+            s = self.stuck_menu = {'screen': self._screen(), 't': t, 'inputs': 0, 'tried': 0, 'last': -float('inf')}
+        if action is not None and action.tool not in ('skip', 'wait'):
+            s['inputs'] += 1
+        if t - s['t'] < MENU_STUCK_S or s['inputs'] < SAME_ACTIONS or t - s['last'] < MENU_TRY_S:
+            return action
+        tries = [Action('press_key', {'key': 'Escape', 'hold_ms': 100})] + start_candidates(
+            (getattr(self._obs, 'info', None) or {}).get('controls', ''), *image.size)
+        other = tries[s['tried'] % len(tries)]
+        s['tried'] += 1
+        s['last'] = t
+        self.stats['menu stuck tries'] += 1
+        self.events.append((t, f'menu screen unchanged {t - s["t"]:.0f} s despite input: trying {other.tool} {other.params}'))
         return other
 
     def _cap_moves(self, t, action):
