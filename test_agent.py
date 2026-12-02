@@ -1240,6 +1240,17 @@ for k in range(6):
     track['now'] = 0.2 * k
     autopilot.objects(f, track)
 assert track['_track']['reset_t'] == 1.0, track['_track'].get('reset_t')
+# Q1: a reset is a death only when self was seen just before and is gone now (boing: dozens of resets, no self)
+plain.ever_played, plain._menu_now = True, lambda: False
+plain.track_mem = {'_track': {'reset_t': 40.0}}
+n = plain.stats['E2 hazard signals']
+plain._reset_death(40.0)
+assert plain.stats['E2 hazard signals'] == n
+plain.track_mem['_track']['self_t'] = 39.8
+plain._reset_death(40.0)
+assert plain.stats['E2 hazard signals'] == n + 1
+del plain._menu_now
+plain.track_mem = mem
 # P1: a play screen that matches the start screen is no menu once the player reported play
 plain.on_start, plain.was_playing, plain.scene_id = True, False, 0
 plain.play_scenes.add(0)

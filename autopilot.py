@@ -153,6 +153,7 @@ OWN_GAP = 3 * HIT_GAP      # ... this close to self (grid units)
 OWN_BIN = 3                # ... a color seen spawning so this often: all things of that color are own shots
 TELEPORT_MIN = 3           # P4: this many moving things tracked 3+ calls lost at once, and ...
 TELEPORT_SHARE = 0.7       # ... this share of them: the scene was reset (a death that reloads the page), not things moving
+SELF_GONE_S = 1.0          # Q1: a reset is a death only if self was seen this recently and is gone now
 SELF_FRESH_S = 0.4         # ... next to a self seen at most this long ago (v12, cat_out: 36 colors "own" by a stale self)
 ACD_MIN = 20               # O6: calls with a key held (and without it) before its effect on a thing counts (PlaySmith)
 ACD_EFFECT = 3             # ... mean move with the key minus without, grid units a call
@@ -539,6 +540,7 @@ class Agent:
         self.track_mem = {'_track': {}, 'kinds': self.kinds}   # objects() every step, shared with controllers
         self.moving, self.held, self.warned_danger = [], set(), False
         self.key_plan = []                    # P2: (from, to, keys) of the input playing, game time
+        self.screen_size = None               # R1: the screenshot's size in pixels
         self.contacts, self.confirmed = deque(maxlen=200), {}   # E2: (time, color bin) touching self; bin -> kind
         self.c2_moves, self.c2_open = 0, None  # C2 check in qwen.refine: move count, (arm, preview) awaiting its answer
         self.restart_t, self.restart_delays = None, []
@@ -618,15 +620,13 @@ class Agent:
         self.last_t, self._obs = t, obs   # _obs: for jobs started deep inside the conductor
         self.program_left = obs.program_left_s
         image = Image.open(io.BytesIO(obs.image)).convert('RGB')
+        self.screen_size = image.size   # R1: logged per game: are model images (<= 768 px a side) shrunk at all?
         self.track_mem['now'] = t   # what moves, every step: for the player's signals, the classifier, controllers
         self.moving = objects(np.asarray(image.resize((GRID, GRID), Image.NEAREST)), self.track_mem)
         if (t - self.scene_entered_t >= PLAY_S and not self.on_start) or self.was_playing:
             self.play_scenes.add(self.scene_id)   # v10/v11: without a controller the first play scene counted as a
                                                   # menu until it gave way, so the classifier never ran there
-        if self.track_mem['_track'].get('reset_t') == t and self.ever_played and not self._menu_now():
-            self.learn_kinds(t, 'hazard', 'the whole screen changed at once')   # O5: dodge reloads the page on death
-            # shortcut: a full-screen flash on a level change also counts; if E2 then names pickups hazards, require
-            # self to be gone afterwards too
+        self._reset_death(t)
         self._contacts(t)
         self._classify(obs, t, image)
         self._check_scene(t, np.asarray(image), image)
@@ -778,6 +778,11 @@ class Agent:
         if not self._menu_now():   # O1: how often self is known in play, the first link of the E2 chain
             self.stats['E2 play steps'] += 1
             self.stats['E2 play steps with self'] += bool(me)
+            keys = self.track_mem['_track'].get('keys') or set()   # Q2, v13 dodge 2/3: self 0 under the seed controller
+            self.stats['E2 play steps with steering keys'] += bool(keys & set(STEER))
+            self.stats['E2 play steps with other keys'] += bool(keys - set(STEER))
+            best = max((o.get('steered', 0) for o in self.moving), default=0)
+            self.stats['E2 best steered'] = max(self.stats['E2 best steered'], best)   # SELF_AFTER makes self
         if me:
             mine = tuple(v // KIND_BIN for v in me['color'])
             for o in self.moving:
@@ -789,6 +794,14 @@ class Agent:
         dangers = re.search(r'^\s*Dangers:\s*(.*)$', self.memory.get('note') or '', re.M | re.I)
         self.track_mem['unknown_danger'] = bool(dangers and dangers.group(1).strip()[:4].lower() not in ('', 'none')
                                                 and not any(k in DANGER for k in self.kinds.values()))
+
+    def _reset_death(self, t):
+        """O5/P4: dodge reloads the page on death (the tracker sees a reset). Q1, v13: boing (a scroller) gave 16-44
+        such signals an attempt, none with a contact: a reset counts only when self was seen just before and is gone."""
+        tr = self.track_mem['_track']
+        if (tr.get('reset_t') == t and self.ever_played and not self._menu_now()
+                and 0 < t - tr.get('self_t', -9) <= SELF_GONE_S):
+            self.learn_kinds(t, 'hazard', 'the tracked things vanished at once')
 
     def learn_kinds(self, t, kind, why):
         """E2, kinds from consequences: v9, dodge_that_shit had no kinds (0 classifier calls) and far/cat had them

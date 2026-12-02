@@ -99,6 +99,9 @@ def play(name, part, seed=None, playbook=None):
            'kinds learned': dict(Counter(agent.confirmed.values())),
            # O1: where the E2 chain breaks: self known in play? contacts? deaths seen, with a contact? classifier votes
            'E2 check': {k: v for k, v in agent.stats.items() if k.startswith(('E2', 'kind answers'))},
+           # R1/R4: screenshot px and where things moved (grid 0-999); the analyst's game type next to the genre
+           'screen px, play area': (agent.screen_size, agent.track_mem['_track'].get('area')),
+           'note type': (re.findall(r'^\s*Type:\s*(.*)$', agent.memory.get('note') or '', re.M) or [None])[0],
            'self keys, own shots': (agent.track_mem['_track'].get('effects'), {str(b): n for b, n in (agent.track_mem['_track'].get('own_bins') or {}).items()}),
            'wall s': round(time.time() - began), 'notebook RSS MB': rss_mb()}
     print(json.dumps(row), flush=True)

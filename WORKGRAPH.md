@@ -136,6 +136,13 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
       counted 36 colors as own shots (Space held = fire_t every call; a stale self) -> real hazards may be hidden.
       (4) no death signal at all in 12 attempts (dodge reloads: no full-screen change seen either). super_section 3
       sat on a loading screen all attempt; 8 replies failed on "WHEN inside a command chain".
+- F33 v13 (P1-P5, same games as v12): dodge 7.9/1.8/1.8 (first score above 1.9 ever), boing 37 x3, cat_out
+      31/29/30, super_section 1640/1502/0 (v12 0/256/0). Play steps now ~all steps (P1 works; v12: 0 in dodge/boing).
+      dodge 1: self in 154 of 587 steps, 19 contacts, 4 reload deaths (P4) of which 2 with a contact -> E2 learned
+      2 hazard colors (gray, black bins; whether those are the falling things is unverified). dodge 2/3 (seed
+      controller, press_key 100-150 ms): self 0 again, cause unknown. boing: 16-44 death signals per attempt with 0
+      contacts: P4 fires in the scroller (false positives; harmless only while self is unknown). cat_out: self in
+      0-2 steps. super_section 3 sat on the loading screen again (2 of the last 6 attempts). P5: 0 WHEN failures.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
@@ -168,6 +175,17 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    next to a self seen <= 0.4 s ago, a color after 3 such. P4 (read dodge's game.js: death = alert + page reload,
    every sprite jumps back; no full-screen change) >= 3 moving things and >= 70% of them lost in one call =
    reset = death signal. P5 'wait N; WHEN: c | cmd' parses (waits dropped). Test run v13: the v12 games, 3 attempts.
+5. [built, user's call after F33] Q1 a reset is a death only if self was seen <= 1 s before and is
+   gone now (_reset_death). Q2 'E2 check' adds play steps with steering / other keys and the best 'steered' score.
+   Q3 (analysis): super_section shows [LOADING ...] until document.fonts.onloadingdone fires (main.js); its
+   font is only named in CSS, so whether the event fires depends on the browser: no input helps; a harness/game
+   flake, not the agent (2 of 6 attempts).
+   Open idea (user): sharper images early. Model calls get screens shrunk to <= 768 px a side (qwen.ask
+   thumbnail); the real screenshot size is not logged yet (unknown).
+6. [built, user's call] R1 row 'screen px, play area' (screenshot size, where things moved); R4 row 'note type'
+   (the analyst's Type line) next to 'genre'. Only if screens are > 768 px or the play area is small, and types
+   are often wrong: give the analyst's start note the full image / play-area crop. Test run v14: dodge (Q2),
+   boing (Q1), petty_kingdoms, sopwith_back (four genres for R4), 3 attempts.
 4. Then S4 (phase C), with GAMES = None, ATTEMPTS = 4.
 
 ## Uncommitted changes (need approval)
@@ -175,7 +193,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 - Committed ea72532: T1-T5.
 - Committed c2fdd85: W1/W2/4.
 - Committed 5f8f5e4: C2, U1. 009e2ba: WORKGRAPH.
-- Committed 9f16862: K1, C2 check, C2b, E2, LONGER. 305d046: bloat removal (N9). ab1d695: O1-O6, F29-F31. Next: P1-P5, F32.
+- Committed 9f16862: K1, C2 check, C2b, E2, LONGER. 305d046: bloat removal (N9). ab1d695: O1-O6, F29-F31. 2ba209c: P1-P5, F32. Next: Q1/Q2, R1/R4, F33.
 - Open: learn.py GAMES / ATTEMPTS 3 for v10/v11 (temporary, never committed; reset to None/4 before a full run).
 
 ## Folded history (newest last)
