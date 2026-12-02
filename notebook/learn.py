@@ -10,12 +10,14 @@ import importlib.util
 import json
 import re
 import time
+from collections import Counter
 from pathlib import Path
 
 PHASE = 'B'
 MINUTES = {'A': 2, 'B': 1}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
 ATTEMPTS = 4
 GAMES = None   # all of train; a list for a check run
+LONGER = {'far_from_ground_control': 2, 'dodge_that_shit': 2}   # F26: their score caps out within 1 min: x2 the time
 SHOT_S = 5   # one screenshot every 5 s of an attempt for the developer: 12 a minute, ~400 tokens each
 
 tool = next(Path('/kaggle/input').rglob('tools/extra_games.py'))
@@ -62,7 +64,7 @@ def play(name, part, seed=None, playbook=None):
     began, first = time.time(), len(Agent.replies)
     Agent.seed, Agent.playbook = seed, playbook
     game = Game(name)
-    game.initialize({'minutes': MINUTES})
+    game.initialize({'minutes': MINUTES * LONGER.get(name, 1)})
     tools, steps, refused, timeline, obs, shots, seen = game.tools(), 0, 0, [], None, [], []
     while not game.is_terminal():
         obs = game.get_observation()
@@ -93,6 +95,8 @@ def play(name, part, seed=None, playbook=None):
            'controllers': len(agent.library), 'controller steps': agent.att_steps['controller'],
            'jeff armed / fired / sensor calls': (agent.stats['jeff armed'], agent.stats['jeff fired'],
                                                  agent.stats['jeff sensor calls']),
+           'C2 check': {k: v for k, v in agent.stats.items() if k.startswith(('C2', 'clicks', 'jeff ring'))},
+           'kinds learned': dict(Counter(agent.confirmed.values())),
            'wall s': round(time.time() - began), 'notebook RSS MB': rss_mb()}
     print(json.dumps(row), flush=True)
     developer = {'raw': game.best_value, 'timeline': timeline, 'frames': shots, 'motion': motion(seen, steps),

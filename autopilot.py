@@ -150,6 +150,7 @@ DIRECTIONS = {'left': (-1, 0), 'right': (1, 0), 'up': (0, -1), 'down': (0, 1)}
 HIT_GAP = 10               # threats()/best_move(): boxes closer than this many grid units count as touching
 LOOK_STEP = 0.1            # ... predicted every this many seconds
 DANGER_KINDS = ('enemy', 'hazard', 'shot')
+CONTACT_S = 3.0            # E2: a death or a score change is blamed on what touched self this long before it was seen
 
 
 def ahead(o, s):
@@ -163,6 +164,13 @@ def _gap(a, ax, ay, b, bx, by):
     return max(abs(ax - bx) - (a['w'] + b['w']) / 2, abs(ay - by) - (a['h'] + b['h']) / 2)
 
 
+def _danger(o, mem):
+    """Dangerous: enemy, hazard, shot; E2 fallback: also a tracked unknown thing while the note names dangers and no
+    kind is known yet (v9, dodge_that_shit: no kinds at all, so threats() and best_move() saw nothing)."""
+    return o.get('kind') in DANGER_KINDS or bool(mem.get('unknown_danger') and o.get('kind') == 'unknown'
+                                                and o.get('age', 0) >= 3)
+
+
 def threats(mem, horizon=2.0):
     """W1: the dangerous things that will touch self within horizon seconds if self stays: [{**thing, "t": seconds,
     "side": left/right/above/below}], soonest first. Dangerous: enemy, hazard, shot. [] without a self."""
@@ -170,7 +178,7 @@ def threats(mem, horizon=2.0):
     if not me:
         return out
     for o in (mem.get('_track') or {}).get('last') or []:
-        if o.get('kind') not in DANGER_KINDS:
+        if not _danger(o, mem):
             continue
         for k in range(int(horizon / LOOK_STEP) + 1):
             x, y = ahead(o, k * LOOK_STEP)
@@ -190,7 +198,7 @@ def best_move(mem, horizon=1.0):
     me, tr = mem.get('self'), mem.get('_track') or {}
     if not me:
         return None
-    things = [o for o in tr.get('last') or [] if o.get('kind') in DANGER_KINDS + ('pickup',)]
+    things = [o for o in tr.get('last') or [] if _danger(o, mem) or o.get('kind') == 'pickup']
     area = mem.get('area') or [0, 0, 999, 999]
     moves = {'stay': (0, 0)}
     for name, speed in (tr.get('speed') or {}).items():
@@ -541,6 +549,8 @@ class Agent:
         self.kinds, self.kinds_asked, self.kinds_calls = {}, set(), 0   # color bin -> what the classifier named it
         self.track_mem = {'_track': {}, 'kinds': self.kinds}   # objects() every step, shared with controllers
         self.moving, self.held, self.warned_danger = [], set(), False
+        self.contacts, self.confirmed = deque(maxlen=200), {}   # E2: (time, color bin) touching self; bin -> kind
+        self.c2_moves, self.c2_open = 0, None  # C2 check in qwen.refine: move count, (arm, preview) awaiting its answer
         self.restart_t, self.restart_delays = None, []
         self.over_times, self.memory['causes'] = [], []   # when attempts ended; causes the lessons named
         self.diag_t, self.diagnoses, self.mtrial, self.modules_t = 0.0, [], None, None
@@ -622,6 +632,7 @@ class Agent:
         image = Image.open(io.BytesIO(obs.image)).convert('RGB')
         self.track_mem['now'] = t   # what moves, every step: for the player's signals, the classifier, controllers
         self.moving = objects(np.asarray(image.resize((GRID, GRID), Image.NEAREST)), self.track_mem)
+        self._contacts(t)
         self._classify(obs, t, image)
         self._check_scene(t, np.asarray(image), image)
         self._signals(t, image, obs.image)
@@ -741,7 +752,7 @@ class Agent:
     def _got_kinds(self, job, kinds, here, obs, t):
         kinds = kinds or []
         for b, kind in zip(job['bins'], kinds):
-            if kind != 'self':   # what the keys steer decides "self", not a guess from a crop
+            if kind != 'self' and b not in self.confirmed:   # the keys decide "self", consequences (E2) the rest
                 self.kinds[b] = kind
         named = ', '.join(f'{name} {k}' for name, k in zip(job['names'], kinds))
         self.events.append((t, f'classifier: {named}'))
@@ -752,6 +763,31 @@ class Agent:
             self._wake(t, f'things that hurt move on the screen ({named}; the brief names {", ".join(sure)}): ask the '
                           'writer for a controller that dodges them (WRITE); a player answering every second is too '
                           'slow to dodge')
+
+    def _contacts(self, t):
+        """E2: which colors touch self now; and whether unknown things count as dangers (see _danger)."""
+        me = next((o for o in self.moving if o['kind'] == 'self'), None)
+        if me:
+            mine = tuple(v // KIND_BIN for v in me['color'])
+            for o in self.moving:
+                b = tuple(v // KIND_BIN for v in o['color'])
+                if o is not me and b != mine and o['age'] >= 2 and _gap(o, o['x'], o['y'], me, me['x'], me['y']) <= HIT_GAP:
+                    self.contacts.append((t, b))
+        dangers = re.search(r'^\s*Dangers:\s*(.*)$', self.memory.get('note') or '', re.M | re.I)
+        self.track_mem['unknown_danger'] = bool(dangers and dangers.group(1).strip()[:4].lower() not in ('', 'none')
+                                                and not any(k in DANGER for k in self.kinds.values()))
+
+    def learn_kinds(self, t, kind):
+        """E2, kinds from consequences: v9, dodge_that_shit had no kinds (0 classifier calls) and far/cat had them
+        wrong per color. The colors that touched self last within CONTACT_S before a death are hazards; before the
+        progress display changed, pickups. Such a kind is final and beats the classifier."""
+        recent = [(ct, b) for ct, b in self.contacts if t - CONTACT_S <= ct <= t]
+        if not recent:
+            return
+        last = max(ct for ct, _ in recent)
+        for b in {b for ct, b in recent if ct >= last - 0.5} - set(self.confirmed):
+            self.kinds[b] = self.confirmed[b] = kind
+            self.events.append((t, f'E2: color bin {b} is a {kind} (touched self {t - last:.1f} s before)'))
 
     def _wake(self, t, event):
         self.events.append((t, event))
@@ -764,6 +800,8 @@ class Agent:
         return self.on_start or self.scene_id not in self.play_scenes
 
     def _bump(self, game_over=False):
+        if game_over:
+            self.learn_kinds(self.last_t, 'hazard')
         self.epoch += 1
         if not game_over:
             self.hard_epoch = self.epoch
@@ -1609,6 +1647,7 @@ class Agent:
             self.ticking = bool(sum(self.display_ticks) >= TICKING)   # a clock or timer, not progress
             if changed and not self.ticking:
                 self.display_t = t
+                self.learn_kinds(t, 'pickup')
             self.box = crop
         pattern, count = Counter(self.recent).most_common(1)[0] if self.recent else (None, 0)
         unused = [label for label, keys in self.probe_keys if keys and not any(k in self.used_keys for k in keys)]

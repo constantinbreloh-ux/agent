@@ -21,7 +21,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
       Test run gga-learn v7: petty_kingdoms, glitched_15, terraform x 3 attempts. parent: F3
 - S3 [T1-T5 built, T6 open] Tools review against "Writing effective tools for agents" (Anthropic, 2025-09-11). parent: F4
 - S4 [pending] Phase C: gate templates vs none, paired on val, 2 rounds (PLAN.md). Wait for S2: templates should cover both kinds of games.
-- S5 [pending] E1 active self test, E2 kinds from consequences, C2 click refinement (locate -> crop -> verify).
+- S5 [built, untested in a run] E2 kinds from consequences, C2 + C2b click refinement with A/B check. E1 passive (W2).
 - S6 [pending] Competition test run (4 games, videos) to check C1/E3/priming.
 
 ## Findings
@@ -88,6 +88,18 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
       controllers called best_move/threats. far/cat: classifier inconsistent per color (gray other vs gray hazard,
       pink self vs pink other). -> E2 justified.
 - F25 dodge_that_shit is 1.8 in every attempt of v6-v9 and far_from_ground_control tops at 680 again: readers suspect.
+- F26 R1 (game code + games_extra.json read): both readers are right, the values are ceilings. far: score +0.2 per
+      frame (~12/s), so 680 = alive the whole 1-min attempt (reference 1280 is for 2 min). dodge: marked trivial
+      (idle 1.1, reference 1.3); 13 things fall at once at 1.1-2.8 px/frame onto a 1.5 px/frame player, a hit
+      reloads the page (alert + window.location); 1.8 s is likely the first wave (unsicher). -> Neither game can show
+      a gain in 1-min phase-B attempts: leave them out of check runs.
+- F27 Built (uncommitted, tests green): K1 keydown/keyup inside chains (replay of v9: 56 -> 0 failures; 12 empty
+      thinking replies stay). C2 check: A/B per move in slow games (every other move keeps the player's spots, both
+      arms look the spot up), 'answered' = the 64x64 preview changed at the next player call; shift logged as event
+      + 'C2 shift px'. C2b: Jeff also sees a decoy ring (confirmed / blind / no); named + interpolated drags
+      (DRAG_MOVES 6). E2: contact (gap <= HIT_GAP) within CONTACT_S before a death -> hazard, before a progress
+      display change -> pickup, final over the classifier; fallback: unknown things are dangers while the note
+      names dangers and no kind is known. learn.py row: 'C2 check', 'kinds learned'.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
@@ -101,15 +113,19 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
       a per-game code world model from the developer (W3) later, in phase B.
 
 ## Plan (next)
-1. [done] T1-T5 committed (ea72532).
-2. [running] Test run gga-learn v8 (pushed, user approved) on the thinking games + rainbow_dash (H3), measured with tool_stats.py.
-3. Analyse v7 in detail (F9): why petty stays at 1, is 1500 thinking tokens enough (21 fallbacks), slow() flipping. Then S4.
+1. [done] K1/C2 check/C2b/E2 committed.
+2. [pushed, user approved] Test run v10: petty, glitched, terraform (C2 A/B, drags) + cat_out, boing, super_section
+   (E2) + dodge, far at 2 min (learn.py LONGER, user's call after F26). Read 'C2 check' (refined vs control
+   answered share) and 'kinds learned'.
+3. Then S4 (phase C), with GAMES = None, ATTEMPTS = 4.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
 - Committed ea72532: T1-T5.
 - Committed c2fdd85: W1/W2/4.
-- Open: C2, U1 (qwen.py, autopilot.py, test_agent.py); learn.py GAMES = 6 games, ATTEMPTS = 3 for v9 (reset to None/4 before a full run).
+- Committed 5f8f5e4: C2, U1. 009e2ba: WORKGRAPH.
+- Open: K1, C2 check, C2b, E2 (qwen.py, autopilot.py, test_agent.py, learn.py row); learn.py GAMES = 6 games,
+  ATTEMPTS = 3 for v9 (temporary, never committed; reset to None/4 before a full run).
 
 ## Folded history (newest last)
 - N1 Runs B..v5: developer budget 12000 + no-thinking fallback; server wait; 429 retry; best-attempt parent; palette; 10-20 frames.
@@ -119,6 +135,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 - N7 Commit 7154963 approved and pushed; T1-T5 built.
 - N6 User asked to apply Self-Context instead of compaction: WORKGRAPH.md + CLAUDE.md rule.
 - N5 User asked for the agent's tools; scroll + keydown/keyup added to the player's commands (one per ACTION line).
+- N8 v8 -> F17-F19, C2/U1 built, v9 -> F21-F25. User: build a C2 check, K1, E2, C2b, R1 -> F26, F27.
 
 ## Retracted
 - (none yet)

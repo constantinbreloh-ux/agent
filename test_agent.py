@@ -954,11 +954,22 @@ steps = qwen.parse('ACTION: press 2; hold 1+ArrowUp 300', 641, 481)['params']['s
 assert steps[0]['keys'] == ['2'] and steps[0]['duration_ms'] == 100 and steps[2]['keys'] == ['1', 'ArrowUp'] and steps[2]['duration_ms'] == 300, steps
 assert qwen.parse('ACTION: WRITE: dodge the red ships', 641, 481) == {'write': 'dodge the red ships'}
 assert qwen.parse('ACTION: WHEN: a ship is near | press Space', 641, 481)['when'] == 'a ship is near'
-# scroll, keydown and keyup: tools of their own, one per ACTION line; scaled like every other position
+# scroll, keydown and keyup alone: tools of their own; scaled like every other position
 assert qwen.parse('ACTION: scroll 500 999 -100', 641, 481) == {'tool': 'scroll', 'params': {'x': 320, 'y': 480, 'dy': -100}}
 assert qwen.parse('ACTION: keydown right', 641, 481) == {'tool': 'key_down', 'params': {'key': 'ArrowRight'}}
 assert qwen.parse('State: playing\nACTION: keyup ArrowRight;', 641, 481) == {'tool': 'key_up', 'params': {'key': 'ArrowRight'}}
-for bad, why in (('ACTION: keydown Space; press x', 'stands alone'), ('ACTION: scroll 500', 'scroll X Y DY')):
+# K1: inside a chain keydown holds the key in every later step and at the end; keyup lets it go (v9: 56 failures)
+steps = qwen.parse('ACTION: keyup ArrowLeft; keydown ArrowRight; press Space; wait 300', 641, 481)['params']['steps']
+assert [st['keys'] for st in steps] == [['Space', 'ArrowRight'], ['ArrowRight'], ['ArrowRight'], ['ArrowRight']], steps
+steps = qwen.parse('ACTION: keydown a; wait 200; keyup a; press b', 641, 481)['params']['steps']
+assert [st['keys'] for st in steps] == [['a'], ['b'], [], []], steps
+# C2b: a drag slides through DRAG_MOVES moves with the button held; its name goes with its start
+decision = qwen.parse('ACTION: drag 0 500 999 500 Recruit slider', 1000, 1000)
+steps = decision['params']['steps']
+assert decision['targets'] == [(0, 'Recruit slider')] and len(steps) == qwen.DRAG_MOVES + 2, steps
+assert all(st['buttons'] == ['left'] for st in steps[:-1]) and steps[-1]['buttons'] == []
+assert [st['x'] for st in steps[:-1]] == sorted(st['x'] for st in steps[:-1]) and steps[-2]['x'] == 999, steps
+for bad, why in (('ACTION: scroll 1 2 3; press x', 'stands alone'), ('ACTION: scroll 500', 'scroll X Y DY')):
     try:
         qwen.parse(bad, 641, 481)
         raise AssertionError('should fail: ' + bad)
@@ -968,7 +979,7 @@ for bad, why in (('ACTION: keydown Space; press x', 'stands alone'), ('ACTION: s
 for bad, hint in (('ACTION: press', 'press KEY [MS], the key first'), ('ACTION: click 500', 'click X Y on the 0-999 grid'),
                   ('ACTION: jump', 'one of press, hold'), ('Progress: 1', "end with a line such as 'ACTION: press Space'"),
                   ('ACTION: click 1 2; WHEN: a ship | press Space', 'goes on a line of its own'),
-                  ('ACTION: keydown', 'keydown KEY alone')):
+                  ('ACTION: keydown', 'keydown KEY')):
     try:
         qwen.parse(bad, 641, 481)
         raise AssertionError('should fail: ' + bad)
@@ -1147,11 +1158,16 @@ assert agent.develop(o, [o.image] * 5, [{**attempt, 'playbook': 'old plan'}]) ==
 asked = FakeServer.body['messages'][1]['content'][-2]['text']
 assert 'Playbook of the best attempt:\nold plan' in asked and 'playbook lines only' in asked and 'Colors on' not in asked, asked
 assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and 'coach' in FakeServer.body['messages'][0]['content']
-# C2: in a slow game a named click is looked for in a zoomed crop and moved only if Jeff confirms the ring
+# C2: in a slow game a named click is looked for in a zoomed crop; Jeff sees a ring on the spot and one on a decoy
+# (C2b). C2 check: every other move is the control arm and keeps the player's spot.
 qwen.VARIANT.update(proto='line')
-for answers, spot in ((['ACTION: click 700 505 Send army', '500,500', 'Yes'], (44, 22)),
-                      (['ACTION: click 700 505 Send army', '500,500', 'No'], (44, 23)),
-                      (['ACTION: click 700 505 Send army', 'none'], (44, 23))):
+agent.c2_moves, agent.c2_open = 0, None
+click = 'ACTION: click 700 505 Send army'
+for answers, spot in (([click, '500,500', 'Yes', 'No'], (44, 22)),    # refined: confirmed
+                      ([click, '500,500', 'Yes', 'Yes'], (44, 23)),   # control: Jeff blind, kept anyway
+                      ([click, '500,500', 'No'], (44, 23)),           # refined: Jeff says no to the spot
+                      ([click, 'none'], (44, 23)),                    # control: not found
+                      ([click, '500,500', 'Yes', 'Yes'], (44, 22))):  # refined: Jeff blind, locate taken
     replies = list(answers)
     server.RequestHandlerClass = Ordered
     decision = agent.think(o, 'ready', agent._view(5.0))
@@ -1159,7 +1175,13 @@ for answers, spot in ((['ACTION: click 700 505 Send army', '500,500', 'Yes'], (4
     steps = decision['params']['steps']
     assert (steps[0]['x'], steps[0]['y']) == spot == (steps[1]['x'], steps[1]['y']) and not replies, (answers, steps)
     assert 'targets' not in decision and 'target' not in steps[0]
-assert agent.replies[-1][5] == 'locate' and agent.stats['clicks refined'] == 1 and agent.stats['clicks kept'] == 2
+assert agent.replies[-1][5] == 'jeff' and agent.stats['clicks refined'] == 3 and agent.stats['clicks kept'] == 2
+assert (agent.stats['jeff ring confirmed'], agent.stats['jeff ring blind'], agent.stats['jeff ring no']) == (1, 2, 1)
+assert (agent.stats['C2 refined moves'], agent.stats['C2 control moves'], agent.stats['C2 refined answered']) == (2, 2, 0)
+assert any('C2 refined: Send army 44,23 -> 44,22 (1 px)' in e for _, e in agent.events), agent.events[-5:]
+agent.c2_open = ('control', np.zeros((qwen.NOVEL_SIZE, qwen.NOVEL_SIZE), np.float32) + 255)   # a screen that changed
+agent.c2_outcome(o)
+assert agent.stats['C2 control answered'] == 1 and agent.c2_open is None
 qwen.VARIANT.update(proto='json')
 qwen.Agent.playbook, agent.memory['note'], agent.memory['mode'] = None, None, None
 FakeServer.reply = '{"tool":"click","params":{"x":0,"y":999}}'
@@ -1233,6 +1255,28 @@ entry = plain._new_entry('# skill: t\nP = {}\nASK = {"a": "b?"}\ndef control(fra
 plain._start(entry, 2.0)
 plain._run_controller(2.0, Image.new('RGB', (64, 48)))
 assert plain.controller_mem['seen'] == ([], None, (1, 2)), plain.controller_mem['seen']
+# E2 fallback: while the note names dangers and no kind is known, tracked unknown things count as dangers
+rock['kind'] = 'unknown'
+assert autopilot.threats(mem) == [] and len(autopilot.threats({**mem, 'unknown_danger': True})) == 1
+# E2: the color that touched self last before a death is a hazard for good (the classifier cannot undo it);
+# one that touched it before the progress display changed is a pickup
+blob = {'x': 500, 'y': 790, 'w': 40, 'h': 40, 'color': [250, 10, 10], 'age': 4, 'kind': 'unknown'}
+coin = {'x': 100, 'y': 100, 'w': 20, 'h': 20, 'color': [10, 250, 10], 'age': 4, 'kind': 'unknown'}
+plain.moving, plain.memory['note'] = [{**me, 'color': [10, 10, 250], 'age': 9}, blob, coin], 'Dangers: red blobs fall'
+plain._contacts(10.0)
+assert plain.track_mem['unknown_danger'] and list(plain.contacts) == [(10.0, (7, 0, 0))], plain.contacts
+plain.last_t = 11.0
+plain._bump(game_over=True)
+assert plain.kinds[(7, 0, 0)] == 'hazard' == plain.confirmed[(7, 0, 0)] and (0, 7, 0) not in plain.kinds
+plain._got_kinds({'bins': [(7, 0, 0)], 'names': ['red']}, ['pickup'], None, None, 12.0)
+plain._contacts(12.0)
+assert plain.kinds[(7, 0, 0)] == 'hazard' and not plain.track_mem['unknown_danger']
+coin.update(x=500, y=770)
+plain._contacts(20.0)
+plain.learn_kinds(20.5, 'pickup')
+assert plain.confirmed == {(7, 0, 0): 'hazard', (0, 7, 0): 'pickup'}, plain.confirmed
+assert any(e.startswith('E2: color bin (0, 7, 0) is a pickup') for e in texts(plain)), texts(plain)
+plain.moving, plain.memory['note'], rock['kind'] = [], None, 'hazard'
 
 # the same click on a still menu: the player hears it after SAME_ACTIONS; the same menu scene for MENU_STUCK_S
 # despite input: the conductor tries Escape and the likely start inputs itself (C1)

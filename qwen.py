@@ -13,7 +13,7 @@ from collections import Counter
 import numpy as np
 from PIL import Image, ImageDraw
 
-from autopilot import GRID, JEFF_READ, Agent as AutoPilot, to_pixels
+from autopilot import GRID, JEFF_READ, NOVEL_PIXEL, NOVEL_SIZE, Agent as AutoPilot, to_pixels
 
 SERVER = 'http://localhost:8000/v1/chat/completions'
 
@@ -58,15 +58,15 @@ hold KEY+KEY [MS]     hold keys together for MS ms (default 500), then release; 
                       mouse button at the pointer, e.g. move 500 300; hold MouseLeft+ArrowUp 800 (aim, fire, fly)
 click X Y [NAME]      left click; rclick X Y for a right click; NAME: what the click should hit
 move X Y              move the pointer without clicking (aiming, hovering)
-drag X1 Y1 X2 Y2      press, move, release
+drag X1 Y1 X2 Y2 [NAME] press at X1 Y1, slide to X2 Y2, release (sliders); NAME: what the drag grabs
 wait MS               do nothing
 scroll X Y DY         mouse wheel at X Y; DY > 0 scrolls down, < 0 up, 100 = one notch (maps, lists, zoom)
-keydown KEY           press KEY and keep it held while you think, until keyup KEY or your next command chain
-                      (steer, accelerate, keep firing)
-keyup KEY             release a key held by keydown
+keydown KEY           press KEY and keep it held while the chain plays and you think, until keyup KEY or a
+                      chain that does not hold it (steer, accelerate, keep firing)
+keyup KEY             release a key held by keydown, e.g. keyup ArrowLeft; keydown ArrowRight; wait 300
 Commands joined with ; play one after another while you think, e.g. hold ArrowRight 500; press Space.
 repeat N first on the line plays the whole chain N times, e.g. repeat 20 press 2; wait 250 (instead of writing it 20 times)
-scroll, keydown and keyup stand alone: one of them per ACTION line, not joined with ;'''
+scroll stands alone: one per ACTION line, not joined with ;'''
 WHEN_EXAMPLES = [   # condition, then the action as json, as commands and as a sentence
     ('the player stands at the edge of the platform', '{"tool":"press_key","params":{"key":"Space"}}', 'press Space',
      'I press Space'),
@@ -348,7 +348,8 @@ ZOOM_LOCATE = '''The image is an enlarged part of a game screen. Find the named 
 x,y on a 0-999 grid over this image (x: left to right, y: top to bottom), e.g. 412,230, or none if it is not in the
 image, and nothing else.'''
 ZOOM = 0.3          # C2: the crop around a named click, as a share of the screen's width and height (about 2.5x zoom)
-ZOOM_CLICKS = 5     # ... at most this many clicks of one reply are looked up (two calls each, ~0.5 s)
+ZOOM_CLICKS = 5     # ... at most this many clicks of one reply are looked up (three calls each, ~0.6 s)
+C2_CHANGED = 0.005  # C2 check: a move counts as answered if this share of a 64x64 gray preview changed by > NOVEL_PIXEL
 
 LOCATE = '''Find the named thing on the screenshot. Reply with its centre as x,y on a 0-999 grid (x: left to right,
 y: top to bottom), e.g. 412,230, and nothing else.'''
@@ -473,18 +474,20 @@ USAGE = {   # T1: what a failed command is told, the right form with an example
     'press': 'press KEY [MS], the key first, e.g. press Space or press 2 100',
     'hold': 'hold KEY+KEY [MS], e.g. hold ArrowRight 500 or hold MouseLeft+ArrowUp 800',
     'click': 'click X Y on the 0-999 grid, e.g. click 500 300', 'rclick': 'rclick X Y, e.g. rclick 500 300',
-    'move': 'move X Y, e.g. move 500 300', 'drag': 'drag X1 Y1 X2 Y2, e.g. drag 100 500 800 500',
+    'move': 'move X Y, e.g. move 500 300', 'drag': 'drag X1 Y1 X2 Y2 [NAME], e.g. drag 100 500 800 500 volume slider',
     'wait': 'wait MS, e.g. wait 500', 'scroll': 'scroll X Y DY, e.g. scroll 500 500 100',
-    'keydown': 'keydown KEY alone on the ACTION line, e.g. ACTION: keydown ArrowRight',
-    'keyup': 'keyup KEY alone on the ACTION line, e.g. ACTION: keyup ArrowRight',
+    'keydown': 'keydown KEY, e.g. keydown ArrowRight; wait 500', 'keyup': 'keyup KEY, e.g. keyup ArrowRight',
     'repeat': 'repeat N first on the line, e.g. ACTION: repeat 10 press 2; wait 250'}
 USAGE['tap'] = USAGE['press']
 REPEAT_STEPS = 200   # a sequence holds at most 200 steps
+DRAG_MOVES = 6       # a drag slides through this many moves, as a hand does (some sliders ignore one jump)
 
 
 def commands(text):
     """'press Space; hold ArrowRight+Space 500; click 412 230' -> one sequence action in grid coordinates.
-    scroll, keydown and keyup are tools of their own, which a sequence cannot hold: they come alone."""
+    scroll is a tool of its own, which a sequence cannot hold: it comes alone. keydown / keyup alone are the
+    key_down / key_up tools; inside a chain they hold a key in every later step (a step is the complete set of keys
+    held), and the last step keeps what is still down."""
     alone = re.fullmatch(r'\s*(scroll|keydown|keyup)\b([^;]*);?\s*', text, re.I)
     if alone:
         verb, rest = alone.group(1).lower(), alone.group(2).split()
@@ -499,8 +502,9 @@ def commands(text):
     times = re.match(r'\s*repeat\s+(\d+)\s*[x:]?\s*', text, re.I)
     if times:
         text = text[times.end():]
-    steps = []
+    steps, down = [], []   # down: keys held by keydown, in every later step
     for cmd in filter(None, (c.strip() for c in text.split(';'))):
+        start = len(steps)
         verb, *args = cmd.split()
         if re.fullmatch(r'(WHEN|WRITE|KEEP|REUSE)\b.*', cmd, re.S):
             raise ValueError(f'{verb.rstrip(":")} goes on a line of its own, not inside a command chain: '
@@ -509,8 +513,8 @@ def commands(text):
             raise ValueError(f'not a command: {cmd[:60]}; use {USAGE["repeat"]}')
         nums = [int(float(a)) for a in args if re.fullmatch(r'-?\d+(?:\.\d+)?', a)]
         words = [a for a in args if not re.fullmatch(r'-?\d+(?:\.\d+)?', a)]
-        if verb.lower() in ('scroll', 'keydown', 'keyup'):
-            raise ValueError(f'{verb} stands alone: send it as the only command of an ACTION line')
+        if verb.lower() == 'scroll':
+            raise ValueError('scroll stands alone: send it as the only command of an ACTION line')
         try:
             v = verb.lower()
             if v in ('press', 'tap', 'hold'):   # run 33: 'hold MouseLeft+ArrowUp 500' (73x): mouse buttons go to buttons
@@ -527,9 +531,16 @@ def commands(text):
                           {'x': nums[0], 'y': nums[1], 'duration_ms': 50}]
             elif v == 'move':
                 steps.append({'x': nums[0], 'y': nums[1], 'duration_ms': 100})
-            elif v == 'drag':
-                steps += [{'buttons': ['left'], 'x': nums[0], 'y': nums[1], 'duration_ms': 100},
-                          {'buttons': ['left'], 'x': nums[2], 'y': nums[3], 'duration_ms': 300}]
+            elif v == 'drag':   # C2b: v9, petty_kingdoms' sliders did not take a press and one jump to the end
+                x1, y1, x2, y2 = nums[:4]
+                named = {'target': ' '.join(words)[:60]} if words else {}
+                steps += [{'buttons': ['left'], 'x': x1, 'y': y1, 'duration_ms': 100, **named}] + [
+                    {'buttons': ['left'], 'x': round(x1 + (x2 - x1) * k / DRAG_MOVES),
+                     'y': round(y1 + (y2 - y1) * k / DRAG_MOVES), 'duration_ms': 50} for k in range(1, DRAG_MOVES)] + [
+                    {'buttons': ['left'], 'x': x2, 'y': y2, 'duration_ms': 200}]
+            elif v in ('keydown', 'keyup'):   # K1: v9 failed 56x on 'keyup ArrowLeft; press ArrowRight'
+                key = key_name(args[0])
+                down = [k for k in down if k.lower() != key.lower()] + ([key] if v == 'keydown' else [])
             elif v == 'wait':
                 steps.append({'duration_ms': nums[0] if nums else 500})
             else:
@@ -538,12 +549,14 @@ def commands(text):
             usage = USAGE.get(verb.lower(), 'one of press, hold, click, rclick, move, drag, wait, scroll, keydown, '
                                             'keyup, e.g. press Space')
             raise ValueError(f'not a command: {cmd[:60]}; use {usage}') from None
-    if not steps:
+        for st in steps[start:]:
+            st['keys'] = st.get('keys', []) + [k for k in down if k not in st.get('keys', [])]
+    if not steps and not down:
         raise ValueError("no command: write one, e.g. 'ACTION: press Space'")
     if times:
         n = max(1, min(int(times.group(1)), (REPEAT_STEPS - 1) // len(steps)))   # room for the final release step
         steps = steps * n
-    steps.append({'duration_ms': 50})   # the last step of a sequence stays held: end with everything released
+    steps.append({'keys': down, 'duration_ms': 50})   # the last step stays held: release all but keydown keys
     return {'tool': 'sequence', 'params': {'steps': [{'keys': [], 'buttons': [], **st} for st in steps]}}
 
 
@@ -829,6 +842,7 @@ class Agent(AutoPilot):
         if VARIANT['act'] == 'keys' and (decision.get('tool') in ('click', 'move', 'drag', 'scroll') or any(
                 st.get('buttons') or 'x' in st for st in (decision.get('params') or {}).get('steps') or [])):
             raise ValueError('this round is keys only: no click, move, drag, scroll, buttons or x, y')
+        self.c2_outcome(obs)
         targets = decision.pop('targets', None)
         if targets and view.get('slow'):   # C2: there is time to place each named click exactly
             self.refine(obs, decision['params']['steps'], targets[:ZOOM_CLICKS])
@@ -846,20 +860,45 @@ class Agent(AutoPilot):
 
     def refine(self, obs, steps, targets):
         """C2 (GUI-Lens, arXiv 2608.03270): v8, glitched_15: 'playbook coords were too low/right, so earlier
-        clicks missed'. Each named click is looked for in an enlarged crop around it; Jeff checks a ring drawn at
-        the spot; only a confirmed spot replaces the player's."""
+        clicks missed'. Each named click or drag start is looked for in an enlarged crop around it; Jeff checks a ring
+        drawn at the spot. C2 check (v9: no visible gain): every other move keeps the player's spots (control arm);
+        c2_outcome counts how often the screen answered a move, per arm."""
+        arm = 'refined' if self.c2_moves % 2 == 0 else 'control'
+        self.c2_moves += 1
         for i, name in targets:
             step = steps[i]
-            spot = self.pinpoint(obs, step['x'], step['y'], name)
-            self.stats['clicks refined' if spot else 'clicks kept'] += 1
-            if spot:
+            x, y = step['x'], step['y']
+            spot = self.pinpoint(obs, x, y, name)
+            if not spot:
+                self.stats['clicks kept'] += 1
+                continue
+            shift = round(((spot[0] - x) ** 2 + (spot[1] - y) ** 2) ** 0.5)
+            self.stats['clicks refined'] += 1
+            self.stats['C2 shift px'] += shift
+            self.events.append((obs.elapsed_s, f'C2 {arm}: {name[:40]} {x},{y} -> {spot[0]},{spot[1]} ({shift} px)'))
+            if arm == 'refined':
                 for later in steps[i:i + 2]:   # the click and the release step after it
-                    if (later.get('x'), later.get('y')) == (step['x'], step['y']) and later is not step:
+                    if (later.get('x'), later.get('y')) == (x, y):
                         later['x'], later['y'] = spot
-                step['x'], step['y'] = spot
+        self.c2_open = (arm, self.preview(obs))
+
+    @staticmethod
+    def preview(obs):
+        return np.asarray(Image.open(io.BytesIO(obs.image)).convert('L').resize((NOVEL_SIZE, NOVEL_SIZE)), np.float32)
+
+    def c2_outcome(self, obs):
+        """C2 check: did the screen answer the last move with named clicks? Read at the next player call."""
+        if self.c2_open:
+            arm, before = self.c2_open
+            self.c2_open = None
+            changed = (np.abs(self.preview(obs) - before) > NOVEL_PIXEL).mean() >= C2_CHANGED
+            self.stats[f'C2 {arm} moves'] += 1
+            self.stats[f'C2 {arm} answered'] += int(changed)
 
     def pinpoint(self, obs, x, y, name):
-        """(x, y) in pixels of the named thing near x, y, confirmed by Jeff; or None."""
+        """(x, y) in pixels of the named thing near x, y, or None. C2b: v9 Jeff said yes to 85 of 85 rings, so it
+        also sees a decoy ring half a crop away: yes to the spot and no to the decoy confirms; yes to both means
+        Jeff cannot tell here and the locate answer is taken alone; no to the spot keeps the player's."""
         screen = Image.open(io.BytesIO(obs.image)).convert('RGB')
         width, height = screen.size
         cw, ch = max(2, int(width * ZOOM)), max(2, int(height * ZOOM))
@@ -872,11 +911,18 @@ class Agent(AutoPilot):
         if not found or 'none' in reply.lower():
             return None
         gx, gy = (min(int(v), GRID - 1) for v in found.groups())
-        ring = crop.copy()
-        cx, cy, r = gx * (crop.width - 1) // (GRID - 1), gy * (crop.height - 1) // (GRID - 1), max(8, crop.width // 40)
-        ImageDraw.Draw(ring).ellipse((cx - r, cy - r, cx + r, cy + r), outline=(255, 0, 255), width=max(3, r // 3))
-        check = types.SimpleNamespace(elapsed_s=obs.elapsed_s, image=to_jpeg(ring), info=obs.info)
-        if not self.trigger(check, f'the magenta ring sits on {name}'):
+        cx, cy = gx * (crop.width - 1) // (GRID - 1), gy * (crop.height - 1) // (GRID - 1)
+
+        def ringed(rx, ry):
+            ring, r = crop.copy(), max(8, crop.width // 40)
+            ImageDraw.Draw(ring).ellipse((rx - r, ry - r, rx + r, ry + r), outline=(255, 0, 255), width=max(3, r // 3))
+            check = types.SimpleNamespace(elapsed_s=obs.elapsed_s, image=to_jpeg(ring), info=obs.info)
+            return self.trigger(check, f'the magenta ring sits on {name}')
+
+        on_spot = ringed(cx, cy)
+        on_decoy = on_spot and ringed((cx + crop.width // 2) % crop.width, (cy + crop.height // 2) % crop.height)
+        self.stats['jeff ring ' + ('no' if not on_spot else 'blind' if on_decoy else 'confirmed')] += 1
+        if not on_spot:
             return None
         return x0 + gx * (cw - 1) // (GRID - 1), y0 + gy * (ch - 1) // (GRID - 1)
 
