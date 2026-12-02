@@ -1251,6 +1251,35 @@ plain._reset_death(40.0)
 assert plain.stats['E2 hazard signals'] == n + 1
 del plain._menu_now
 plain.track_mem = mem
+# S1: in play with self unknown and arrows in the brief, the conductor steers left and right once, twice a game
+plain._menu_now, plain.queue, plain.probes = (lambda: False), [], []
+plain._obs = types.SimpleNamespace(elapsed_s=6.0, info={'controls': 'Use the left and right arrow keys.'})
+plain.track_mem = {'_track': {}}
+plain._self_test(6.0)
+assert [a.params['key'] for a in plain.queue] == ['ArrowLeft', 'ArrowRight'] * 2 and plain.stats['S1 self tests'] == 1
+plain.queue = []
+plain._self_test(8.0)   # too soon after the last test
+assert not plain.queue
+plain._self_test(12.0)
+plain.queue = []
+plain._self_test(30.0)   # SELF_TESTS reached
+assert not plain.queue and plain.stats['S1 self tests'] == 2
+plain._obs.info = {'controls': 'Space jumps.'}
+plain.self_tests = 0
+plain._self_test(40.0)
+assert not plain.queue   # no steering keys in the brief
+del plain._menu_now
+# S2: a big thing (ground, terrain) touching self is no contact; a death teaches only the LEARN_MAX latest colors
+plain.contacts.clear()
+me2 = {'x': 500, 'y': 500, 'w': 20, 'h': 20, 'kind': 'self', 'color': [10, 10, 250], 'age': 9}
+ground = {'x': 500, 'y': 560, 'w': 900, 'h': 100, 'kind': 'unknown', 'color': [10, 250, 10], 'age': 9}
+plain.moving = [me2, ground]
+plain._contacts(50.0)
+assert not plain.contacts
+plain.contacts.extend([(50.0, (1, 2, 3)), (50.2, (2, 2, 3)), (50.3, (3, 2, 3))])
+plain.learn_kinds(51.0, 'hazard', 'test')
+assert (1, 2, 3) not in plain.confirmed and plain.confirmed[(2, 2, 3)] == plain.confirmed[(3, 2, 3)] == 'hazard'
+plain.moving, plain.track_mem = [], mem
 # P1: a play screen that matches the start screen is no menu once the player reported play
 plain.on_start, plain.was_playing, plain.scene_id = True, False, 0
 plain.play_scenes.add(0)

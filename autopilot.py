@@ -153,6 +153,11 @@ OWN_GAP = 3 * HIT_GAP      # ... this close to self (grid units)
 OWN_BIN = 3                # ... a color seen spawning so this often: all things of that color are own shots
 TELEPORT_MIN = 3           # P4: this many moving things tracked 3+ calls lost at once, and ...
 TELEPORT_SHARE = 0.7       # ... this share of them: the scene was reset (a death that reloads the page), not things moving
+SELF_TEST_S = 5.0          # S1: in play with self unknown this long, the conductor steers left and right once
+SELF_TESTS = 2             # ... at most this often a game
+SELF_TEST_MS = 300         # ... each press this long, left, right, left, right
+CONTACT_SIZE = 4           # S2: only things at most this many times self's area touch it (not ground, terrain, walls)
+LEARN_MAX = 2              # ... and a death or display change teaches at most this many colors, the latest touches
 SELF_GONE_S = 1.0          # Q1: a reset is a death only if self was seen this recently and is gone now
 SELF_FRESH_S = 0.4         # ... next to a self seen at most this long ago (v12, cat_out: 36 colors "own" by a stale self)
 ACD_MIN = 20               # O6: calls with a key held (and without it) before its effect on a thing counts (PlaySmith)
@@ -541,6 +546,7 @@ class Agent:
         self.moving, self.held, self.warned_danger = [], set(), False
         self.key_plan = []                    # P2: (from, to, keys) of the input playing, game time
         self.screen_size = None               # R1: the screenshot's size in pixels
+        self.self_tests, self.self_test_t = 0, 0.0   # S1: steering wiggles done; when the last one began
         self.contacts, self.confirmed = deque(maxlen=200), {}   # E2: (time, color bin) touching self; bin -> kind
         self.c2_moves, self.c2_open = 0, None  # C2 check in qwen.refine: move count, (arm, preview) awaiting its answer
         self.restart_t, self.restart_delays = None, []
@@ -664,6 +670,8 @@ class Agent:
             action = self._help_start(t, obs, image)
         if self.pending_probes and not self.controller and not self.queue and not self.probes:
             self._start_probes(t)
+        if action is None:
+            self._self_test(t)
         probing = bool(self.probes)
         if action is None and self.probes:
             action = self._probe(t, image)
@@ -696,6 +704,25 @@ class Agent:
         self._measure(t, action, obs, probing)
         self.track_mem['_track']['keys'] = self._steering(action, t)
         return action or Action('skip')   # skip lets running inputs play on
+
+    def _self_test(self, t):
+        """S1 (E1; the agent's own action-object binding, arXiv 2409.13886), v14: dodge's controllers waited for
+        Jeff's "about to hit?" and never steered, so self was never found (0 of ~590 steps) and E2 learned nothing.
+        In play, with self unknown SELF_TEST_S and arrows or WASD in the brief, the conductor presses left, right,
+        left, right once; objects() then sees which thing followed."""
+        tr = self.track_mem['_track']
+        if (self.self_tests >= SELF_TESTS or self.queue or self.probes or self._menu_now() or self.slow()
+                or t - max(tr.get('self_t', -1e9), self.self_test_t) < SELF_TEST_S):
+            return
+        controls = str((getattr(self._obs, 'info', None) or {}).get('controls', '')).lower()
+        keys = (['ArrowLeft', 'ArrowRight'] if 'arrow' in controls
+                else ['a', 'd'] if 'wasd' in controls or re.search(r'\ba\b.*\bd\b', controls) else None)
+        if not keys:
+            return
+        self.self_tests, self.self_test_t = self.self_tests + 1, t
+        self.stats['S1 self tests'] += 1
+        self.queue, self.queue_t = [Action('press_key', {'key': k, 'hold_ms': SELF_TEST_MS}) for k in keys * 2], t
+        self.events.append((t, f'self unknown: steering {"/".join(keys)} once to find it'))
 
     def _steering(self, action, t):
         """The keys down while the next screen comes, lower case: what objects() checks "self" against. P2, v12: the
@@ -787,7 +814,8 @@ class Agent:
             mine = tuple(v // KIND_BIN for v in me['color'])
             for o in self.moving:
                 b = tuple(v // KIND_BIN for v in o['color'])
-                if (o is not me and b != mine and o['age'] >= 2 and o['kind'] != 'own'
+                if (o is not me and b != mine and o['age'] >= 2 and o['kind'] not in ('own', 'static')
+                        and o['w'] * o['h'] <= CONTACT_SIZE * me['w'] * me['h']   # S2, v14: sopwith's terrain
                         and _gap(o, o['x'], o['y'], me, me['x'], me['y']) <= HIT_GAP):
                     self.contacts.append((t, b))
                     self.stats['E2 contacts'] += 1
@@ -814,8 +842,13 @@ class Agent:
             self.events.append((t, f'E2: death signal ({why}), {len(recent)} contacts in the {CONTACT_S:g} s before'))
         if not recent:
             return
-        last = max(ct for ct, _ in recent)
-        for b in {b for ct, b in recent if ct >= last - 0.5} - set(self.confirmed):
+        latest = {}
+        for ct, b in recent:
+            latest[b] = max(latest.get(b, ct), ct)
+        last = max(latest.values())
+        # S2, v14: boing learned 6 hazard colors from one death: only the LEARN_MAX latest touches count
+        for b in sorted((b for b in latest if latest[b] >= last - 0.5 and b not in self.confirmed),
+                        key=lambda b: -latest[b])[:LEARN_MAX]:
             self.kinds[b] = self.confirmed[b] = kind
             self.events.append((t, f'E2: color bin {b} is a {kind} (touched self {t - last:.1f} s before)'))
 

@@ -143,6 +143,16 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
       controller, press_key 100-150 ms): self 0 again, cause unknown. boing: 16-44 death signals per attempt with 0
       contacts: P4 fires in the scroller (false positives; harmless only while self is unknown). cat_out: self in
       0-2 steps. super_section 3 sat on the loading screen again (2 of the last 6 attempts). P5: 0 WHEN failures.
+- F34 v14 (Q1/Q2/R1/R4; dodge, boing, petty, sopwith; 3 attempts): dodge 1.8 x3; boing 28/122/18 (122 = best
+      ever, v13 37 x3; cause unknown); petty 1 x3; sopwith 0 x3. R4: the analyst's Type was right in 4 of 4 games
+      (dodger, platformer, strategy, shooter) -> type reading needs no sharper image. R1: screens are 1600x1000,
+      model images 768x480 (x0.48); dodge plays in grid x 352-615, y 36-484 and boing in x 302-696, y 20-484
+      (about a quarter of the width): there the game is ~200 px wide in what the model sees, so a play-area crop
+      (R2) would give ~2x linear detail; petty and sopwith use the whole screen. Q2: in dodge the controllers held
+      steering keys in 26 of 585 steps (attempt 1) and 0 (2, 3): they wait for Jeff's "about to hit?" and never
+      move, so self cannot be found and E2 stays empty. Q1: boing's false reset deaths gone (2 signals, 1 contact).
+      E2 noise: sopwith learned 4 green bins (terrain) as pickups and 6-7 colors as hazards from 300-500 contacts
+      an attempt; boing learned 6 hazard colors from one death: contacts with big background things count.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
@@ -186,6 +196,10 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    (the analyst's Type line) next to 'genre'. Only if screens are > 768 px or the play area is small, and types
    are often wrong: give the analyst's start note the full image / play-area crop. Test run v14: dodge (Q2),
    boing (Q1), petty_kingdoms, sopwith_back (four genres for R4), 3 attempts.
+7. [built, user's call after F34] S1 _self_test: in play, self unknown 5 s, arrows/WASD in the
+   brief -> the conductor presses left, right, left, right (300 ms) once, at most twice a game. S2 contacts only
+   with things <= 4x self's area and not static; a death or display change teaches at most the 2 latest colors.
+   Test run v15 (user: <= 20 min; model load alone ~13 min in v14): dodge, sopwith, boing, 1 attempt each.
 4. Then S4 (phase C), with GAMES = None, ATTEMPTS = 4.
 
 ## Uncommitted changes (need approval)
@@ -193,7 +207,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 - Committed ea72532: T1-T5.
 - Committed c2fdd85: W1/W2/4.
 - Committed 5f8f5e4: C2, U1. 009e2ba: WORKGRAPH.
-- Committed 9f16862: K1, C2 check, C2b, E2, LONGER. 305d046: bloat removal (N9). ab1d695: O1-O6, F29-F31. 2ba209c: P1-P5, F32. Next: Q1/Q2, R1/R4, F33.
+- Committed 9f16862: K1, C2 check, C2b, E2, LONGER. 305d046: bloat removal (N9). ab1d695: O1-O6, F29-F31. 2ba209c: P1-P5, F32. 9a96ae5: Q1/Q2, R1/R4, F33. Next: S1/S2, F34.
 - Open: learn.py GAMES / ATTEMPTS 3 for v10/v11 (temporary, never committed; reset to None/4 before a full run).
 
 ## Folded history (newest last)
