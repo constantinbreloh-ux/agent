@@ -13,7 +13,7 @@ from collections import Counter
 import numpy as np
 from PIL import Image, ImageDraw
 
-from autopilot import GRID, JEFF_READ, NOVEL_PIXEL, NOVEL_SIZE, Agent as AutoPilot, to_pixels
+from autopilot import GRID, JEFF_READ, NOVEL_PIXEL, Agent as AutoPilot, preview, to_pixels
 
 SERVER = 'http://localhost:8000/v1/chat/completions'
 
@@ -34,24 +34,15 @@ Shift, Escape. Every reply except skip replaces what is still playing.
     a timed program of up to 200 steps that plays while you think. Each step holds exactly its keys and
     buttons (all else is released) for duration_ms; x, y are optional. The last step stays held.'''
 
-# Test variants (play.py switches them between test rounds; the submission plays the defaults):
-#   act   what one action can say:  pixel (x, y on the grid), element (click a named thing, a locate call finds it),
-#         keys (keyboard only)
-#   proto how the reply wraps it:   json, why (one line of reasoning, then json), line (ACTION: commands),
-#         text (one plain English sentence)
-#   hist  what the player sees of the past: text (the note and its last 6 replies), last3 (+ the screens of the last
-#         3 s), all (+ every screen of the last 12 s, and its last 20 replies)
+# VARIANT['proto']: how the player's reply wraps its action: line (ACTION: commands, the submission's: run 32, no
+# format errors, the shortest replies) or json (one tool call; most tests speak it). play.py can switch it per round.
 SURVIVE = ('Staying alive comes first in every game: a lost life or run costs more than any points it could '
            'win. Work on progress whenever nothing threatens.')
-VARIANT = {'act': 'pixel', 'proto': 'line', 'hist': 'text'}   # line: run 32, no format errors, the shortest replies
+VARIANT = {'proto': 'line'}
+STATE_LINE = '''State: <what this screen shows: menu, playing, paused, game_over, level_end or loading>
+  (a screen with a result but no "game over" - "you earned", "level complete", a score summary - is level_end:
+  the round ended, nobody died; so is a menu that shows the result of the run just played)'''
 
-MOUSE_TOOL = re.compile(r'\{"tool":"(click|move|drag|scroll)"')
-TOOLS_KEYS = ('\n'.join(line for line in TOOLS.splitlines() if not MOUSE_TOOL.match(line))
-              + '\nThis round you play with the keyboard only: no mouse tools, no buttons or x, y in sequence steps.')
-TOOLS_ELEMENT = (TOOLS.replace('{"tool":"click","params":{"x":500,"y":500}}                     click;',
-                               '{"tool":"click","params":{"target":"the PLAY button"}}   click on what you name (a helper finds it);')
-                 .replace('{"tool":"move","params":{"x":500,"y":500}}                      move the pointer',
-                          '{"tool":"move","params":{"target":"the red enemy ship"}}   move the pointer onto what you name,'))
 COMMANDS = '''Commands. Coordinates are on a 0-999 grid over the screen (x: left to right, y: top to bottom); times in ms.
 press KEY [MS]        tap a key, held MS ms (default 100). KEY: a character or ArrowLeft, Space, Enter, Shift, Escape
 hold KEY+KEY [MS]     hold keys together for MS ms (default 500), then release; MouseLeft / MouseRight hold a
@@ -82,40 +73,31 @@ WHEN_EXAMPLES = [   # condition, then the action as json, as commands and as a s
 
 
 def player_prompt(v=None, slow=False):
-    v = v or VARIANT
-    tools = {'line': COMMANDS, 'text': COMMANDS + '\nSay them in a sentence with the same verbs.'}.get(
-        v['proto'], {'keys': TOOLS_KEYS, 'element': TOOLS_ELEMENT}.get(v['act'], TOOLS))
-    action, form = {'line': ('ACTION: <commands>', 2), 'text': ('one plain English sentence saying what you do, e.g. '
-                                                                'I hold ArrowRight for 500 ms, then press Space.', 3)
-                    }.get(v['proto'], ('one action as JSON on one line, from the tools above', 1))
-    examples = []
-    for condition, *forms in WHEN_EXAMPLES:
-        if v['act'] == 'keys' and 'click' in forms[0]:
-            continue
-        example = forms[form - 1]
-        if v['act'] == 'element' and 'click' in example:
-            example = '{"tool":"click","params":{"target":"the BUY button of the next upgrade"}}'
-        examples.append(f'                   WHEN: {condition} | {example}')
-    reply = ('Your reply is these lines and nothing else: no explanation, no reasoning, no text before or after them.'
-             if v['proto'] != 'why' else
-             'Your reply is these lines and nothing else.\nWhy: <one short line: what the screen shows and why your '
-             'next move fits it>')
-    examples = '\n'.join(examples)
-    intro = ('You play a browser game from screenshots, as the player of a team. This game waits for your input: '
-             'think each move through, then act.' if slow else
-             'You play a real-time browser game from screenshots, as the fast player of a team. The game keeps\n'
-             'running while you think: answer quickly and keep the game moving.')
-    last = ('' if slow else ' While the game plays, never only wait: move, dodge or act until a controller takes\n'
-            'over (run 5: four waits at the start of a dodging game, hit after 1.7 s).')
-    return f'''{intro}
+    line = (v or VARIANT)['proto'] == 'line'
+    action = 'ACTION: <commands>' if line else 'one action as JSON on one line, from the tools above'
+    if slow:   # bloat audit: a game that waits needs no watcher, controllers or real-time advice (SLOW says how to move)
+        return f'''You play a browser game from screenshots, as the player of a team. This game waits for your input: think each move through, then act.
 
-{tools}
+{COMMANDS if line else TOOLS}
 
-{reply}
+Your reply is these lines and nothing else: no explanation, no reasoning, no text before or after them.
 Progress: <just the number of the current metric (below) on this screen, e.g. 120; or unknown>
-State: <what this screen shows: menu, playing, paused, game_over, level_end or loading>
-  (a screen with a result but no "game over" - "you earned", "level complete", a score summary - is level_end:
-  the round ended, nobody died; so is a menu that shows the result of the run just played)
+{STATE_LINE}
+Note: <only if a line of the game note is wrong: the corrected line, e.g. "Progress display: 0,930,999,999">
+{action}
+With a plan, work through its current subgoal. If a menu or game-over screen shows, start the game the way the
+brief or the screen says. If something did not help, try something different. {SURVIVE}'''
+    examples = '\n'.join(f'                   WHEN: {condition} | {forms[1] if line else forms[0]}'
+                         for condition, *forms in WHEN_EXAMPLES)
+    # run 5: four waits at the start of a dodging game, hit after 1.7 s -> "never only wait"
+    return f'''You play a real-time browser game from screenshots, as the fast player of a team. The game keeps
+running while you think: answer quickly and keep the game moving.
+
+{COMMANDS if line else TOOLS}
+
+Your reply is these lines and nothing else: no explanation, no reasoning, no text before or after them.
+Progress: <just the number of the current metric (below) on this screen, e.g. 120; or unknown>
+{STATE_LINE}
 Note: <only if a line of the game note is wrong: the corrected line, e.g. "Progress display: 0,930,999,999">
 Then exactly one of:
 - {action}
@@ -131,12 +113,10 @@ Then exactly one of:
                    should do) in about 10 s while you keep playing; it starts by itself when ready.
                    Ask for one when the game needs fast reactions (dodging, aiming, steering, timing).
 With a plan, work through its current subgoal; a sequence can do several steps of it at once.
-When the game waits for input (see the hint), send the next 3 to 5 moves as one sequence: each move a short
-step that holds its key about 100 ms, then a pause step of about 250 ms with no keys, since many games ignore
-input while a move still plays. Then look again before more.
 Prefer a sequence for fixed routes and menu paths. If a menu or game-over screen shows, start the game the
 way the brief or the screen says. If something did not help, try something different. Never repeat what
-the library lists as failed. {SURVIVE}{last}'''
+the library lists as failed. {SURVIVE} While the game plays, never only wait: move, dodge or act until a
+controller takes over.'''
 
 
 CONTROLLER = '''A controller is Python code that plays every 200 ms from the screen:
@@ -181,54 +161,11 @@ Rules:
 - Give control back when something happens it cannot handle.
 Reply with one python block only.'''
 
-MODULES = '''Here a controller is a small team of Python functions that play every 200 ms from the screen.
-Write these python blocks, in this order:
-
-```python
-# perceive: <one line: what it finds>
-P = {"me": [80, 200, 80], "danger": [200, 60, 60], "tolerance": 50}
-def perceive(frame, mem):
-    # frame: numpy uint8 array (1000, 1000, 3), RGB: the screen on the 0-999 grid; frame[y, x] is grid point (x, y).
-    # np.argwhere returns (y, x). For speed, search small = frame[::2, ::2] with color masks and multiply the
-    # positions you find by 2. Return what is where, as grid positions, e.g.
-    # {"me": (x, y) or None, "dangers": [(x, y), ...], "targets": [(x, y), ...], "items": [(x, y), ...]}
-    ...
-```
-```python
-# survive: <one line: how it keeps the player alive>
-P = {"near": 150, "up": "ArrowUp", "down": "ArrowDown", "left": "ArrowLeft", "right": "ArrowRight"}
-def control(frame, mem, world):
-    # world: what perceive returned. Return {"keys": [movement keys], "danger": True or False}.
-    # danger is True only while a danger is close and these keys must evade it.
-    # Only if the game moves the player with the mouse: also "x", "y" (grid) to move to.
-    ...
-```
-Write the survive block only if the game note names dangers.
-```python
-# progress: <one line: how it makes the metric grow>
-P = {"fire": "Space"}
-def control(frame, mem, world):
-    # Return {"keys": [keys to hold], "x": x, "y": y, "buttons": ["left"]}: aim, shoot, collect, act.
-    ...
-```
-Rules:
-- Each block starts with its "# perceive:", "# survive:" or "# progress:" line, the only comment, then P = {...}
-  on one line with every color, threshold, distance and key it uses; nothing else is hard-coded.
-- No other comments, docstrings or blank lines. Grid coordinates as they come from frame, never rescaled.
-- Act on what perceive finds. Fast: all three together well under 0.1 s; numpy masks, no Python loops over pixels.
-Reply with the python blocks only.'''
-
 WRITER = f'''You write controllers for a real-time browser game, for a teammate who plays meanwhile.
 
 {TOOLS}
 
 {CONTROLLER}'''
-
-MODULE_WRITER = f'''You write controllers for a real-time browser game, for a teammate who plays meanwhile.
-
-{TOOLS}
-
-{MODULES}'''
 
 VARY = '''Below is the controller playing now. Improve it step by step, do not rewrite it: keep everything that
 works and change only what should make it clearly better at what counts (e.g. add dodging, better aim, a control it
@@ -243,9 +180,7 @@ values (colors, thresholds, distances, keys). Reply with one line only: P = {...
 CHECKER = '''You check a controller that plays a real-time browser game. The images show the last seconds, oldest
 first; the last image is now. Reply in exactly five lines:
 Progress: <the current metric's number on the last image, or unknown>
-State: <what the last image shows: menu, playing, paused, game_over, level_end or loading>
-  (a screen with a result but no "game over" - "you earned", "level complete", a score summary - is level_end:
-  the round ended, nobody died; so is a menu that shows the result of the run just played)
+''' + STATE_LINE.replace('this screen', 'the last image') + '''
 Dead: yes or no (the player visibly died or lost a life on these images; a round that simply ended is no)
 Verdict: KEEP or REPLACE
 Reason: <one line: what the controller does well or wrong, and what a better one should do>
@@ -310,9 +245,8 @@ first; the last image is now. Reply in one line:
 Holds: yes or no - whether the screen and the numbers read agree with the prediction below'''
 
 LESSON = '''A run of a real-time browser game just ended (or a level changed). The images show the last seconds
-before it, oldest first; the last image is now. Reply in two lines:
-Lesson: <what ended the run - a death, or the round or level simply ending - and what would score more next time>
-Cause: hit by danger, overwhelmed / too slow progress, round ended, or other'''
+before it, oldest first; the last image is now. Reply in one line:
+Lesson: <what ended the run - a death, or the round or level simply ending - and what would score more next time>'''
 
 DEVELOP = '''You develop the controller for this game between short attempts; the next attempt starts it the moment play
 shows, and the score above is the only measure that counts. ''' + SURVIVE + ''' Keep what raised the score, change what lost it or did
@@ -329,7 +263,8 @@ seconds; the last one is now. Reply with the playbook lines only.'''
 COACH = 'You coach the player of a browser game between short attempts. Plain text, no code.'
 SLOW = ('This game waits for your input: there is time to think, but keep it short: a few sentences on the screen '
         '(numbers, whose turn, what each choice leads to), then decide. Play one move of at most 5 inputs and look at '
-        'its result before the next. Do not repeat a move the screen did not answer. Name what each click should hit '
+        'its result before the next: each input a short press of about 100 ms, then a pause of about 250 ms, since many '
+        'games ignore input while a move still plays. Do not repeat a move the screen did not answer. Name what each click should hit '
         'after its coordinates, e.g. click 700 505 Send army button: a helper then places it exactly.\n')
 SLOW_THINK_TOKENS = 2200   # v7: 1500 cut 22 of 60 thoughts; 90% of the rest fit 1380. ~15 s at most, ~3 s median
 DEVELOP_THINK_TOKENS = 10500   # run B: 2500 (+1500 code) ran out mid-thought in 36 of 39 calls; offline, time is cheap
@@ -350,9 +285,6 @@ image, and nothing else.'''
 ZOOM = 0.3          # C2: the crop around a named click, as a share of the screen's width and height (about 2.5x zoom)
 ZOOM_CLICKS = 5     # ... at most this many clicks of one reply are looked up (three calls each, ~0.6 s)
 C2_CHANGED = 0.005  # C2 check: a move counts as answered if this share of a 64x64 gray preview changed by > NOVEL_PIXEL
-
-LOCATE = '''Find the named thing on the screenshot. Reply with its centre as x,y on a 0-999 grid (x: left to right,
-y: top to bottom), e.g. 412,230, and nothing else.'''
 
 JEFF = '''You watch a real-time browser game for a teammate who holds an action ready. Look at the screenshot and
 answer with one word, Yes or No: does it show the condition below right now?'''
@@ -416,58 +348,17 @@ def key_name(word):
 
 def action_of(text, proto):
     """One action dict (grid coordinates) from text written in the reply form `proto`. ValueError if none."""
-    if proto in ('json', 'why'):
+    if proto == 'json':
         start = text.find('{')
         if start < 0:
             raise ValueError('reply had no JSON action, KEEP, REUSE or WRITE')
         return action_json(text[start:])
-    if proto == 'line':
-        found = (re.search(rf'^\s*(?:ACTION:\s*)?((?:{VERBS})\b.*)$', text, re.M | re.I)
-                 or re.search(r'^\s*ACTION:\s*(?!(?:KEEP|REUSE)\b)(\S.*)$', text, re.M))   # an unknown verb: told the known ones
-        if not found:
-            raise ValueError("no ACTION line: end with a line such as 'ACTION: press Space' or 'ACTION: click 500 300; "
-                             "wait 200', or 'WHEN: <condition> | press Space', 'WRITE: <goal>', 'KEEP', 'REUSE #2'")
-        return commands(found.group(1))
-    words = ' '.join(line for line in text.splitlines() if not re.match(r'\s*(Progress|State|Note|Why)\s*:', line))
-    said = sentence_commands(words)
-    if not said:
-        raise ValueError('the sentence names no action (press, hold, click, move, drag or wait)')
-    return commands(said)
-
-
-def sentence_commands(text):
-    """'I hold ArrowRight for 500 ms, then press Space.' -> 'hold ArrowRight 500; press Space', the line form."""
-    # shortcut: a few patterns, not language understanding; the test measures how often they suffice
-    out = []
-    verb_ahead = rf'(?=\s*(?:{VERBS}|right[- ]click|left[- ]click))'
-    for clause in re.split(rf'\bthen\b|;|\.\s|\band\b{verb_ahead}|,{verb_ahead}', text, flags=re.I):
-        found = re.search(rf'\b(right[- ]click|{VERBS})\w*\b(.*)', clause, re.I)
-        if not found:
-            continue
-        verb, rest = ('rclick' if found.group(1).lower().startswith('right') else found.group(1).lower()), found.group(2)
-        if verb in ('press', 'tap', 'hold'):
-            if re.match(r'\s*(the\s+)?(left|right|middle)?\s*mouse', rest, re.I):
-                continue   # "hold the left mouse button": not a key
-            keys, bare = [], None
-            for word in re.findall(r"[A-Za-z0-9']+|[+,]", rest):   # the keys right after the verb, up to another word
-                if word.lower() in ('the', 'key', 'keys', 'arrow', 'and', '+', ',', "'"):
-                    continue
-                if keys and word.isdigit() and len(word) > 1:   # 'hold ArrowLeft 200'
-                    bare = word
-                    break
-                name = key_name(word)
-                if not (word.lower() in KEY_NAMES or (len(word.strip("'")) == 1 and word != 'a')):
-                    break
-                if name not in keys:
-                    keys.append(name)
-            ms = re.search(r'(\d+(?:\.\d+)?)\s*(ms|milli\w*|s\b|sec\w*)', rest, re.I)
-            duration = bare or ms and str(round(float(ms.group(1)) * (1 if ms.group(2).lower().startswith('m') else 1000)))
-            out.append(' '.join(filter(None, [verb, '+'.join(keys), duration])))
-        else:
-            nums = re.findall(r'\d+', rest)
-            if verb == 'wait' or len(nums) >= {'drag': 4}.get(verb, 2):   # 'I click the door': no position, skipped
-                out.append(' '.join([verb, *nums]))
-    return '; '.join(out)
+    found = (re.search(rf'^\s*(?:ACTION:\s*)?((?:{VERBS})\b.*)$', text, re.M | re.I)
+             or re.search(r'^\s*ACTION:\s*(?!(?:KEEP|REUSE)\b)(\S.*)$', text, re.M))   # an unknown verb: told the known ones
+    if not found:
+        raise ValueError("no ACTION line: end with a line such as 'ACTION: press Space' or 'ACTION: click 500 300; "
+                         "wait 200', or 'WHEN: <condition> | press Space', 'WRITE: <goal>', 'KEEP', 'REUSE #2'")
+    return commands(found.group(1))
 
 
 USAGE = {   # T1: what a failed command is told, the right form with an example
@@ -639,17 +530,6 @@ def first_number(text):
     return float(found.group(0).replace(',', '')) if found else None
 
 
-def modules_of(reply):
-    """The writer's blocks -> {"perceive": code, "survive": code, "progress": code} (survive optional), by the
-    first line of each block; None if perceive or both modules are missing."""
-    found = {}
-    for code in re.findall(r'```python\n(.*?)(?:```|$)', reply, re.S):
-        kind = re.match(r'\s*#\s*(perceive|survive|progress)\b', code)
-        if kind:
-            found[kind.group(1)] = code
-    return found if 'perceive' in found and ({'survive', 'progress'} & set(found)) else None
-
-
 def palette(jpegs, shown=20, least=0.0002):
     """The colors of the screens as control() gets them (frame: 0-999 grid, NEAREST), for the developer, who would
     otherwise guess them from small JPEG previews (run 4: a player color it never checked). Bins of 32 per channel."""
@@ -819,35 +699,27 @@ class Agent(AutoPilot):
                 + (f"The writer is writing: {view['writing']}\n" if view['writing'] else '')
                 + self.plan_text(view)
                 + "Your recent replies, oldest first:\n"
-                + ('\n'.join(view['log'][-20 if VARIANT['hist'] == 'all' else -6:]) or 'none') + '\n')
-        older = {'last3': view['frames'][-3:], 'all': view['frames']}.get(VARIANT['hist'], [])
-        if older:
-            text += f'Before your reply come the screens of the last {len(older)} s, one per second, oldest first.\n'
+                + ('\n'.join(view['log'][-6:]) or 'none') + '\n')
         # 300, from run 31 (no cap): every reply outside long sequences fit (max 189 tokens); a sequence step costs
         # ~27 tokens, so a cut sequence keeps ~10 steps, the 5 moves + pauses a turn-based game plays (TURN_MOVES).
         # Latency ~0.42 s + 4.4 ms per token: at most ~1.7 s.
         if view.get('slow'):   # D1: petty_kingdoms, glitched_15 never thought and spammed one click 30 times
             text += SLOW
             reply = self.ask(obs, 'player', event, player_prompt(slow=True), text + 'Your reply:', 300 + SLOW_THINK_TOKENS,
-                             older, lead=self.context(obs, view), think=True)
+                             (), lead=self.context(obs, view), think=True)
             if not reply.strip():   # thought until max_tokens: play without thinking rather than not at all
                 reply = self.ask(obs, 'player', event + ' (no thinking)', player_prompt(slow=True), text + 'Your reply:', 300,
-                                 older, lead=self.context(obs, view))
+                                 (), lead=self.context(obs, view))
         else:
-            reply = self.ask(obs, 'player', event, player_prompt(), text + 'Your reply:', 300, older,
+            reply = self.ask(obs, 'player', event, player_prompt(), text + 'Your reply:', 300, (),
                              lead=self.context(obs, view))
         progress = re.search(r'^\s*Progress:\s*(.+)$', reply, re.M)
         fix = re.search(r'^\s*Note:\s*(.+)$', reply, re.M)
         decision = parse(reply, obs.info['width'], obs.info['height'])
-        if VARIANT['act'] == 'keys' and (decision.get('tool') in ('click', 'move', 'drag', 'scroll') or any(
-                st.get('buttons') or 'x' in st for st in (decision.get('params') or {}).get('steps') or [])):
-            raise ValueError('this round is keys only: no click, move, drag, scroll, buttons or x, y')
         self.c2_outcome(obs)
         targets = decision.pop('targets', None)
         if targets and view.get('slow'):   # C2: there is time to place each named click exactly
             self.refine(obs, decision['params']['steps'], targets[:ZOOM_CLICKS])
-        if (decision.get('params') or {}).get('target'):   # element test: a locate call turns the name into x, y
-            decision['params'] = self.locate(obs, decision['params'])
         decision['updates'] = {
             'state': state_of(reply),
             'log': f'[{event[:60]}] ' + ' '.join(' '.join(line for line in reply.splitlines()   # these are kept apart
@@ -880,18 +752,15 @@ class Agent(AutoPilot):
                 for later in steps[i:i + 2]:   # the click and the release step after it
                     if (later.get('x'), later.get('y')) == (x, y):
                         later['x'], later['y'] = spot
-        self.c2_open = (arm, self.preview(obs))
+        self.c2_open = (arm, preview(Image.open(io.BytesIO(obs.image))))
 
-    @staticmethod
-    def preview(obs):
-        return np.asarray(Image.open(io.BytesIO(obs.image)).convert('L').resize((NOVEL_SIZE, NOVEL_SIZE)), np.float32)
 
     def c2_outcome(self, obs):
         """C2 check: did the screen answer the last move with named clicks? Read at the next player call."""
         if self.c2_open:
             arm, before = self.c2_open
             self.c2_open = None
-            changed = (np.abs(self.preview(obs) - before) > NOVEL_PIXEL).mean() >= C2_CHANGED
+            changed = (np.abs(preview(Image.open(io.BytesIO(obs.image))) - before) > NOVEL_PIXEL).mean() >= C2_CHANGED
             self.stats[f'C2 {arm} moves'] += 1
             self.stats[f'C2 {arm} answered'] += int(changed)
 
@@ -926,15 +795,6 @@ class Agent(AutoPilot):
             return None
         return x0 + gx * (cw - 1) // (GRID - 1), y0 + gy * (ch - 1) // (GRID - 1)
 
-    def locate(self, obs, params):
-        target = str(params.pop('target'))
-        reply = self.ask(obs, 'locate', target[:60], LOCATE, f'Find: {target}\nAnswer:', 12)
-        found = re.search(r'(\d+)\D+(\d+)', reply)
-        if not found:
-            raise ValueError(f'could not find on the screen: {target[:60]}')
-        return to_pixels({**params, 'x': int(found.group(1)), 'y': int(found.group(2))},
-                         obs.info['width'], obs.info['height'])
-
     def trigger(self, obs, condition):
         # shortcut: a plain Yes/No token; read logprobs for a tunable threshold once replays show false yeses
         reply = self.ask(obs, 'jeff', condition[:60], JEFF, 'Answer:', 1,
@@ -951,12 +811,10 @@ class Agent(AutoPilot):
 
     def vary(self, obs, entry, view):
         text, lead = f"Controller #{entry['id']} ({entry['desc']}):\n```python\n{entry['code']}```\n", self.context(obs, view)
-        if entry.get('symptom'):   # a diagnosis found this module at fault
+        if entry.get('symptom'):   # what the checker found wrong
             text += f"What is wrong: {entry['symptom']}\n"
         old = re.search(r'^P\s*=\s*\{.*\}\s*$', entry['code'], re.M)
-        if entry.get('kind') in ('perceive', 'survive', 'progress') and not old:
-            return None   # a module is only ever patched through its P values
-        if old and (entry.get('kind') in ('perceive', 'survive', 'progress') or not (entry.get('tries') or entry.get('symptom'))):   # first a patch of its values: a few tokens instead of a whole controller
+        if old and not (entry.get('tries') or entry.get('symptom')):   # first a patch of its values: a few tokens instead of a whole controller
             new = re.search(r'^\s*P\s*=\s*\{.*\}', self.ask(obs, 'variant', f"P of #{entry['id']}", WRITER, text + PATCH, 150, lead=lead), re.M)
             return new and entry['code'].replace(old.group(0), new.group(0).strip())
         return self.controller_code(obs, 'variant', f"of #{entry['id']}", text + VARY, lead)
@@ -1073,8 +931,5 @@ class Agent(AutoPilot):
             reply = self.ask(obs, 'analyst', 'lesson', LESSON, 'Your reply:', 150, view['frames'][-6:-1],
                              lead=self.context(obs, view))
             lesson = re.search(r'Lesson:\s*(.+)', reply)
-            cause = (re.search(r'Cause:\s*(.+)', reply) or re.search('$', '')).group(0).lower()
-            return {'lesson': (lesson.group(1) if lesson else reply).strip()[:200],
-                    'cause': 'round' if 'round' in cause or 'level' in cause else 'danger' if 'hit' in cause or 'danger' in cause else
-                             'progress' if 'overwhelm' in cause or 'slow' in cause else 'other'}
+            return {'lesson': (lesson.group(1) if lesson else reply).strip()[:200]}
         return None

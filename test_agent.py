@@ -566,99 +566,8 @@ agent.memory['metrics'][0]['direction'] = 'lower'
 assert agent.best_reading() == 40.0
 print('restart and metric ok')
 
-# 8p. Stage 1, modules: perception once per tick, survive owns the movement keys while it reports danger,
-#     progress keeps its action keys, buttons and pointer; a module that crashes is switched off and the other
-#     plays on; a failing perception stops the set; parts are not playable alone.
-PERCEIVE = '# perceive: me\nP = {}\ndef perceive(frame, mem): return {"me": (500, 500)}'
-SURVIVE = '''# survive: dodge
-P = {}
-def control(frame, mem, world):
-    mem['n'] = mem.get('n', 0) + 1
-    return {"keys": ["ArrowLeft"], "danger": mem['n'] % 2 == 0}'''
-PROGRESS = '# progress: aim and fire\nP = {}\ndef control(frame, mem, world): return {"keys": ["ArrowRight", "Space"], "x": 100, "y": 200, "buttons": ["left"]}'
-agent = Agent()
-agent.step(obs(0.0), [])
-entry = agent._new_set({'perceive': PERCEIVE, 'survive': SURVIVE, 'progress': PROGRESS}, 0.0)
-assert [e['kind'] for e in agent.library] == ['perceive', 'survive', 'progress', 'modules'], agent.library
-frame, mem = None, {}
-calm = entry['fn'](frame, mem)['params']['steps'][0]
-assert calm == {'keys': ['ArrowRight', 'Space'], 'buttons': ['left'], 'duration_ms': 200, 'x': 100, 'y': 200}, calm
-danger = entry['fn'](frame, mem)['params']['steps'][0]
-assert danger['keys'] == ['ArrowLeft', 'Space'] and (danger['x'], danger['y']) == (100, 200), danger   # ArrowRight is movement
-MOUSE = '# survive: flee\nP = {}\ndef control(frame, mem, world): return {"keys": [], "danger": True, "x": 900, "y": 900}'
-mouse = agent._new_set({'perceive': PERCEIVE, 'survive': MOUSE, 'progress': PROGRESS}, 0.0)
-step = mouse['fn'](frame, {})['params']['steps'][0]
-assert (step['x'], step['y']) == (900, 900) and step['buttons'] == ['left'], step   # mouse-moved game: survive steers
-
-agent = FakeModel([{'write': 'play'}])
-agent.write_code = {'perceive': PERCEIVE, 'survive': '# survive: broken\nP = {}\ndef control(frame, mem, world): 1/0',
-                    'progress': PROGRESS}
-actions = play(agent, 2.0)
-assert agent.entry and agent.entry['kind'] == 'modules', texts(agent)
-assert any('survive #2 switched off' in e for e in texts(agent)) and agent.library[1]['status'] == 'crashed', texts(agent)
-assert actions[-1].tool == 'sequence' and actions[-1].params['steps'][0]['keys'] == ['ArrowRight', 'Space'], actions[-1]
-assert agent.stats['module ticks'] > 3, agent.stats
-try:
-    agent._apply({'reuse': 3}, 3.0, None)   # a part alone is not playable
-    raise AssertionError('should fail')
-except ValueError:
-    pass
-
-agent = FakeModel([{'write': 'play'}])
-agent.write_code = {'perceive': '# perceive: broken\nP = {}\ndef perceive(frame, mem): 1/0', 'progress': PROGRESS}
-play(agent, 1.6)
-assert agent.library[-1]['kind'] == 'modules' and agent.library[-1]['status'] == 'crashed', agent.library[-1]
-print('modules ok')
-
-# 8q. Stage 3, the diagnosis on built-in symptom histories, without a model.
-def diagnosed(over_times, attempts, numbers, alive, direction='higher', causes=(), fails=None):
-    agent = Agent()
-    agent.step(obs(0.0), [])
-    t = 200.0
-    agent.over_times, agent.attempts, agent.attempt_t = list(over_times), list(attempts), t - alive
-    agent.memory['numbers'], agent.memory['causes'] = list(numbers), list(causes)
-    agent.memory['metrics'] = [{'metric': 'x', 'direction': direction, 'prediction': ''}]
-    if fails:
-        agent.patch_fails.update(fails)
-    return agent.diagnose(t, {'perceive': 1, 'survive': 1, 'progress': 1})[0]
-rising = [(185.0, 100.0), (199.0, 300.0)]
-flat = [(175.0, 100.0), (199.0, 100.0)]
-assert diagnosed([90, 120, 150, 170, 190], [30, 30, 20, 20, 10], rising, alive=10) == 'survive'   # many deaths, number rises
-assert diagnosed([], [], flat, alive=60) == 'progress'                                           # no deaths, number flat
-assert diagnosed([], [], rising, alive=60) is None                                                # lives and grows: nothing
-assert diagnosed([150, 190], [40, 10], flat, alive=40, direction='survive') == 'survive'          # survival weighs deaths double
-assert diagnosed([150, 190], [40, 10], [(191.0, 100.0), (199.0, 100.0)], alive=40, direction='higher') == 'progress'   # points weigh flat double
-# (a gain is measured within one attempt: flat readings must not straddle the game over at 190)
-assert diagnosed([], [], rising, alive=10, causes=[(195.0, 'danger')]) == 'survive'              # a lesson votes
-assert diagnosed([], [], flat, alive=60, fails={'progress': 2}) == 'survive'                     # two patches failed: the other's turn
-
-# 8r. The patch loop: the blamed module gets a P patch, plays DIAGNOSE_S on trial, and goes back when its
-#     symptom did not shrink; a module switched off for a test is still blamed but not patched.
-autopilot.DIAGNOSE_S, autopilot.FLAT_S = 1, 1
-agent = FakeModel([{'write': 'play'}])
-agent.write_code = {'perceive': PERCEIVE, 'survive': SURVIVE, 'progress': PROGRESS}
-agent.variant_code = PROGRESS.replace('"x": 100', '"x": 150')
-play(agent, 4.4)
-t = texts(agent)
-assert any(e.startswith('diagnosis of #4: progress') for e in t), t        # alive, nothing read: progress
-assert any(e.startswith('patch of progress #3 -> #5') for e in t), t
-assert any(e.startswith('patch dropped: progress') for e in t) and agent.patches['dropped'] >= 1, t
-assert agent.library[4]['kind'] == 'progress' and agent.library[4]['parent'] == 3, agent.library[4]
-agent = Agent()
-agent.disabled = 'survive'
-agent.step(obs(0.0), [])
-entry = agent._new_set({'perceive': PERCEIVE, 'survive': SURVIVE, 'progress': PROGRESS}, 0.0)
-agent._start(entry, 0.0)
-assert entry['fn'].dead == {'survive': 'disabled for a test'}
-agent.over_times, agent.attempts = [5.0, 10.0, 15.0], [5.0, 5.0, 2.0]
-agent._diagnose_and_patch(types.SimpleNamespace(elapsed_s=20.0), 20.0)
-assert agent.diagnoses[-1][1] == 'survive' and not any(j['key'] == 'patch' for j in agent.jobs), agent.jobs
-autopilot.DIAGNOSE_S, autopilot.FLAT_S = 30, 30
-print('diagnosis ok')
-
 # 8s. Fixes after runs 18-20: the control check never stops a controller (it waits), keeps a time budget, and
-#     tries more situations only for keys that showed nothing alone; one slow first tick does not stop a module,
-#     slow ticks over time do; every controller stop is logged with its reason.
+#     tries more situations only for keys that showed nothing alone; every controller stop is logged with its reason.
 agent = FakeModel([{'controller': MOVE}])
 play(agent, 0.8)
 plan = [('no input', None, None), ('Q', {'tool': 'press_key', 'params': {'key': 'q'}}, (10, 10))]
@@ -684,15 +593,6 @@ agent.probe_t0 = 0.0
 agent._probe(1.0, Image.new('RGB', (64, 48)))
 assert not agent.probes and agent.memory['probes'][0].startswith('Q: works (alone'), agent.memory['probes']
 
-agent = Agent()
-agent.step(obs(0.0), [])
-SLOW_START = '# perceive: warms up\nP = {}\nimport time\ndef perceive(frame, mem):\n    mem["n"] = mem.get("n", 0) + 1\n    if mem["n"] == 1: time.sleep(0.3)\n    return {}'
-SLOW = '# progress: slow\nP = {}\nimport time\ndef control(frame, mem, world):\n    time.sleep(0.15)\n    return {"keys": ["Space"]}'
-entry = agent._new_set({'perceive': SLOW_START, 'survive': SURVIVE, 'progress': SLOW}, 0.0)
-mem = {}
-for _ in range(5):
-    entry['fn'](None, mem)
-assert entry['fn'].dead == {'progress': 'too slow (0.15 s)'}, entry['fn'].dead   # the 0.3 s warm-up tick did not count
 print('fixes ok')
 
 # 9. Menu -> (action) -> play -> (action) -> game over -> (action) -> play: one game over, an attempt longer
@@ -905,7 +805,7 @@ print('jeff ok')
 # 13. Qwen: parsing.
 import http.server, json, threading  # noqa: E401,E402
 import qwen  # noqa: E402
-assert qwen.VARIANT == {'act': 'pixel', 'proto': 'line', 'hist': 'text'}   # the submission's defaults
+assert qwen.VARIANT == {'proto': 'line'}   # the submission's default
 qwen.VARIANT.update(proto='json')   # most tests below speak JSON; the line form is tested with the variants
 
 assert qwen.parse('{"tool":"click","params":{"x":999,"y":0}}', 641, 481) == {'tool': 'click', 'params': {'x': 640, 'y': 0}}
@@ -1031,7 +931,7 @@ agent.entry = None
 
 agent.last_frames.extend([(i, o.image) for i in range(8)])
 FakeServer.reply = 'Lesson: a red shot hit the ship; dodge earlier\nCause: hit by danger'
-assert agent.analyse(o, 'lesson', agent._view(5.0)) == {'lesson': 'a red shot hit the ship; dodge earlier', 'cause': 'danger'}
+assert agent.analyse(o, 'lesson', agent._view(5.0)) == {'lesson': 'a red shot hit the ship; dodge earlier'}
 content = FakeServer.body['messages'][1]['content']
 assert [c['type'] for c in content] == ['image_url', 'text'] + ['image_url'] * 5 + ['text', 'image_url'] \
     and FakeServer.body['priority'] == 1, content   # the current screen twice, the older ones once in between
@@ -1044,10 +944,8 @@ FakeServer.reply = ('```python\n# skill: aim\nASK = {"near": "is a ship near?"}\
                     'def control(frame, mem): return None if mem.get("jeff") else None\n```')
 agent.write(o, 'aim at ships', agent._view(5.0))
 assert 'breaks a rule' not in FakeServer.body['messages'][1]['content'][-2]['text']   # with ASK: one call
-assert 'perceive' not in FakeServer.body['messages'][0]['content']   # real time: one controller, no modules
 assert agent.repair(o, {'id': 2, 'desc': 'aim', 'code': 'x', 'error': 'ValueError()'}, agent._view(5.0)).startswith('# skill: aim')
 assert 'Error: ValueError()' in FakeServer.body['messages'][1]['content'][-2]['text']
-assert qwen.modules_of('```python\n# progress: x\ndef control(f, m, w): pass\n```') is None   # no perception
 agent.memory['mode'] = 'turn-based'
 FakeServer.reply = '```python\n# skill: step\ndef control(frame, mem): return None\n```'
 assert agent.write(o, 'step', agent._view(5.0)).startswith('# skill: step') and FakeServer.body['max_tokens'] == 1500
@@ -1179,7 +1077,7 @@ assert agent.replies[-1][5] == 'jeff' and agent.stats['clicks refined'] == 3 and
 assert (agent.stats['jeff ring confirmed'], agent.stats['jeff ring blind'], agent.stats['jeff ring no']) == (1, 2, 1)
 assert (agent.stats['C2 refined moves'], agent.stats['C2 control moves'], agent.stats['C2 refined answered']) == (2, 2, 0)
 assert any('C2 refined: Send army 44,23 -> 44,22 (1 px)' in e for _, e in agent.events), agent.events[-5:]
-agent.c2_open = ('control', np.zeros((qwen.NOVEL_SIZE, qwen.NOVEL_SIZE), np.float32) + 255)   # a screen that changed
+agent.c2_open = ('control', np.zeros((autopilot.NOVEL_SIZE, autopilot.NOVEL_SIZE), np.float32) + 255)   # a screen that changed
 agent.c2_outcome(o)
 assert agent.stats['C2 control answered'] == 1 and agent.c2_open is None
 qwen.VARIANT.update(proto='json')
@@ -1319,7 +1217,7 @@ other_agent._menu_now = lambda: False
 other_agent._classify(None, 5.0, None)
 assert other_agent.kinds_calls == 0
 
-# Test variants. Output protocol: the same action as a command line and as a sentence; WRITE written as a JSON tool.
+# Reply forms: the command line (the submission's) and JSON; WRITE written as a JSON tool.
 qwen.VARIANT.update(proto='line')
 assert qwen.parse('Progress: 3\nACTION: hold ArrowRight 500; press Space', 1000, 1000)['params']['steps'] == [
     {'keys': ['ArrowRight'], 'buttons': [], 'duration_ms': 500}, {'keys': ['Space'], 'buttons': [], 'duration_ms': 100},
@@ -1333,21 +1231,6 @@ for bad in ('ACTION: jump now', 'ACTION: click 5'):
         raise AssertionError(bad)
     except ValueError:
         pass
-qwen.VARIANT.update(proto='text')
-said = qwen.parse('Progress: 3\nI hold the right arrow for 500 ms, then press Space.', 1000, 1000)['params']['steps']
-assert [s['keys'] for s in said[:2]] == [['ArrowRight'], ['Space']] and said[0]['duration_ms'] == 500, said
-assert qwen.parse('I right-click at 412, 230', 1000, 1000)['params']['steps'][0]['buttons'] == ['right']
-# run 32: 'a' from 'take a step' was read as a key; a comma before a verb splits; a click without a position is skipped
-assert qwen.sentence_commands('I press ArrowUp to take a step toward the battery.') == 'press ArrowUp'
-assert qwen.sentence_commands('I press ArrowUp, wait 250 ms, then press ArrowUp again.') == 'press ArrowUp; wait 250; press ArrowUp'
-assert qwen.sentence_commands('I hold the left mouse button to fire. move 499 560; hold ArrowLeft 200') == 'move 499 560; hold ArrowLeft 200'
-assert qwen.sentence_commands('I hold W and D for 0.5 seconds') == 'hold W+D 500'
-assert qwen.sentence_commands('I right-click the floor. rclick 470 245') == 'rclick 470 245'
-try:
-    qwen.parse('Progress: 3\nState: playing\nI look around.', 1, 1)
-    raise AssertionError('a sentence without an action must fail')
-except ValueError:
-    pass
 qwen.VARIANT.update(proto='json')
 assert qwen.parse('{"tool": "write", "params": {"goal": "hold the line"}}', 1, 1) == {'write': 'hold the line'}
 assert qwen.parse('{"tool":"REUSE #2","params":{}}', 1, 1) == {'reuse': 2}   # run 33: 171x refused
@@ -1357,30 +1240,10 @@ held = qwen.parse('ACTION: move 500 300; hold MouseLeft+ArrowUp 800', 1000, 1000
 assert held[1] == {'keys': ['ArrowUp'], 'buttons': ['left'], 'duration_ms': 800}, held
 assert qwen.parse('ACTION: press rmb', 1, 1)['params']['steps'][0]['buttons'] == ['right']
 qwen.VARIANT.update(proto='json')
-assert 'ACTION: <commands>' in qwen.player_prompt({'act': 'pixel', 'proto': 'line', 'hist': 'text'})
-assert 'Why:' in qwen.player_prompt({'act': 'pixel', 'proto': 'why', 'hist': 'text'})
+assert 'ACTION: <commands>' in qwen.player_prompt({'proto': 'line'}) and '"tool":"sequence"' in qwen.player_prompt({'proto': 'json'})
+# bloat audit: a game that waits gets no watcher, controller or real-time text; both share the State line with the checker
+slow = qwen.player_prompt({'proto': 'line'}, slow=True)
+assert 'WHEN:' not in slow and 'WRITE:' not in slow and 'KEEP' not in slow and 'run 5' not in qwen.player_prompt()
+assert qwen.STATE_LINE in slow and qwen.STATE_LINE in qwen.player_prompt() and 'is level_end' in qwen.CHECKER
 
-# Action interface: keys only refuses the mouse; a named click is located by a second call.
-assert '"tool":"click"' not in qwen.player_prompt({'act': 'keys', 'proto': 'json', 'hist': 'text'})
-qwen.VARIANT.update(act='keys')
-FakeServer.reply = 'Progress: 1\n{"tool":"click","params":{"x":5,"y":5}}'
-try:
-    agent.think(o, 'ready', agent._view(5.0))
-    raise AssertionError('keys only must refuse a click')
-except ValueError as e:
-    assert 'keys only' in str(e)
-qwen.VARIANT.update(act='element')
-FakeServer.reply = '412, 230'
-assert agent.locate(o, {'target': 'the door', 'button': 'left'}) == {'button': 'left', 'x': 25, 'y': 10}
-assert FakeServer.body['priority'] == 0 and FakeServer.body['max_tokens'] == 12 and 'Find: the door' in str(FakeServer.body)
-qwen.VARIANT.update(act='pixel')
-
-# History: the screens of the last 3 s go between the fixed text and the question; the current one first and last.
-qwen.VARIANT.update(hist='last3')
-FakeServer.reply = 'Progress: 1\n{"tool":"skip","params":{}}'
-agent.think(o, 'ready', agent._view(5.0))
-kinds = [c['type'] for c in FakeServer.body['messages'][1]['content']]
-assert kinds == ['image_url', 'text', 'image_url', 'image_url', 'image_url', 'text', 'image_url'], kinds
-assert 'screens of the last 3 s' in FakeServer.body['messages'][1]['content'][5]['text']
-qwen.VARIANT.update(hist='text')
 print('qwen ok')

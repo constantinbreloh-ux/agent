@@ -100,6 +100,13 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
       (DRAG_MOVES 6). E2: contact (gap <= HIT_GAP) within CONTACT_S before a death -> hazard, before a progress
       display change -> pickup, final over the classifier; fallback: unknown things are dangers while the note
       names dangers and no kind is known. learn.py row: 'C2 check', 'kinds learned'.
+- F28 v10 (crashed at game 5: 'boing' typo, rest in v11): petty 1/1/1, glitched 1/0/0, terraform 13/51/20,
+      cat_out 30/35/23. C2 A/B: screen answered 6 of 20 refined vs 5 of 17 control moves: no effect visible (small
+      sample). Jeff with decoy: 93 confirmed, 11 blind, 8 no -> Jeff does discriminate (v9's 85/85 were likely right).
+      Mean shift ~25-100 px in petty/glitched, ~3 px in terraform. petty: 2 of 23 measured moves changed the screen
+      at all -> its clicks/drags do nothing, whether placed or not. E2 learned no kind (cat_out died several times):
+      no contacts recorded, probably no self found at the time (unsicher: deaths/contacts are not logged).
+      K1: 0 keydown/keyup failures (none used: no dodge/far in v10).
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
@@ -124,8 +131,8 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 - Committed ea72532: T1-T5.
 - Committed c2fdd85: W1/W2/4.
 - Committed 5f8f5e4: C2, U1. 009e2ba: WORKGRAPH.
-- Open: K1, C2 check, C2b, E2 (qwen.py, autopilot.py, test_agent.py, learn.py row); learn.py GAMES = 6 games,
-  ATTEMPTS = 3 for v9 (temporary, never committed; reset to None/4 before a full run).
+- Committed 9f16862: K1, C2 check, C2b, E2, LONGER. Bloat removal: see N9.
+- Open: learn.py GAMES / ATTEMPTS 3 for v10/v11 (temporary, never committed; reset to None/4 before a full run).
 
 ## Folded history (newest last)
 - N1 Runs B..v5: developer budget 12000 + no-thinking fallback; server wait; 429 retry; best-attempt parent; palette; 10-20 frames.
@@ -136,6 +143,9 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 - N6 User asked to apply Self-Context instead of compaction: WORKGRAPH.md + CLAUDE.md rule.
 - N5 User asked for the agent's tools; scroll + keydown/keyup added to the player's commands (one per ACTION line).
 - N8 v8 -> F17-F19, C2/U1 built, v9 -> F21-F25. User: build a C2 check, K1, E2, C2b, R1 -> F26, F27.
+- N9 v10/v11 pushed (v10 crashed on the 'boing' typo, v11 = the rest). Bloat audit done and applied: module sets +
+     diagnosis/patch loop (dead since runs 20-22), prompt variants act/hist/why/text + locate, lesson Cause line removed;
+     slow player prompt without WHEN/KEEP/REUSE/WRITE (632 instead of ~1070 tokens); STATE_LINE shared with the checker.
 
 ## Retracted
 - (none yet)

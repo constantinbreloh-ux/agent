@@ -21,9 +21,6 @@ DEFAULT_VARIANT = dict(VARIANT)
 # Overfitting test: the same facts in other words. Note, mode and metric should come out the same; if they do
 # not, the agent depends on how a brief is phrased rather than on what it says. A run of its own: REWORD = True.
 REWORD = False
-# Fault test of the diagnosis: switch one module off on purpose ('survive' or 'progress'); the diagnosis must blame
-# it. None in normal runs.
-DISABLE = None
 REWORDED = {
     'asteroid_capitalist': {
         'description': 'Shoot down the ships that compete with you and survive the journey back through a solar '
@@ -42,7 +39,6 @@ REWORDED = {
 if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
     specs = json.load(open(harness / 'games.json'))['games']
     agent = Agent()
-    agent.disabled = DISABLE
     Agent.replies.clear()
     screen = display(HTML('<i>Starting...</i>'), display_id=True)
     status = display(HTML(''), display_id=True)
@@ -158,12 +154,6 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                         (len(c), median(r[3] for r in c), median(r[4] for r in c)) for c in (
                             [r for r in replies if r[5] == 'variant' and r[1].startswith('variant: P of')],
                             [r for r in replies if r[5] == 'variant' and not r[1].startswith('variant: P of')])],
-                    'modules (id, kind, status, s)': [(e['id'], e['kind'], e['status'], round(agent.runtime(e, obs.elapsed_s)))
-                                                      for e in agent.library if e.get('kind', 'controller') != 'controller'],
-                    'disabled on purpose': DISABLE,
-                    'diagnoses (s, module, why)': agent.diagnoses, 'patches': dict(agent.patches),
-                    'danger share': round(agent.stats['danger ticks'] / agent.stats['module ticks'], 2)
-                    if agent.stats['module ticks'] else None,
                     'round ends (level_end, no death)': agent.stats['game over by round end'],
                     'game over per min': round(len(agent.attempts) / max(obs.elapsed_s / 60, 1e-9), 2),
                     'controller share': round(sum(v for k, v in tools_used.items() if k.startswith('controller')) / max(turns, 1), 2),
