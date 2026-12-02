@@ -78,6 +78,17 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
       U1: unstick helper off in slow games. Test run gga-learn v9 pushed (user approved): petty, glitched, terraform
       (C2/U1) + dodge_that_shit, far_from_ground_control, cat_out (W1/W2), 3 attempts each.
 
+- F21 v9: petty 1/1/1; glitched 2/0/4 (4 = best so far); terraform 42/42/7; dodge_that_shit 1.8/1.8/1.8;
+      far_from_ground_control 579/529/680; cat_out 24/30/30. No visible gain from C2 or W1/W2.
+- F22 Own regression: 'keyup/keydown stands alone' failed 56x (players switch direction: 'keyup ArrowLeft; press ...').
+- F23 C2 ran 88x (petty 40, glitched 33, terraform 15), found 85; Jeff said yes 85 of 85: the ring check does not
+      discriminate. How far clicks moved is not logged. petty's real blocker now: sliders (Recruit/Send) set by drag do
+      not register; C2 does not cover drags.
+- F24 W1/W2 blind: dodge_that_shit had 0 classifier calls (no kinds -> threats/best_move see no danger) although its
+      controllers called best_move/threats. far/cat: classifier inconsistent per color (gray other vs gray hazard,
+      pink self vs pink other). -> E2 justified.
+- F25 dodge_that_shit is 1.8 in every attempt of v6-v9 and far_from_ground_control tops at 680 again: readers suspect.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
@@ -86,7 +97,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 - H4 E1 (active self test) is worth more as the ACD source of a predictor than as a self finder alone.
 - H5 [v8: supported, F18] C2 (click refinement) matters more now: thinking games are click-only and a wrong click there is silent.
       Check in v8 whether misclicks happen before building.
-- H6 Prediction (W1 helper predict/time-to-contact, W2 lookahead over candidate moves) helps reflex games;
+- H6 [v9: untested, kinds missing] Prediction (W1 helper predict/time-to-contact, W2 lookahead over candidate moves) helps reflex games;
       a per-game code world model from the developer (W3) later, in phase B.
 
 ## Plan (next)
