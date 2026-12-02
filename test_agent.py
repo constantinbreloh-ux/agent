@@ -1253,7 +1253,7 @@ del plain._menu_now
 plain.track_mem = mem
 # S1: in play with self unknown and arrows in the brief, the conductor steers left and right once, twice a game
 plain._menu_now, plain.queue, plain.probes = (lambda: False), [], []
-plain._obs = types.SimpleNamespace(elapsed_s=6.0, info={'controls': 'Use the left and right arrow keys.'})
+plain._obs = types.SimpleNamespace(elapsed_s=6.0, info={'controls': 'Use the left and right arrow keys to move.'})
 plain.track_mem = {'_track': {}}
 plain._self_test(6.0)
 assert [a.params['key'] for a in plain.queue] == ['ArrowLeft', 'ArrowRight'] * 2 and plain.stats['S1 self tests'] == 1
@@ -1264,11 +1264,25 @@ plain._self_test(12.0)
 plain.queue = []
 plain._self_test(30.0)   # SELF_TESTS reached
 assert not plain.queue and plain.stats['S1 self tests'] == 2
-plain._obs.info = {'controls': 'Space jumps.'}
+plain._obs.info = {'controls': 'Space jumps.'}   # a key that is not a steering key: three presses, a quick ACD
 plain.self_tests = 0
 plain._self_test(40.0)
-assert not plain.queue   # no steering keys in the brief
+assert [a.params['key'] for a in plain.queue] == ['Space'] * 3 and plain.track_mem['_track']['quick_keys'] == {'space'}
+plain.queue = []
+plain._obs.info = {'controls': 'Hover a spot and press Q, W, E or R to build. Arrow keys scroll.'}
+plain._self_test(50.0)
+assert not plain.queue   # no key that moves the player
 del plain._menu_now
+# S1: the moving keys of the real briefs (dodge, boing, asteroid_capitalist, cavebots, blarglike)
+assert autopilot.move_keys('Use the left and right arrow keys to move the player.') == ['ArrowLeft', 'ArrowRight']
+assert autopilot.move_keys('The cat moves forward by itself; Space is the only control and makes it jump') == ['Space']
+assert autopilot.move_keys('Use WASD or arrow keys to fly, move the mouse to aim') == ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']
+assert autopilot.move_keys('right-click to move the Core; press Q, W, E or R to build. Arrow keys scroll.') == []
+assert autopilot.move_keys('use the arrow keys for one grid step per press') == ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']
+assert autopilot.move_keys('Press J to jump and use A and D to move.') == ['j', 'a', 'd']
+# a key pressed on purpose needs only ACD_QUICK calls to show its effect
+o = {'acd': {'': [40, 0, 0], 'space': [5, 0, -100]}}
+assert autopilot.key_effects(o) == {} and autopilot.key_effects(o, {'space'})['space'][1] < -20
 # S2: a big thing (ground, terrain) touching self is no contact; a death teaches only the LEARN_MAX latest colors
 plain.contacts.clear()
 me2 = {'x': 500, 'y': 500, 'w': 20, 'h': 20, 'kind': 'self', 'color': [10, 10, 250], 'age': 9}

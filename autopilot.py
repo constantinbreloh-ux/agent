@@ -155,12 +155,15 @@ TELEPORT_MIN = 3           # P4: this many moving things tracked 3+ calls lost a
 TELEPORT_SHARE = 0.7       # ... this share of them: the scene was reset (a death that reloads the page), not things moving
 SELF_TEST_S = 5.0          # S1: in play with self unknown this long, the conductor steers left and right once
 SELF_TESTS = 2             # ... at most this often a game
-SELF_TEST_MS = 300         # ... each press this long, left, right, left, right
+SELF_TEST_MS = 300         # ... each press this long; steering keys twice each, other moving keys 3 times
+SELF_TEST_KEYS = 6         # ... at most this many keys from the brief
+MOVE_WORDS = r'jump|jumps|fly|flap|move|moves|steer|walk|run|swim|hop|dash|climb|thrust|drive|turn|roll|step|go|navigate'
 CONTACT_SIZE = 4           # S2: only things at most this many times self's area touch it (not ground, terrain, walls)
 LEARN_MAX = 2              # ... and a death or display change teaches at most this many colors, the latest touches
 SELF_GONE_S = 1.0          # Q1: a reset is a death only if self was seen this recently and is gone now
 SELF_FRESH_S = 0.4         # ... next to a self seen at most this long ago (v12, cat_out: 36 colors "own" by a stale self)
 ACD_MIN = 20               # O6: calls with a key held (and without it) before its effect on a thing counts (PlaySmith)
+ACD_QUICK = 5              # ... for a key S1 presses on purpose: this many calls held are enough
 ACD_EFFECT = 3             # ... mean move with the key minus without, grid units a call
 
 
@@ -234,18 +237,41 @@ def best_move(mem, horizon=1.0):
     return {'move': move, 'keys': [key_case(key)] if key else [], 'room': room}
 
 
-def key_effects(o):
+def key_effects(o, quick=()):
     """O6 (PlaySmith's action-conditioned displacement): {key: (dx, dy)}, how far thing o moves a call more with
     that key held than without, for keys held and not held at least ACD_MIN calls each with an effect of at least
-    ACD_EFFECT grid units. shortcut: a mean difference, no significance test; a thing that chases self also gets one"""
+    ACD_EFFECT grid units; keys in quick (S1 tests them on purpose) need only ACD_QUICK calls held.
+    shortcut: a mean difference, no significance test; a thing that chases self also gets one"""
     acd, out = o.get('acd') or {}, {}
     n, sx, sy = acd.get('', (0, 0, 0))
     for k, (nk, kx, ky) in acd.items():
-        if k and nk >= ACD_MIN and n - nk >= ACD_MIN:
+        if k and nk >= (ACD_QUICK if k in quick else ACD_MIN) and n - nk >= ACD_MIN:
             dx, dy = kx / nk - (sx - kx) / (n - nk), ky / nk - (sy - ky) / (n - nk)
             if max(abs(dx), abs(dy)) >= ACD_EFFECT:
                 out[k] = (round(dx, 1), round(dy, 1))
     return out
+
+
+def move_keys(text):
+    """S1: the keys a brief names for moving the player, at most SELF_TEST_KEYS: arrows (left/right only if it says
+    so) or else WASD, Space and single letters, each only from a sentence with a moving word. Keys to build, fire
+    or scroll the camera ("press Q, W, E or R to build", cavebots' "Arrow keys scroll") are left out."""
+    keys = []
+    for sentence in re.split(r'[.;\n]', text):
+        low = sentence.lower()
+        if not re.search(rf'\b(?:{MOVE_WORDS})\b', low):
+            continue
+        if 'arrow' in low:
+            keys += ['ArrowLeft', 'ArrowRight']
+            if not re.search(r'left (?:and|or|/) ?right', low) or re.search(r'\b(?:up|down)\b', low):
+                keys += ['ArrowUp', 'ArrowDown']
+        elif 'wasd' in low:   # with arrows too, WASD only repeats them
+            keys += ['a', 'd', 'w', 's']
+        if re.search(r'\bspace(?:bar)?\b', low):
+            keys.append('Space')
+        for group in re.findall(r'\b(?i:press|key|keys|hold|use)\s+([A-Z](?:\s*(?:,|/|and|or)\s*[A-Z])*)\b', sentence):
+            keys += [k.lower() for k in re.findall(r'\b[A-Z]\b', group)]   # 'press J', 'use A and D'
+    return list(dict.fromkeys(keys))[:SELF_TEST_KEYS]
 
 
 def key_case(key):
@@ -366,10 +392,12 @@ def objects(frame, mem):
                      or ('static' if o['age'] >= KIND_AGE and not o.get('roamed') else 'unknown'))
         area = tr.get('area') or [o['x'], o['y'], o['x'], o['y']]
         tr['area'] = [min(area[0], o['x']), min(area[1], o['y']), max(area[2], o['x']), max(area[3], o['y'])]
+    quick = tr.get('quick_keys', ())
     # self: steered with the keys (or self before and not steered against: permanence), else the thing a key moves
     # (O6, any key, not only arrows/WASD); one self only (uniqueness), the strongest evidence wins
     rank = {id(o): ((2, o.get('steered', 0)) if o.get('steered', 0) >= SELF_AFTER or (o.get('was_self') and o.get('steered', 0) > 0)
-                    else (1, max((abs(dx) + abs(dy) for dx, dy in key_effects(o).values()), default=0)) if key_effects(o)
+                    else (1, max((abs(dx) + abs(dy) for dx, dy in key_effects(o, quick).values()), default=0))
+                    if key_effects(o, quick)
                     else None) for o in found if o['kind'] != 'own'}
     me = max((o for o in found if rank.get(id(o))), key=lambda o: rank[id(o)], default=None)
     if me:
@@ -377,7 +405,7 @@ def objects(frame, mem):
         me['kind'], me['was_self'] = 'self', True
         me['blocked'] = [name for name, (dx, dy) in DIRECTIONS.items()
                          if (dx and np.sign(ex) == dx and abs(moved[0]) <= 2) or (dy and np.sign(ey) == dy and abs(moved[1]) <= 2)]
-        tr['self'], tr['self_t'], tr['effects'] = me, now, key_effects(me)
+        tr['self'], tr['self_t'], tr['effects'] = me, now, key_effects(me, quick)
         for name, (dx, dy) in DIRECTIONS.items():
             if (dx and np.sign(ex) == dx) or (dy and np.sign(ey) == dy):
                 speed = abs(moved[0] if dx else moved[1]) / dt
@@ -708,21 +736,24 @@ class Agent:
     def _self_test(self, t):
         """S1 (E1; the agent's own action-object binding, arXiv 2409.13886), v14: dodge's controllers waited for
         Jeff's "about to hit?" and never steered, so self was never found (0 of ~590 steps) and E2 learned nothing.
-        In play, with self unknown SELF_TEST_S and arrows or WASD in the brief, the conductor presses left, right,
-        left, right once; objects() then sees which thing followed."""
+        In play, with self unknown SELF_TEST_S, the conductor presses the keys that move the player by the brief and
+        the note's Controls line (move_keys), each a few times; objects() then sees which thing followed: steering
+        keys by the steering test, others (Space to jump) by key_effects with ACD_QUICK calls."""
         tr = self.track_mem['_track']
         if (self.self_tests >= SELF_TESTS or self.queue or self.probes or self._menu_now() or self.slow()
                 or t - max(tr.get('self_t', -1e9), self.self_test_t) < SELF_TEST_S):
             return
-        controls = str((getattr(self._obs, 'info', None) or {}).get('controls', '')).lower()
-        keys = (['ArrowLeft', 'ArrowRight'] if 'arrow' in controls
-                else ['a', 'd'] if 'wasd' in controls or re.search(r'\ba\b.*\bd\b', controls) else None)
+        note = re.findall(r'^\s*Controls:\s*(.*)$', self.memory.get('note') or '', re.M)
+        keys = move_keys(str((getattr(self._obs, 'info', None) or {}).get('controls', '')) + '. ' + ' '.join(note))
         if not keys:
             return
         self.self_tests, self.self_test_t = self.self_tests + 1, t
         self.stats['S1 self tests'] += 1
-        self.queue, self.queue_t = [Action('press_key', {'key': k, 'hold_ms': SELF_TEST_MS}) for k in keys * 2], t
-        self.events.append((t, f'self unknown: steering {"/".join(keys)} once to find it'))
+        tr['quick_keys'] = {k.lower() for k in keys if k.lower() not in STEER}
+        self.queue = [Action('press_key', {'key': k, 'hold_ms': SELF_TEST_MS})
+                      for k in keys * 2 + [k for k in keys if k.lower() not in STEER]]
+        self.queue_t = t
+        self.events.append((t, f'self unknown: pressing {"/".join(keys)} to find it'))
 
     def _steering(self, action, t):
         """The keys down while the next screen comes, lower case: what objects() checks "self" against. P2, v12: the

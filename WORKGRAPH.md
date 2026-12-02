@@ -207,6 +207,11 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    brief -> the conductor presses left, right, left, right (300 ms) once, at most twice a game. S2 contacts only
    with things <= 4x self's area and not static; a death or display change teaches at most the 2 latest colors.
    Test run v15 (user: <= 20 min; model load alone ~13 min in v14): dodge, sopwith, boing, 1 attempt each.
+8. [built, user's call after F35] S1 keys from the brief + the note's Controls line (move_keys): keys only from a
+   sentence with a moving word (move, jump, fly, steer, step, ...): arrows (left/right only if it says so) or
+   WASD, Space, single letters ('press J', 'use A and D'); build/fire/scroll keys left out (cavebots: none).
+   Steering keys pressed twice, others 3 times with quick_keys: key_effects needs only ACD_QUICK = 5 calls
+   for them (boing: Space -> the cat that jumps is self). Not yet run.
 4. Then S4 (phase C), with GAMES = None, ATTEMPTS = 4.
 
 ## Uncommitted changes (need approval)
