@@ -15,8 +15,8 @@ from pathlib import Path
 
 PHASE = 'B'
 MINUTES = {'A': 2, 'B': 1}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
-ATTEMPTS = 1
-GAMES = ['dodge_that_shit', 'sopwith_back', 'boing_kat']   # v15: S1, S2; 1 attempt each to stay under 20 min; None = all of train
+ATTEMPTS = 4
+GAMES = None   # None = all 13 train games (learn/split.json)
 LONGER = {'far_from_ground_control': 2, 'dodge_that_shit': 2}   # F26: their score caps out within 1 min: x2 the time
 SHOT_S = 5   # one screenshot every 5 s of an attempt for the developer: 12 a minute, ~400 tokens each
 

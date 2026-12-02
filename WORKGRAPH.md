@@ -219,7 +219,9 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    B3 a restart key in quotes ('press "R" to restart') is found. B6 a brief that says inputs are ignored while a
    step animates -> an empty step after a key step lasts >= STEP_GAP_MS = 400 ms (unsicher: the gap is a guess).
    B4 (play area from the brief) waits for R2 (crop the model's images to the play area). B5 not needed. Not yet run.
-4. Then S4 (phase C), with GAMES = None, ATTEMPTS = 4.
+10. [user's call] Submit the current agent (gga-autopilot v37 = items 1-9), then a full phase-B run on all 13 train
+   games, 4 attempts: fresh templates for phase C (the last full B was v6, an agent far older). Phase C is not yet in
+   learn.py (only A and B): build it while B runs.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
@@ -227,8 +229,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 - Committed c2fdd85: W1/W2/4.
 - Committed 5f8f5e4: C2, U1. 009e2ba: WORKGRAPH.
 - Committed 9f16862: K1, C2 check, C2b, E2, LONGER. 305d046: bloat removal (N9). ab1d695: O1-O6, F29-F31. 2ba209c: P1-P5, F32. 9a96ae5: Q1/Q2, R1/R4, F33. Next: S1/S2, F34.
-- e7d2847 (user's call): the v15 test setting (3 games, ATTEMPTS 1) IS committed in learn.py; reset to GAMES = None,
-  ATTEMPTS = 4 before a full run.
+- learn.py reset to GAMES = None, ATTEMPTS = 4 for the full phase-B run (user, after item 9).
 
 ## Folded history (newest last)
 - N1 Runs B..v5: developer budget 12000 + no-thinking fallback; server wait; 429 retry; best-attempt parent; palette; 10-20 frames.
