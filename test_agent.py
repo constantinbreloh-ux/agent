@@ -1280,6 +1280,37 @@ assert autopilot.move_keys('Use WASD or arrow keys to fly, move the mouse to aim
 assert autopilot.move_keys('right-click to move the Core; press Q, W, E or R to build. Arrow keys scroll.') == []
 assert autopilot.move_keys('use the arrow keys for one grid step per press') == ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']
 assert autopilot.move_keys('Press J to jump and use A and D to move.') == ['j', 'a', 'd']
+# B1-B6: the brief read once a game: colors with a role, the score sentence, ignored presses, quoted restart keys
+facts = autopilot.brief_facts('Stay on the green line to preserve health, collect blue healing squares, and avoid orange '
+                              'squares. Score is time spent on the line.', 'Press Space to start; use the arrow keys to steer.')
+assert facts['kinds'] == {'blue': 'pickup', 'orange': 'hazard'} and not facts['step_gap'], facts
+assert facts['metric']['metric'] == 'time spent on the line' and facts['metric']['direction'] == 'survive'
+facts = autopilot.brief_facts('Score is the current floor number times the nutrients gathered.',
+                              "use the arrow keys for one grid step per press (presses made while a step is still "
+                              "animating are ignored). Press 'R' to restart!")
+assert facts['step_gap'] and facts['metric']['direction'] == 'higher' and facts['kinds'] == {}, facts
+assert autopilot.start_candidates("Press 'R' to restart!", 100, 100)[0].params['key'] == 'r'
+track = {'brief_kinds': {'orange': 'hazard'}, 'confirmed': {}, 'kinds': {(7, 4, 0): 'pickup'}}
+for k in range(7):   # an orange thing: the brief beats the classifier's "pickup"
+    f = np.full((1000, 1000, 3), (20, 20, 40), np.uint8)
+    if k:
+        f[100 + 30 * k:140 + 30 * k, 500:540] = (250, 150, 30)
+    track['now'] = 0.2 * k
+    found = autopilot.objects(f, track)
+assert [o['kind'] for o in found if o['color'] == [250, 150, 30]] == ['hazard'], found
+track['confirmed'][(7, 4, 0)] = 'pickup'   # what E2 saw happen beats the brief
+f[:] = (20, 20, 40)
+f[300:340, 500:540] = (250, 150, 30)
+track['now'] = 1.4
+assert [o['kind'] for o in autopilot.objects(f, track) if o['color'] == [250, 150, 30]] == ['pickup']
+gap = FakeModel(lambda a, event: {'tool': 'wait', 'params': {}})
+gap.facts = {'step_gap': True, 'metric': {'metric': 'floor', 'direction': 'higher', 'prediction': 'p', 'from': 'brief'}, 'kinds': {}}
+out = gap._apply({'tool': 'sequence', 'params': {'steps': [{'keys': ['ArrowUp'], 'duration_ms': 100}, {'keys': [], 'duration_ms': 50},
+                                                           {'keys': ['ArrowUp'], 'duration_ms': 100}, {'keys': [], 'duration_ms': 50}]}}, 1.0, None)
+assert [st['duration_ms'] for st in out.params['steps']] == [100, autopilot.STEP_GAP_MS, 100, autopilot.STEP_GAP_MS]
+gap._got_analyst_note({'why': 'start'}, {'note': 'Type: x', 'metrics': [{'metric': 'score', 'direction': 'higher', 'prediction': 'q'}]},
+                      True, None, 2.0)
+assert [m['metric'] for m in gap.memory['metrics']] == ['score', 'floor']   # B2: the brief's guess comes after the analyst's
 # a key pressed on purpose needs only ACD_QUICK calls to show its effect
 o = {'acd': {'': [40, 0, 0], 'space': [5, 0, -100]}}
 assert autopilot.key_effects(o) == {} and autopilot.key_effects(o, {'space'})['space'][1] < -20
@@ -1343,7 +1374,19 @@ for k in range(12):
     out = io.BytesIO()
     img.save(out, 'JPEG', quality=95)
     other_agent.step(types.SimpleNamespace(elapsed_s=0.2 * k, image=out.getvalue(), program_left_s=0.0, last_action={},
-                                           info={'description': 'Avoid the orange squares.', 'controls': 'arrows'}), [])
+                                           info={'description': 'Avoid the orange squares. Watch the orange.', 'controls': 'arrows'}), [])
+    time.sleep(0.05)
+# B1: the brief names orange as a danger: no classifier call for it, and the player hears at once
+assert other_agent.kinds_calls == 0 and any(e.startswith('things the brief says hurt') for e in texts(other_agent)), texts(other_agent)
+other_agent = Classifier(lambda a, event: {'tool': 'wait', 'params': {'duration_ms': 100}})
+other_agent._menu_now = lambda: False
+for k in range(12):   # a brief that names the color without a role: the classifier names it
+    img = Image.new('RGB', (64, 48), (20, 20, 40))
+    img.paste((250, 150, 50), (5 + 4 * k, 20, 13 + 4 * k, 28))
+    out = io.BytesIO()
+    img.save(out, 'JPEG', quality=95)
+    other_agent.step(types.SimpleNamespace(elapsed_s=0.2 * k, image=out.getvalue(), program_left_s=0.0, last_action={},
+                                           info={'description': 'The orange squares fall.', 'controls': 'arrows'}), [])
     time.sleep(0.05)
 assert any(e.startswith('classifier:') and 'hazard' in e for e in texts(other_agent)), texts(other_agent)
 assert any(e.startswith('things that hurt move') for e in texts(other_agent)) and 'hazard' in other_agent.kinds.values(), texts(other_agent)

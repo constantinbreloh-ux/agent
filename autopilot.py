@@ -274,6 +274,37 @@ def move_keys(text):
     return list(dict.fromkeys(keys))[:SELF_TEST_KEYS]
 
 
+HURT_WORDS = r'avoid|dodge|hurt|hurts|kill|kills|damage|drain|drains|deadly|enemy|enemies|hazard|lose|dies|die'
+GET_WORDS = r'collect|pick up|grab|gather|eat|heal|healing|coin|coins|reward|bonus'
+STEP_GAP_MS = 400          # B6: a game that ignores presses while a step animates gets this much between presses (unsicher)
+
+
+def brief_facts(description, controls):
+    """B1-B6: what the competition's brief states, read once a game without the model.
+    kinds: {color name: hazard|pickup} from a clause that names a color with an avoid/collect word (off_line:
+    'collect blue healing squares, and avoid orange squares'); metric: the brief's 'Score is ...' sentence as one
+    more metric guess; step_gap: presses made while a step animates are ignored (blarglike)."""
+    text, kinds = f'{description} {controls}', {}
+    for clause in re.split(r'[.;,\n]|\band\b', text):
+        low = clause.lower()
+        kind = ('hazard' if re.search(rf'\b(?:{HURT_WORDS})\b', low) else
+                'pickup' if re.search(rf'\b(?:{GET_WORDS})\b', low) else None)
+        for name in COLORS:
+            if kind and re.search(rf'\b{name}\b', low):
+                kinds.setdefault(name, kind)
+    score = re.search(r'\bscore is (?:the )?([^.;:]+)', description, re.I)
+    metric = None
+    if score:
+        what = score.group(1).strip()
+        direction = ('survive' if re.search(r'\b(?:alive|surviv\w*|time|seconds|long)\b', what, re.I) else
+                     'lower' if re.search(r'\b(?:minimi[sz]e|fewest|lowest)\b', description, re.I) else 'higher')
+        metric = {'metric': what[:80], 'direction': direction,
+                  'prediction': f'if you play well, then the {what[:40]} {"keeps counting" if direction == "survive" else "grows"}',
+                  'from': 'brief'}
+    gap = bool(re.search(r'ignor\w*.{0,60}(?:animat|still mov|step)|(?:animat|step).{0,60}ignor', text, re.I))
+    return {'kinds': kinds, 'metric': metric, 'step_gap': gap}
+
+
 def key_case(key):
     """'arrowleft' -> 'ArrowLeft', 'keya' -> 'a': the steering keys are kept in lower case."""
     return ('Arrow' + key[5:].title()) if key.startswith('arrow') else key[3:] if key.startswith('key') and len(key) == 4 else key
@@ -369,6 +400,7 @@ def objects(frame, mem):
         tr['fire_t'], tr['fire_keys'] = now, sorted(pressed)   # only when pressed, not every call it is held
     me_last = tr.get('self') if now - tr.get('self_t', -9) <= SELF_FRESH_S else None   # P3: not a self seen long ago
     kinds, own_bins = mem.get('kinds', {}), tr.setdefault('own_bins', Counter())
+    confirmed, brief = mem.get('confirmed', {}), mem.get('brief_kinds', {})
     for o in found:
         moved = o['_moved'] = (o['x'] - o.pop('px', o['x']), o['y'] - o.pop('py', o['y']))
         b = tuple(v // KIND_BIN for v in o['color'])
@@ -388,7 +420,9 @@ def objects(frame, mem):
             o['own'] = True
             own_bins[b] += 1
         # O2/O3: own shots never count as dangers; a thing that never moved in KIND_AGE calls is static, not unknown
-        o['kind'] = ('own' if o.get('own') or own_bins[b] >= OWN_BIN else kinds.get(b)
+        # B1: what the brief names by color beats the classifier; E2's consequences (confirmed) beat the brief
+        o['kind'] = ('own' if o.get('own') or own_bins[b] >= OWN_BIN else confirmed.get(b)
+                     or brief.get(color_name(o['color'])) or kinds.get(b)
                      or ('static' if o['age'] >= KIND_AGE and not o.get('roamed') else 'unknown'))
         area = tr.get('area') or [o['x'], o['y'], o['x'], o['y']]
         tr['area'] = [min(area[0], o['x']), min(area[1], o['y']), max(area[2], o['x']), max(area[3], o['y'])]
@@ -427,7 +461,8 @@ def start_candidates(controls, width, height):
     """Likely inputs that start a game: keys the controls name for starting, then Space and Enter, then clicks
     down the middle of the screen, where play buttons usually are."""
     keys = []
-    for m in re.finditer(r'\b(space(?:bar)?|enter|return|[a-z0-9])\b(?:\s+key)?\s*(?:to|=|:|-)\s*' + START_WORDS, controls, re.I):
+    # B3: quoted keys too (blarglike: "press 'R' to restart")
+    for m in re.finditer(r'\b(space(?:bar)?|enter|return|[a-z0-9])\b[\'"]?(?:\s+key)?\s*(?:to|=|:|-)\s*' + START_WORDS, controls, re.I):
         word = m.group(1).lower()
         keys.append('Space' if word.startswith('space') else 'Enter' if word in ('enter', 'return') else word)
     keys = list(dict.fromkeys(keys + ['Space', 'Enter']))
@@ -571,11 +606,13 @@ class Agent:
         self.kinds, self.kinds_calls = {}, 0   # color bin -> what the classifier named it
         self.kind_votes, self.kinds_asked = {}, {}   # O4: color bin -> the classifier's answers; -> when last asked
         self.track_mem = {'_track': {}, 'kinds': self.kinds}   # objects() every step, shared with controllers
+        self.facts = None                     # B1-B6: brief_facts() of this game, read at its first step
         self.moving, self.held, self.warned_danger = [], set(), False
         self.key_plan = []                    # P2: (from, to, keys) of the input playing, game time
         self.screen_size = None               # R1: the screenshot's size in pixels
         self.self_tests, self.self_test_t = 0, 0.0   # S1: steering wiggles done; when the last one began
         self.contacts, self.confirmed = deque(maxlen=200), {}   # E2: (time, color bin) touching self; bin -> kind
+        self.track_mem['confirmed'] = self.confirmed
         self.c2_moves, self.c2_open = 0, None  # C2 check in qwen.refine: move count, (arm, preview) awaiting its answer
         self.restart_t, self.restart_delays = None, []
         self.over_times = []                  # when attempts ended
@@ -655,6 +692,12 @@ class Agent:
         self.program_left = obs.program_left_s
         image = Image.open(io.BytesIO(obs.image)).convert('RGB')
         self.screen_size = image.size   # R1: logged per game: are model images (<= 768 px a side) shrunk at all?
+        if self.facts is None:
+            info = getattr(obs, 'info', None) or {}
+            self.facts = brief_facts(str(info.get('description', '')), str(info.get('controls', '')))
+            self.track_mem['brief_kinds'] = self.facts['kinds']
+            self.events.append((t, f"brief: kinds {self.facts['kinds']}, metric {(self.facts['metric'] or {}).get('metric')}, "
+                                   f"step gap {self.facts['step_gap']}"))
         self.track_mem['now'] = t   # what moves, every step: for the player's signals, the classifier, controllers
         self.moving = objects(np.asarray(image.resize((GRID, GRID), Image.NEAREST)), self.track_mem)
         if (t - self.scene_entered_t >= PLAY_S and not self.on_start) or self.was_playing:
@@ -791,6 +834,7 @@ class Agent:
             b = tuple(v // KIND_BIN for v in o['color'])
             votes = self.kind_votes.get(b, [])
             if (o['age'] >= KIND_AGE and o['kind'] not in ('self', 'own', 'static') and b not in self.confirmed
+                    and color_name(o['color']) not in (self.track_mem.get('brief_kinds') or {})   # B1: named already
                     and len(votes) < KIND_VOTES and not (votes and Counter(votes).most_common(1)[0][1] >= 2)
                     and t - self.kinds_asked.get(b, -KIND_REASK_S) >= KIND_REASK_S and len(new) < KINDS_AT_ONCE
                     and o['w'] * o['h'] >= KIND_AREA and np.abs(np.array(o['color']) - ground).sum() > KIND_UNLIKE):
@@ -851,8 +895,16 @@ class Agent:
                     self.contacts.append((t, b))
                     self.stats['E2 contacts'] += 1
         dangers = re.search(r'^\s*Dangers:\s*(.*)$', self.memory.get('note') or '', re.M | re.I)
+        brief = self.track_mem.get('brief_kinds') or {}
+        named = sorted({color_name(o['color']) for o in self.moving if o['age'] >= KIND_AGE
+                        and brief.get(color_name(o['color'])) in DANGER})
+        if named and not self.controller and self.writing is None and not self.warned_danger and not self._menu_now():
+            self.warned_danger = True   # B1: the brief's dangers are on screen: as after the classifier (run 35)
+            self._wake(t, f'things the brief says hurt move on the screen ({", ".join(named)}): ask the writer for a '
+                          'controller that dodges them (WRITE); a player answering every second is too slow to dodge')
+        known = [*self.kinds.values(), *brief.values()]
         self.track_mem['unknown_danger'] = bool(dangers and dangers.group(1).strip()[:4].lower() not in ('', 'none')
-                                                and not any(k in DANGER for k in self.kinds.values()))
+                                                and not any(k in DANGER for k in known))
 
     def _reset_death(self, t):
         """O5/P4: dodge reloads the page on death (the tracker sees a reset). Q1, v13: boing (a scroller) gave 16-44
@@ -1098,6 +1150,9 @@ class Agent:
             return
         self.memory['note'], self.memory['fixes'] = result['note'], []
         self.memory['display_box'], self.box = result.get('display_box'), None
+        brief = (self.facts or {}).get('metric')
+        if brief:   # B2: the brief's 'Score is ...' as one more guess, after the analyst's own
+            result['metrics'] = [*(result.get('metrics') or []), brief][:3]
         if result.get('metrics'):   # the metric is an assumption: the analyst tests its prediction later
             self.memory['metrics'], self.memory['metric_i'], self.verify_t = result['metrics'], 0, t + VERIFY_S
             self.memory['numbers'], self.verify_fails = [], 0
@@ -1269,6 +1324,11 @@ class Agent:
         action = Action(decision['tool'], decision.get('params') or {})
         if action.tool == 'sequence' and self.slow():
             self._cap_moves(t, action)
+        if action.tool == 'sequence' and (self.facts or {}).get('step_gap'):
+            steps = action.params.get('steps') or []
+            for prev, st in zip(steps, steps[1:]):   # B6: the pause after a press lasts STEP_GAP_MS
+                if prev.get('keys') and not st.get('keys'):
+                    st['duration_ms'] = max(st.get('duration_ms') or 0, STEP_GAP_MS)
         self.recent.append((action.tool, str(action.params.get('key') or action.params.get('keys') or '')))
         action = self._same_again(t, action, image)
         self.scene_actions.append(action)

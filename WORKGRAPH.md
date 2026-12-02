@@ -212,6 +212,13 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    WASD, Space, single letters ('press J', 'use A and D'); build/fire/scroll keys left out (cavebots: none).
    Steering keys pressed twice, others 3 times with quick_keys: key_effects needs only ACD_QUICK = 5 calls
    for them (boing: Space -> the cat that jumps is self). Not yet run.
+9. [built, user's call] Brief facts (brief_facts, read once at the first image): B1 a color named in a clause with
+   a hurt word (avoid, kill, damage, drain, enemy, ...) is a hazard, with a get word (collect, eat, heal, coin, ...)
+   a pickup; it is taken as is (no classifier call), and the player is woken at once when such things move.
+   B2 'Your score is ...' -> an extra metric guess appended to the analyst's metrics (survive/lower/higher).
+   B3 a restart key in quotes ('press "R" to restart') is found. B6 a brief that says inputs are ignored while a
+   step animates -> an empty step after a key step lasts >= STEP_GAP_MS = 400 ms (unsicher: the gap is a guess).
+   B4 (play area from the brief) waits for R2 (crop the model's images to the play area). B5 not needed. Not yet run.
 4. Then S4 (phase C), with GAMES = None, ATTEMPTS = 4.
 
 ## Uncommitted changes (need approval)
