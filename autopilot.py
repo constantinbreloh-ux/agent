@@ -55,12 +55,14 @@ STUCK_S = 15               # no progress signal this long: wake the player
 SAME_ACTIONS = 3           # the player's same input this often on a still menu: tell it
 MENU_STUCK_S = 10          # the same menu scene this long despite input: the conductor tries other inputs ...
 MENU_TRY_S = 1.5           # ... one every this many seconds
-KINDS_AT_ONCE = 4          # things the classifier names in one call
-KINDS_CALLS = 6            # ... at most this many calls a game
+KINDS_AT_ONCE = 1          # things the classifier names in one call (O4: batching questions lowers VLM answers, 2608.05949)
+KINDS_CALLS = 12           # ... at most this many calls a game
+KIND_VOTES = 3             # O4: a color is asked up to this often, on other sightings; two equal answers settle it
+KIND_REASK_S = 2.0         # ... a new sighting: at least this long after the last question about that color
 KIND_AGE = 5               # ... only things tracked this many calls
 KIND_AREA = 15 * 15        # ... at least this big on the grid
 KIND_UNLIKE = 90           # ... and this far from the background's color (sum over R, G, B)
-KIND_CROP_PX = 128         # ... crops enlarged to at least this many pixels a side
+KIND_CROP_PX = 192         # ... crops enlarged to at least this many pixels a side
 COLORS = {'black': (0, 0, 0), 'white': (255, 255, 255), 'gray': (128, 128, 128), 'red': (220, 40, 40),
           'orange': (250, 150, 30), 'yellow': (240, 220, 40), 'green': (60, 190, 60), 'cyan': (40, 200, 220),
           'blue': (40, 100, 230), 'purple': (140, 60, 200), 'pink': (240, 120, 190), 'brown': (130, 80, 40)}
@@ -146,6 +148,11 @@ HIT_GAP = 10               # threats()/best_move(): boxes closer than this many 
 LOOK_STEP = 0.1            # ... predicted every this many seconds
 DANGER_KINDS = ('enemy', 'hazard', 'shot')
 CONTACT_S = 3.0            # E2: a death or a score change is blamed on what touched self this long before it was seen
+OWN_S = 0.5                # O2: a thing that appears this soon after a non-steering key, next to self, is self's own shot
+OWN_GAP = 3 * HIT_GAP      # ... this close to self (grid units)
+OWN_BIN = 2                # ... a color seen spawning so this often: all things of that color are own shots
+ACD_MIN = 20               # O6: calls with a key held (and without it) before its effect on a thing counts (PlaySmith)
+ACD_EFFECT = 3             # ... mean move with the key minus without, grid units a call
 
 
 def ahead(o, s):
@@ -163,7 +170,7 @@ def _danger(o, mem):
     """Dangerous: enemy, hazard, shot; E2 fallback: also a tracked unknown thing while the note names dangers and no
     kind is known yet (v9, dodge_that_shit: no kinds at all, so threats() and best_move() saw nothing)."""
     return o.get('kind') in DANGER_KINDS or bool(mem.get('unknown_danger') and o.get('kind') == 'unknown'
-                                                and o.get('age', 0) >= 3)
+                                                and o.get('age', 0) >= 3)   # O3: "static" and "own" never count
 
 
 def threats(mem, horizon=2.0):
@@ -218,6 +225,20 @@ def best_move(mem, horizon=1.0):
     return {'move': move, 'keys': [key_case(key)] if key else [], 'room': room}
 
 
+def key_effects(o):
+    """O6 (PlaySmith's action-conditioned displacement): {key: (dx, dy)}, how far thing o moves a call more with
+    that key held than without, for keys held and not held at least ACD_MIN calls each with an effect of at least
+    ACD_EFFECT grid units. shortcut: a mean difference, no significance test; a thing that chases self also gets one"""
+    acd, out = o.get('acd') or {}, {}
+    n, sx, sy = acd.get('', (0, 0, 0))
+    for k, (nk, kx, ky) in acd.items():
+        if k and nk >= ACD_MIN and n - nk >= ACD_MIN:
+            dx, dy = kx / nk - (sx - kx) / (n - nk), ky / nk - (sy - ky) / (n - nk)
+            if max(abs(dx), abs(dy)) >= ACD_EFFECT:
+                out[k] = (round(dx, 1), round(dy, 1))
+    return out
+
+
 def key_case(key):
     """'arrowleft' -> 'ArrowLeft', 'keya' -> 'a': the steering keys are kept in lower case."""
     return ('Arrow' + key[5:].title()) if key.startswith('arrow') else key[3:] if key.startswith('key') and len(key) == 4 else key
@@ -259,7 +280,7 @@ def objects(frame, mem):
             fg = np.abs(small - bg).sum(2) > TRACK_DIFF
     tr['bg'] = bg + TRACK_ALPHA * (small - bg)
     if fg.mean() > 0.5:   # a new screen, not things moving: start over
-        tr['bg'], tr['objs'], tr['last'] = small.copy(), [], []
+        tr['bg'], tr['objs'], tr['last'], tr['reset_t'] = small.copy(), [], [], now   # O5: also a reload after a death
         return []
     label = np.where(fg, np.arange(1, fg.size + 1).reshape(fg.shape), 0)
     for _ in range(40):   # connected cells share the largest label (4-neighbours)
@@ -297,30 +318,59 @@ def objects(frame, mem):
         o['ax'] = round(0.5 * (o['vx'] - p['vx']) / dt + 0.5 * p.get('ax', 0.0), 1) if p['age'] > 1 else 0.0
         o['ay'] = round(0.5 * (o['vy'] - p['vy']) / dt + 0.5 * p.get('ay', 0.0), 1) if p['age'] > 1 else 0.0
         o['age'], o['px'], o['py'], o['steered'] = p['age'] + 1, p['x'], p['y'], p.get('steered', 0)
-    steer = [STEER[k] for k in tr.get('keys', ()) if k in STEER]
+        for k in ('acd', 'own', 'roamed', 'was_self'):
+            if k in p:
+                o[k] = p[k]
+    keys = set(tr.get('keys', ()))
+    steer = [STEER[k] for k in keys if k in STEER]
     ex, ey = sum(d[0] for d in steer), sum(d[1] for d in steer)
-    kinds = mem.get('kinds', {})
+    if keys - set(STEER):   # O2: a key that does not steer may fire: what appears at self soon after is its shot
+        tr['fire_t'], tr['fire_keys'] = now, sorted(keys - set(STEER))
+    me_last, kinds, own_bins = tr.get('self'), mem.get('kinds', {}), tr.setdefault('own_bins', Counter())
     for o in found:
-        moved = (o['x'] - o.pop('px', o['x']), o['y'] - o.pop('py', o['y']))
-        if o['age'] > 1 and (ex or ey):   # with the keys or against them, on the steered axes
-            agree = [np.sign(m) == np.sign(e) and abs(m) > 2 for m, e in zip(moved, (ex, ey)) if e]
-            o['steered'] = o.get('steered', 0) + (1 if all(agree) else -1)
-        o['kind'] = kinds.get(tuple(v // KIND_BIN for v in o['color']), 'unknown')
-        if o.get('steered', 0) >= SELF_AFTER:
-            o['kind'] = 'self'
-            o['blocked'] = [name for name, (dx, dy) in DIRECTIONS.items()
-                            if (dx and np.sign(ex) == dx and abs(moved[0]) <= 2) or (dy and np.sign(ey) == dy and abs(moved[1]) <= 2)]
-            tr['self'] = o
-            for name, (dx, dy) in DIRECTIONS.items():
-                if (dx and np.sign(ex) == dx) or (dy and np.sign(ey) == dy):
-                    speed = abs(moved[0] if dx else moved[1]) / dt
-                    if speed > 0:   # blocked moves say nothing about speed
-                        old = tr.setdefault('speed', {}).get(name)
-                        tr['speed'][name] = round(speed if old is None else 0.5 * old + 0.5 * speed, 1)
-                    tr.setdefault('dirkey', {})[name] = next(
-                        (k for k in tr.get('keys', ()) if STEER.get(k) == (dx, dy)), None)
+        moved = o['_moved'] = (o['x'] - o.pop('px', o['x']), o['y'] - o.pop('py', o['y']))
+        b = tuple(v // KIND_BIN for v in o['color'])
+        if o['age'] > 1:
+            o['roamed'] = o.get('roamed') or abs(moved[0]) + abs(moved[1]) > 2
+            acd = o.setdefault('acd', {})   # O6: key -> [calls held, summed move x, y]; '' = every call
+            for k in keys | {''}:
+                n = acd.setdefault(k, [0, 0, 0])
+                n[0], n[1], n[2] = n[0] + 1, n[1] + moved[0], n[2] + moved[1]
+            if ex or ey:   # with the keys or against them, on the steered axes
+                agree = [np.sign(m) == np.sign(e) and abs(m) > 2 for m, e in zip(moved, (ex, ey)) if e]
+                against = any(np.sign(m) == -np.sign(e) and abs(m) > 2 for m, e in zip(moved, (ex, ey)) if e)
+                # O3 permanence: self standing at a wall stays self; only moving against the keys counts against it
+                o['steered'] = o.get('steered', 0) + (1 if all(agree) else 0 if o.get('was_self') and not against else -1)
+        elif (me_last and now - tr.get('fire_t', -9) <= OWN_S and b != tuple(v // KIND_BIN for v in me_last['color'])
+              and _gap(o, o['x'], o['y'], me_last, me_last['x'], me_last['y']) <= OWN_GAP):
+            o['own'] = True
+            own_bins[b] += 1
+        # O2/O3: own shots never count as dangers; a thing that never moved in KIND_AGE calls is static, not unknown
+        o['kind'] = ('own' if o.get('own') or own_bins[b] >= OWN_BIN else kinds.get(b)
+                     or ('static' if o['age'] >= KIND_AGE and not o.get('roamed') else 'unknown'))
         area = tr.get('area') or [o['x'], o['y'], o['x'], o['y']]
         tr['area'] = [min(area[0], o['x']), min(area[1], o['y']), max(area[2], o['x']), max(area[3], o['y'])]
+    # self: steered with the keys (or self before and not steered against: permanence), else the thing a key moves
+    # (O6, any key, not only arrows/WASD); one self only (uniqueness), the strongest evidence wins
+    rank = {id(o): ((2, o.get('steered', 0)) if o.get('steered', 0) >= SELF_AFTER or (o.get('was_self') and o.get('steered', 0) > 0)
+                    else (1, max((abs(dx) + abs(dy) for dx, dy in key_effects(o).values()), default=0)) if key_effects(o)
+                    else None) for o in found if o['kind'] != 'own'}
+    me = max((o for o in found if rank.get(id(o))), key=lambda o: rank[id(o)], default=None)
+    if me:
+        moved = me['_moved']
+        me['kind'], me['was_self'] = 'self', True
+        me['blocked'] = [name for name, (dx, dy) in DIRECTIONS.items()
+                         if (dx and np.sign(ex) == dx and abs(moved[0]) <= 2) or (dy and np.sign(ey) == dy and abs(moved[1]) <= 2)]
+        tr['self'], tr['effects'] = me, key_effects(me)
+        for name, (dx, dy) in DIRECTIONS.items():
+            if (dx and np.sign(ex) == dx) or (dy and np.sign(ey) == dy):
+                speed = abs(moved[0] if dx else moved[1]) / dt
+                if speed > 0:   # blocked moves say nothing about speed
+                    old = tr.setdefault('speed', {}).get(name)
+                    tr['speed'][name] = round(speed if old is None else 0.5 * old + 0.5 * speed, 1)
+                tr.setdefault('dirkey', {})[name] = next((k for k in keys if STEER.get(k) == (dx, dy)), None)
+    for o in found:
+        del o['_moved']
     tr['objs'] = tr['last'] = found
     mem['self'], mem['area'] = tr.get('self'), tr.get('area')
     return found
@@ -474,7 +524,8 @@ class Agent:
         self.recent = deque(maxlen=10)        # the player's last actions, as (tool, key) patterns
         self.same = (None, None, 0)           # the player's last input (rounded), its screen, how often in a row
         self.stuck_menu = None                # C1: since when this menu scene shows despite input
-        self.kinds, self.kinds_asked, self.kinds_calls = {}, set(), 0   # color bin -> what the classifier named it
+        self.kinds, self.kinds_calls = {}, 0   # color bin -> what the classifier named it
+        self.kind_votes, self.kinds_asked = {}, {}   # O4: color bin -> the classifier's answers; -> when last asked
         self.track_mem = {'_track': {}, 'kinds': self.kinds}   # objects() every step, shared with controllers
         self.moving, self.held, self.warned_danger = [], set(), False
         self.contacts, self.confirmed = deque(maxlen=200), {}   # E2: (time, color bin) touching self; bin -> kind
@@ -558,6 +609,13 @@ class Agent:
         image = Image.open(io.BytesIO(obs.image)).convert('RGB')
         self.track_mem['now'] = t   # what moves, every step: for the player's signals, the classifier, controllers
         self.moving = objects(np.asarray(image.resize((GRID, GRID), Image.NEAREST)), self.track_mem)
+        if not self.on_start and (t - self.scene_entered_t >= PLAY_S or self.was_playing):
+            self.play_scenes.add(self.scene_id)   # v10/v11: without a controller the first play scene counted as a
+                                                  # menu until it gave way, so the classifier never ran there
+        if self.track_mem['_track'].get('reset_t') == t and self.ever_played and not self._menu_now():
+            self.learn_kinds(t, 'hazard', 'the whole screen changed at once')   # O5: dodge reloads the page on death
+            # shortcut: a full-screen flash on a level change also counts; if E2 then names pickups hazards, require
+            # self to be gone afterwards too
         self._contacts(t)
         self._classify(obs, t, image)
         self._check_scene(t, np.asarray(image), image)
@@ -654,7 +712,10 @@ class Agent:
         new = {}
         for o in self.moving:
             b = tuple(v // KIND_BIN for v in o['color'])
-            if (o['age'] >= KIND_AGE and o['kind'] == 'unknown' and b not in self.kinds_asked and len(new) < KINDS_AT_ONCE
+            votes = self.kind_votes.get(b, [])
+            if (o['age'] >= KIND_AGE and o['kind'] not in ('self', 'own', 'static') and b not in self.confirmed
+                    and len(votes) < KIND_VOTES and not (votes and Counter(votes).most_common(1)[0][1] >= 2)
+                    and t - self.kinds_asked.get(b, -KIND_REASK_S) >= KIND_REASK_S and len(new) < KINDS_AT_ONCE
                     and o['w'] * o['h'] >= KIND_AREA and np.abs(np.array(o['color']) - ground).sum() > KIND_UNLIKE):
                 new.setdefault(b, o)
         if not new:
@@ -670,14 +731,18 @@ class Agent:
             crops.append(out.getvalue())
         names = [color_name(o['color']) for o in new.values()]
         if self._job('kinds', 'classifier', self.classify, obs, crops, names, bins=list(new), names=names):
-            self.kinds_asked.update(new)
+            self.kinds_asked.update(dict.fromkeys(new, t))
             self.kinds_calls += 1
 
     def _got_kinds(self, job, kinds, here, obs, t):
         kinds = kinds or []
         for b, kind in zip(job['bins'], kinds):
-            if kind != 'self' and b not in self.confirmed:   # the keys decide "self", consequences (E2) the rest
-                self.kinds[b] = kind
+            self.stats[f'kind answers {kind}'] += 1
+            votes = self.kind_votes.setdefault(b, [])
+            votes.append(kind)
+            top = Counter(v for v in votes if v != 'self').most_common(1)   # O4: the majority, the first answer till then
+            if top and b not in self.confirmed:   # the keys decide "self", consequences (E2) the rest
+                self.kinds[b] = top[0][0]
         named = ', '.join(f'{name} {k}' for name, k in zip(job['names'], kinds))
         self.events.append((t, f'classifier: {named}'))
         brief = ' '.join(str(v) for v in ((getattr(obs, 'info', None) or {}).get(k, '') for k in ('description', 'controls'))).lower()
@@ -691,21 +756,30 @@ class Agent:
     def _contacts(self, t):
         """E2: which colors touch self now; and whether unknown things count as dangers (see _danger)."""
         me = next((o for o in self.moving if o['kind'] == 'self'), None)
+        if not self._menu_now():   # O1: how often self is known in play, the first link of the E2 chain
+            self.stats['E2 play steps'] += 1
+            self.stats['E2 play steps with self'] += bool(me)
         if me:
             mine = tuple(v // KIND_BIN for v in me['color'])
             for o in self.moving:
                 b = tuple(v // KIND_BIN for v in o['color'])
-                if o is not me and b != mine and o['age'] >= 2 and _gap(o, o['x'], o['y'], me, me['x'], me['y']) <= HIT_GAP:
+                if (o is not me and b != mine and o['age'] >= 2 and o['kind'] != 'own'
+                        and _gap(o, o['x'], o['y'], me, me['x'], me['y']) <= HIT_GAP):
                     self.contacts.append((t, b))
+                    self.stats['E2 contacts'] += 1
         dangers = re.search(r'^\s*Dangers:\s*(.*)$', self.memory.get('note') or '', re.M | re.I)
         self.track_mem['unknown_danger'] = bool(dangers and dangers.group(1).strip()[:4].lower() not in ('', 'none')
                                                 and not any(k in DANGER for k in self.kinds.values()))
 
-    def learn_kinds(self, t, kind):
+    def learn_kinds(self, t, kind, why):
         """E2, kinds from consequences: v9, dodge_that_shit had no kinds (0 classifier calls) and far/cat had them
         wrong per color. The colors that touched self last within CONTACT_S before a death are hazards; before the
         progress display changed, pickups. Such a kind is final and beats the classifier."""
         recent = [(ct, b) for ct, b in self.contacts if t - CONTACT_S <= ct <= t]
+        self.stats[f'E2 {kind} signals'] += 1   # O1: deaths / display changes seen, and how many had a contact
+        self.stats[f'E2 {kind} signals with contact'] += bool(recent)
+        if kind == 'hazard':
+            self.events.append((t, f'E2: death signal ({why}), {len(recent)} contacts in the {CONTACT_S:g} s before'))
         if not recent:
             return
         last = max(ct for ct, _ in recent)
@@ -724,8 +798,6 @@ class Agent:
         return self.on_start or self.scene_id not in self.play_scenes
 
     def _bump(self, game_over=False):
-        if game_over:
-            self.learn_kinds(self.last_t, 'hazard')
         self.epoch += 1
         if not game_over:
             self.hard_epoch = self.epoch
@@ -1109,10 +1181,15 @@ class Agent:
     def _moving_text(self):
         """What moves now, by kind, for the player: run 35 (off_line) never used that orange hurts."""
         kinds = Counter(o['kind'] for o in self.moving if o['age'] >= 3)
-        me = self.track_mem['_track'].get('self')
+        tr = self.track_mem['_track']
+        me, effects = tr.get('self'), tr.get('effects') or {}
         soon = threats(self.track_mem, 1.5)[:2]   # W1: what will hit, not only what is there
+        fire = [k for k in tr.get('fire_keys') or [] if tr.get('own_bins')]   # O2: own shots seen after these keys
         return ((('; moving now: ' + ', '.join(f'{n} {k}' for k, n in kinds.most_common())) if kinds else '')
                 + (f"; you (self) were last seen at {me['x']},{me['y']}" if me else '')
+                + ''.join(f"; {k} moves you {' and '.join(w for w, v in (('right', dx), ('left', -dx), ('down', dy), ('up', -dy)) if v >= ACD_EFFECT)}"
+                          for k, (dx, dy) in list(effects.items())[:3])
+                + (f"; your own shots appear after {'/'.join(fire)} (harmless to you)" if fire else '')
                 + ''.join(f"; a {o['kind']} hits you in {o['t']:.1f} s from {'the ' * (o['side'] in ('left', 'right'))}{o['side']} if you stay" for o in soon))
 
     def _same_again(self, t, action, image):
@@ -1432,7 +1509,7 @@ class Agent:
             self.ticking = bool(sum(self.display_ticks) >= TICKING)   # a clock or timer, not progress
             if changed and not self.ticking:
                 self.display_t = t
-                self.learn_kinds(t, 'pickup')
+                self.learn_kinds(t, 'pickup', 'the progress display changed')
             self.box = crop
         pattern, count = Counter(self.recent).most_common(1)[0] if self.recent else (None, 0)
         unused = [label for label, keys in self.probe_keys if keys and not any(k in self.used_keys for k in keys)]
@@ -1636,6 +1713,8 @@ class Agent:
         self.attempts.append(ended)
         if source != 'round end':
             self.deaths.append(ended)
+            # v10/v11: E2 learned only on _bump(game_over), which the pixel path (a play screen giving way) skipped
+            self.learn_kinds(t, 'hazard', source)
         if LAYERS:
             self._judge_layers(t, ended)
         self.over_times.append(t)

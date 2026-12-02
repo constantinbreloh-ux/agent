@@ -1163,18 +1163,71 @@ coin = {'x': 100, 'y': 100, 'w': 20, 'h': 20, 'color': [10, 250, 10], 'age': 4, 
 plain.moving, plain.memory['note'] = [{**me, 'color': [10, 10, 250], 'age': 9}, blob, coin], 'Dangers: red blobs fall'
 plain._contacts(10.0)
 assert plain.track_mem['unknown_danger'] and list(plain.contacts) == [(10.0, (7, 0, 0))], plain.contacts
-plain.last_t = 11.0
-plain._bump(game_over=True)
+plain._obs = types.SimpleNamespace(elapsed_s=11.0)
+plain._end_attempt(11.0, 'play screen gave way', 'pixels')   # v10/v11: the pixel path never reached E2
+assert plain.stats['E2 hazard signals with contact'] == 1 and plain.stats['E2 contacts'] == 1, plain.stats
 assert plain.kinds[(7, 0, 0)] == 'hazard' == plain.confirmed[(7, 0, 0)] and (0, 7, 0) not in plain.kinds
 plain._got_kinds({'bins': [(7, 0, 0)], 'names': ['red']}, ['pickup'], None, None, 12.0)
 plain._contacts(12.0)
 assert plain.kinds[(7, 0, 0)] == 'hazard' and not plain.track_mem['unknown_danger']
 coin.update(x=500, y=770)
 plain._contacts(20.0)
-plain.learn_kinds(20.5, 'pickup')
+plain.learn_kinds(20.5, 'pickup', 'test')
 assert plain.confirmed == {(7, 0, 0): 'hazard', (0, 7, 0): 'pickup'}, plain.confirmed
 assert any(e.startswith('E2: color bin (0, 7, 0) is a pickup') for e in texts(plain)), texts(plain)
+# O4: a color's kind is the majority of up to KIND_VOTES answers; the first answer holds until then
+plain._got_kinds({'bins': [(1, 1, 1)], 'names': ['gray']}, ['enemy'], None, None, 21.0)
+plain._got_kinds({'bins': [(1, 1, 1)], 'names': ['gray']}, ['other'], None, None, 23.0)
+assert plain.kinds[(1, 1, 1)] == 'enemy'
+plain._got_kinds({'bins': [(1, 1, 1)], 'names': ['gray']}, ['other'], None, None, 25.0)
+assert plain.kinds[(1, 1, 1)] == 'other' and plain.stats['kind answers other'] == 2
+# O2: a shot that appears next to self right after a key that does not steer is self's own: not a danger, no contact
+plain.moving = [{**me, 'color': [10, 10, 250], 'age': 9}, {**coin, 'x': 500, 'y': 780, 'kind': 'own', 'color': [250, 250, 10]}]
+n = plain.stats['E2 contacts']
+plain._contacts(30.0)
+assert plain.stats['E2 contacts'] == n and not autopilot._danger({'kind': 'own', 'age': 9}, {'unknown_danger': True})
 plain.moving, plain.memory['note'], rock['kind'] = [], None, 'hazard'
+
+track = {}
+for k in range(8):   # self steered right; at k = 6 Space is held and a yellow thing appears just above self
+    f = np.full((1000, 1000, 3), (20, 20, 40), np.uint8)
+    f[800:840, 300 + 40 * k:340 + 40 * k] = (60, 200, 60)
+    if k >= 6:
+        f[770 - 60 * (k - 6):790 - 60 * (k - 6), 300 + 40 * k:320 + 40 * k] = (250, 250, 10)
+    track['now'] = 0.2 * k
+    track.setdefault('_track', {})['keys'] = {'arrowright', 'space'} if k >= 5 else {'arrowright'}
+    found = autopilot.objects(f, track)
+assert [o['kind'] for o in found if o['color'] == [250, 250, 10]] == ['own'], found
+assert track['_track']['own_bins'] == {(7, 7, 0): 1} and track['self']['color'] == [60, 200, 60]
+# O3: a thing that never moved is static, not unknown (the fallback does not count it as a danger)
+track = {}
+for k in range(8):
+    f = np.full((1000, 1000, 3), (20, 20, 40), np.uint8)
+    if k >= 1:
+        f[400:460, 400:460] = (200, 200, 200)
+    track['now'] = 0.2 * k
+    found = autopilot.objects(f, track)
+assert [o['kind'] for o in found] == ['static'], found
+# O5: the whole screen changing at once (a reload after a death) restarts the tracker and says when
+f[:] = (250, 250, 250)
+track['now'] = 2.0
+assert autopilot.objects(f, track) == [] and track['_track']['reset_t'] == 2.0
+# O6: a thing that Space moves up (and that falls without it) is self, though no steering key is ever held
+track = {}
+for k in range(60):
+    f = np.full((1000, 1000, 3), (20, 20, 40), np.uint8)
+    f[200:240, 200:240] = (200, 60, 60)   # falls past, unmoved by the keys
+    y = 500 - 30 * (k % 2)
+    f[y:y + 40, 600:640] = (60, 200, 60)
+    f[100 + 10 * k:140 + 10 * k, 800:840] = (60, 60, 200)
+    track['now'] = 0.2 * k
+    track.setdefault('_track', {})['keys'] = {'space'} if k % 2 else set()
+    found = autopilot.objects(f, track)
+assert track['self']['color'] == [60, 200, 60] and set(track['_track']['effects']) == {'space'}, track['_track'].get('effects')
+assert track['_track']['effects']['space'][1] < -30 and [o['kind'] for o in found].count('self') == 1, found
+plain.track_mem = track
+assert 'space moves you up' in plain._moving_text(), plain._moving_text()
+plain.track_mem = mem
 
 # the same click on a still menu: the player hears it after SAME_ACTIONS; the same menu scene for MENU_STUCK_S
 # despite input: the conductor tries Escape and the likely start inputs itself (C1)

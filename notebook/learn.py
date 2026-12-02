@@ -97,6 +97,9 @@ def play(name, part, seed=None, playbook=None):
                                                  agent.stats['jeff sensor calls']),
            'C2 check': {k: v for k, v in agent.stats.items() if k.startswith(('C2', 'clicks', 'jeff ring'))},
            'kinds learned': dict(Counter(agent.confirmed.values())),
+           # O1: where the E2 chain breaks: self known in play? contacts? deaths seen, with a contact? classifier votes
+           'E2 check': {k: v for k, v in agent.stats.items() if k.startswith(('E2', 'kind answers'))},
+           'self keys, own shots': (agent.track_mem['_track'].get('effects'), {str(b): n for b, n in (agent.track_mem['_track'].get('own_bins') or {}).items()}),
            'wall s': round(time.time() - began), 'notebook RSS MB': rss_mb()}
     print(json.dumps(row), flush=True)
     developer = {'raw': game.best_value, 'timeline': timeline, 'frames': shots, 'motion': motion(seen, steps),

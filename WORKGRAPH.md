@@ -107,6 +107,25 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
       at all -> its clicks/drags do nothing, whether placed or not. E2 learned no kind (cat_out died several times):
       no contacts recorded, probably no self found at the time (unsicher: deaths/contacts are not logged).
       K1: 0 keydown/keyup failures (none used: no dodge/far in v10).
+- F29 v11 (rest of v10): boing_kat 38/37/37 (seeds no gain); super_section 0/555/1712 (1712 = best so far; attempt 1
+      was 0 because the mode check called it turn-based at 25 s -> slow() -> thinking player in a shooter; mode flips
+      within attempts too); dodge 1.9/1.8/1.8 at 2 min (the ceiling is per life, not time; deaths reload the page and
+      no game over is ever seen); far 1400/1400/1400 at 2 min = alive the whole attempt again (time-capped, no signal).
+      K1: 73 keydown + 73 keyup, 0 failures. Thinking: 0 of 44 hit the limit. E2: no kind learned in any of the
+      12 attempts of v10+v11, although boing_kat and cat_out showed game overs -> E2 is blind in practice; why is not
+      logged.
+- F30 Research on object categorization (papers read via alphaXiv): PlaySmith 2611.35702 (VLM names entities,
+      GroundingDINO+SAM crops checked by the VLM train a YOLO per class; observer F1 ranked inversely with return,
+      the gap is dynamics; without action->displacement stats (ACD) F1 0.835 -> 0.536); OCAtari 2306.08649 (color +
+      position priors beat learned discovery, 94% vs 31-77% F1; small objects and particles fail); VLM annotation
+      2608.05949 (VLMs weak on game questions, resolution and averaging several answers help, batching hurts);
+      Intuitive physics priors 2409.13886 (Agent/Static/Moving-good/Moving-bad/Agent-object; agent by uniqueness,
+      permanence, action binding; new object near agent after a key = own shot; categories by touch outcome, by color).
+      Ours already matches the cheap half (color bins, steering self, touch outcome); missing: logs, own-shot class,
+      static/moving split, vote over several VLM answers, death signal for reload games.
+- F31 Two code causes of E2's blindness (F29), found while building O1-O6: the pixel game-over path called _bump()
+      without game_over, so learn_kinds never ran there; and _on_menu() was true for the first play scene until it
+      gave way unless a controller had started, so the classifier (menu-gated) never ran while the player played.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
@@ -124,14 +143,23 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 2. [pushed, user approved] Test run v10: petty, glitched, terraform (C2 A/B, drags) + cat_out, boing, super_section
    (E2) + dodge, far at 2 min (learn.py LONGER, user's call after F26). Read 'C2 check' (refined vs control
    answered share) and 'kinds learned'.
-3. Then S4 (phase C), with GAMES = None, ATTEMPTS = 4.
+3. [built, user's call after F30] O1 'E2 check' row (play steps with self, contacts, death/pickup signals with a
+   contact, classifier answers); O2 own shots (appear by self <= 0.5 s after a non-steering key; a color seen so
+   twice is own) never dangers or contacts; O3 static kind (never moved in KIND_AGE calls), self permanence (no
+   penalty at a wall), one self only; O4 one crop per call, up to 3 votes per color 2 s apart, majority, 192 px
+   crops, 12 calls; O5 a full-screen change in play is a death signal, and every non-round game over teaches E2
+   (was only _bump(game_over), not the pixel path); O6 key_effects(): per thing, move with a key minus without
+   (>= 20 calls each, >= 3 units) -> self for non-arrow games, and "space moves you up" in the signals.
+   Also fixed: without a controller the first play scene counted as a menu (classifier never ran there).
+   Next run: read 'E2 check' per game first.
+4. Then S4 (phase C), with GAMES = None, ATTEMPTS = 4.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
 - Committed ea72532: T1-T5.
 - Committed c2fdd85: W1/W2/4.
 - Committed 5f8f5e4: C2, U1. 009e2ba: WORKGRAPH.
-- Committed 9f16862: K1, C2 check, C2b, E2, LONGER. Bloat removal: see N9.
+- Committed 9f16862: K1, C2 check, C2b, E2, LONGER. 305d046: bloat removal (N9). Next commit: O1-O6, F29-F31.
 - Open: learn.py GAMES / ATTEMPTS 3 for v10/v11 (temporary, never committed; reset to None/4 before a full run).
 
 ## Folded history (newest last)
