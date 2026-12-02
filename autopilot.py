@@ -350,6 +350,7 @@ def thumb(image):
 class Agent:
     disabled = None   # a module kind switched off on purpose, to test the diagnosis (None in real play)
     seed = None       # learning runs: controller code started once play first shows (None in real play)
+    playbook = None   # learning runs: the developer's text for a game that waits for input (D2; None in real play)
 
     def __init__(self):
         self.pool = ThreadPoolExecutor(1)                        # the player
@@ -413,6 +414,12 @@ class Agent:
     def wants_plan(note):
         """A plan helps where the next move needs thought more than speed."""
         return bool(re.search(r'Type:.*(strateg|puzzle|turn|board|card|tactic)', note or '', re.I))
+
+    def slow(self):
+        """D1: a game that waits for input, where thinking beats speed. Turn-based by the screen, or a strategy or
+        puzzle note until the screen shows it runs on its own (terraform: a 'puzzle' whose pieces fall)."""
+        m = self.memory
+        return m['mode'] == 'turn-based' or (m['mode'] != 'real-time' and self.wants_plan(m['note']))
 
     def analyse(self, obs, task, view):
         """The analyst. task 'note' -> {"note": str, "display_box": (x0, y0, x1, y1) or None};
@@ -496,7 +503,8 @@ class Agent:
                                   'seconds': t - self.controller_start, 'readings': list(e['readings'])},
                 'frames': [jpeg for _, jpeg in self.last_frames],
                 'plan': [dict(g) for g in m['plan']], 'mode': m['mode'],
-                'metric': self.metric(), 'constraints': list(m['constraints']), 'prefer': self.prefer, **extra}
+                'metric': self.metric(), 'constraints': list(m['constraints']), 'prefer': self.prefer,
+                'slow': self.slow(), 'playbook': self.playbook, **extra}
 
     def library_text(self, t):
         lines = []
@@ -1052,7 +1060,7 @@ class Agent:
         self._stop(t, 'ok', 'replaced by an action')
         self.probes, self.queue = [], []
         action = Action(decision['tool'], decision.get('params') or {})
-        if action.tool == 'sequence' and self.memory['mode'] == 'turn-based':
+        if action.tool == 'sequence' and self.slow():
             self._cap_moves(t, action)
         self.recent.append((action.tool, str(action.params.get('key') or action.params.get('keys') or '')))
         action = self._same_again(t, action, image)

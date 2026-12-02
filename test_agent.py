@@ -943,6 +943,23 @@ assert qwen.display_box('Progress display: 0,930,999,999') == (0, 930, 999, 999)
 assert qwen.display_box('Progress display: none\nCorrection: Progress display: (10, 900, 300, 990)') == (10, 900, 300, 990)
 assert qwen.display_box('Progress display: none') is None
 assert qwen.first_number('score 1,250 dollars') == 1250.0 and qwen.first_number('alive') is None
+# digit keys (rainbow_dash: 'press 2'), and WRITE / WHEN written after ACTION:
+qwen.VARIANT.update(proto='line')
+steps = qwen.parse('ACTION: press 2; hold 1+ArrowUp 300', 641, 481)['params']['steps']
+assert steps[0]['keys'] == ['2'] and steps[0]['duration_ms'] == 100 and steps[2]['keys'] == ['1', 'ArrowUp'] and steps[2]['duration_ms'] == 300, steps
+assert qwen.parse('ACTION: WRITE: dodge the red ships', 641, 481) == {'write': 'dodge the red ships'}
+assert qwen.parse('ACTION: WHEN: a ship is near | press Space', 641, 481)['when'] == 'a ship is near'
+# scroll, keydown and keyup: tools of their own, one per ACTION line; scaled like every other position
+assert qwen.parse('ACTION: scroll 500 999 -100', 641, 481) == {'tool': 'scroll', 'params': {'x': 320, 'y': 480, 'dy': -100}}
+assert qwen.parse('ACTION: keydown right', 641, 481) == {'tool': 'key_down', 'params': {'key': 'ArrowRight'}}
+assert qwen.parse('State: playing\nACTION: keyup ArrowRight;', 641, 481) == {'tool': 'key_up', 'params': {'key': 'ArrowRight'}}
+for bad, why in (('ACTION: keydown Space; press x', 'stands alone'), ('ACTION: scroll 500', 'scroll X Y DY')):
+    try:
+        qwen.parse(bad, 641, 481)
+        raise AssertionError('should fail: ' + bad)
+    except ValueError as e:
+        assert why in str(e), e
+qwen.VARIANT.update(proto='json')
 print('parse ok')
 
 # 14. Qwen's requests to the SGLang server, against a fake one: roles, priorities, images, the log, Jeff.
@@ -1086,6 +1103,30 @@ first, *rest = colors.splitlines()[1:]
 assert '99.6' in first and 'x 0-999, y 0-999' in first, colors   # the background first
 player = [line for line in rest if line.startswith('  [249, 150, 4') and 'x 47' in line and 'y 83' in line]
 assert player and float(player[0].split(':')[1].split('%')[0]) > 0.2, colors   # 30 x 30 of 640 x 480: 0.29 %
+
+# D1: a strategy or puzzle game, or one whose screen waits, is slow: the player thinks there and sees the playbook
+agent.memory['note'], agent.memory['mode'] = 'Type: strategy', None
+assert agent.slow()
+agent.memory['mode'] = 'real-time'   # terraform: a "puzzle" whose pieces fall
+assert not agent.slow()
+agent.memory['note'], agent.memory['mode'] = 'Type: shooter', 'turn-based'
+assert agent.slow()
+qwen.Agent.playbook = 'Recruit first, then attack the weakest neighbour.'
+FakeServer.reply = '{"tool":"click","params":{"x":0,"y":999}}'
+agent.think(o, 'ready', agent._view(5.0))
+assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and FakeServer.body['max_tokens'] == 1800
+asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
+assert 'there is time to think' in asked and 'Playbook from earlier attempts at this game:\nRecruit first' in asked, asked
+# D2: between attempts at a slow game the developer writes the playbook, not a controller
+FakeServer.reply = '1. Click Start game.\n2. Recruit in your home region.'
+assert agent.develop(o, [o.image] * 5, [{**attempt, 'playbook': 'old plan'}]) == FakeServer.reply
+asked = FakeServer.body['messages'][1]['content'][-2]['text']
+assert 'Playbook of the best attempt:\nold plan' in asked and 'playbook lines only' in asked and 'Colors on' not in asked, asked
+assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and 'coach' in FakeServer.body['messages'][0]['content']
+qwen.Agent.playbook, agent.memory['note'], agent.memory['mode'] = None, None, None
+FakeServer.reply = '{"tool":"click","params":{"x":0,"y":999}}'
+agent.think(o, 'ready', agent._view(5.0))
+assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': False}   # real-time play stays fast
 
 # objects(): a falling block gets its speed, a still player none; the developer reads it grouped by color
 track = {}

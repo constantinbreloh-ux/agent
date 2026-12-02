@@ -59,7 +59,12 @@ click X Y             left click; rclick X Y for a right click
 move X Y              move the pointer without clicking (aiming, hovering)
 drag X1 Y1 X2 Y2      press, move, release
 wait MS               do nothing
-Commands joined with ; play one after another while you think, e.g. hold ArrowRight 500; press Space'''
+scroll X Y DY         mouse wheel at X Y; DY > 0 scrolls down, < 0 up, 100 = one notch (maps, lists, zoom)
+keydown KEY           press KEY and keep it held while you think, until keyup KEY or your next command chain
+                      (steer, accelerate, keep firing)
+keyup KEY             release a key held by keydown
+Commands joined with ; play one after another while you think, e.g. hold ArrowRight 500; press Space.
+scroll, keydown and keyup stand alone: one of them per ACTION line, not joined with ;'''
 WHEN_EXAMPLES = [   # condition, then the action as json, as commands and as a sentence
     ('the player stands at the edge of the platform', '{"tool":"press_key","params":{"key":"Space"}}', 'press Space',
      'I press Space'),
@@ -304,6 +309,17 @@ nothing. Build on the controller of the best attempt, not on the last one. A que
 or always no tells nothing: ask a better one. Take colors from the measured list. The screenshots are
 the last attempt, oldest first: one every 5 s, then its last seconds; the last one is now. Reply with the whole
 improved controller.'''
+DEVELOP_SLOW = '''This game waits for input, so the next attempt is played by the player, a language model that sees
+the screen and thinks before each move, not by a controller. Write its playbook: at most 12 short lines on how to
+start, what the screen shows and where (x, y on a 0-999 grid), the rules the attempts showed, a strategy that raises
+the score, and the mistakes to avoid. ''' + SURVIVE + ''' Keep what raised the score, change what lost it or did
+nothing; build on the best attempt. The screenshots are the last attempt, oldest first: one every 5 s, then its last
+seconds; the last one is now. Reply with the playbook lines only.'''
+COACH = 'You coach the player of a browser game between short attempts. Plain text, no code.'
+SLOW = ('This game waits for your input: there is time to think. Think the screen through first (numbers, whose '
+        'turn, what each choice leads to), then play one move of at most 5 inputs and look at its result before '
+        'the next. Do not repeat a move the screen did not answer.\n')
+SLOW_THINK_TOKENS = 1500   # ~10 s at 150 tokens/s per move: a few moves in a 60 s attempt
 DEVELOP_THINK_TOKENS = 10500   # run B: 2500 (+1500 code) ran out mid-thought in 36 of 39 calls; offline, time is cheap
 
 MISSING_ASK = '''
@@ -328,10 +344,10 @@ def parse(reply, width, height):
     code = python_block(reply)
     if code:
         return {'controller': code}
-    write = re.search(r'^\s*WRITE:\s*(.+)$', reply, re.M)
+    write = re.search(r'^\s*(?:ACTION:\s*)?WRITE:\s*(.+)$', reply, re.M)   # run 6: 'ACTION: WRITE: ...' 12x
     if write:
         return {'write': write.group(1).strip()}
-    when = re.search(r'^\s*WHEN:\s*(.+?)\s*\|\s*(.+)$', reply, re.M)
+    when = re.search(r'^\s*(?:ACTION:\s*)?WHEN:\s*(.+?)\s*\|\s*(.+)$', reply, re.M)
     if when:
         choice = action_of(when.group(2), VARIANT['proto'])
         return {'when': when.group(1)[:200], 'tool': choice['tool'],
@@ -355,7 +371,7 @@ def parse(reply, width, height):
     return {'tool': choice['tool'], 'params': to_pixels(params, width, height)}
 
 
-VERBS = r'press|tap|hold|rclick|click|move|drag|wait'
+VERBS = r'press|tap|hold|rclick|click|move|drag|wait|scroll|keydown|keyup'
 KEY_NAMES = {'up': 'ArrowUp', 'down': 'ArrowDown', 'left': 'ArrowLeft', 'right': 'ArrowRight', 'space': 'Space',
              'enter': 'Enter', 'return': 'Enter', 'esc': 'Escape', 'escape': 'Escape', 'shift': 'Shift',
              'ctrl': 'Control', 'control': 'Control', 'tab': 'Tab', 'backspace': 'Backspace',
@@ -426,15 +442,30 @@ def sentence_commands(text):
 
 
 def commands(text):
-    """'press Space; hold ArrowRight+Space 500; click 412 230' -> one sequence action in grid coordinates."""
+    """'press Space; hold ArrowRight+Space 500; click 412 230' -> one sequence action in grid coordinates.
+    scroll, keydown and keyup are tools of their own, which a sequence cannot hold: they come alone."""
+    alone = re.fullmatch(r'\s*(scroll|keydown|keyup)\b([^;]*);?\s*', text, re.I)
+    if alone:
+        verb, rest = alone.group(1).lower(), alone.group(2).split()
+        try:
+            if verb == 'scroll':
+                x, y, dy = (int(float(a)) for a in rest[:3])
+                return {'tool': 'scroll', 'params': {'x': x, 'y': y, 'dy': dy}}
+            return {'tool': {'keydown': 'key_down', 'keyup': 'key_up'}[verb], 'params': {'key': key_name(rest[0])}}
+        except (ValueError, IndexError):
+            raise ValueError(f'not a command: {text.strip()[:60]} (scroll X Y DY, keydown KEY, keyup KEY)') from None
     steps = []
     for cmd in filter(None, (c.strip() for c in text.split(';'))):
         verb, *args = cmd.split()
         nums = [int(float(a)) for a in args if re.fullmatch(r'-?\d+(?:\.\d+)?', a)]
         words = [a for a in args if not re.fullmatch(r'-?\d+(?:\.\d+)?', a)]
+        if verb.lower() in ('scroll', 'keydown', 'keyup'):
+            raise ValueError(f'{verb} stands alone: send it as the only command of an ACTION line')
         try:
             v = verb.lower()
             if v in ('press', 'tap', 'hold'):   # run 33: 'hold MouseLeft+ArrowUp 500' (73x): mouse buttons go to buttons
+                # the first word is the key even if it is a digit: rainbow_dash's 'press 2' failed 37x in run 6
+                words, nums = [args[0]], [int(float(a)) for a in args[1:2]]
                 names = [key_name(k) for k in words[0].split('+')]
                 held = {'keys': [k for k in names if k.lower() not in MOUSE_BUTTONS],
                         'buttons': [MOUSE_BUTTONS[k.lower()] for k in names if k.lower() in MOUSE_BUTTONS],
@@ -613,7 +644,7 @@ def chat(messages, max_tokens, priority=0, think=False):
     finish reason ('stop', or 'length' at max_tokens) and, with thinking, the length of the thinking in characters,
     which the server's reasoning parser keeps out of the text. Lower priority is served first
     (the server runs with --schedule-low-priority-values-first). Thinking is off for every role in play; only the
-    developer of learning runs thinks, between attempts, where no game waits."""
+    developer of learning runs thinks, between attempts, and the player in a game that waits for input (D1)."""
     body = json.dumps({'model': 'qwen', 'messages': messages, 'max_tokens': max_tokens, 'temperature': 0,
                        'priority': priority, 'chat_template_kwargs': {'enable_thinking': think}}).encode()
     request = urllib.request.Request(SERVER, body, {'Content-Type': 'application/json'})
@@ -685,7 +716,8 @@ class Agent(AutoPilot):
                 + ('Lessons from earlier runs: ' + ' | '.join(view['lessons'][-3:]) + '\n' if view['lessons'] else '')
                 + ''.join(c + '\n' for c in view.get('constraints') or [])
                 + ('Measured: you play this game better yourself than the controllers so far: play with actions and '
-                   'sequences; write a controller only if you clearly need one.\n' if view.get('prefer') == 'player' else ''))
+                   'sequences; write a controller only if you clearly need one.\n' if view.get('prefer') == 'player' else '')
+                + (f"Playbook from earlier attempts at this game:\n{view['playbook']}\n" if view.get('playbook') else ''))
 
     @staticmethod
     def plan_text(view):
@@ -719,8 +751,16 @@ class Agent(AutoPilot):
         # 300, from run 31 (no cap): every reply outside long sequences fit (max 189 tokens); a sequence step costs
         # ~27 tokens, so a cut sequence keeps ~10 steps, the 5 moves + pauses a turn-based game plays (TURN_MOVES).
         # Latency ~0.42 s + 4.4 ms per token: at most ~1.7 s.
-        reply = self.ask(obs, 'player', event, player_prompt(), text + 'Your reply:', 300, older,
-                         lead=self.context(obs, view))
+        if view.get('slow'):   # D1: petty_kingdoms, glitched_15 never thought and spammed one click 30 times
+            text += SLOW
+            reply = self.ask(obs, 'player', event, player_prompt(), text + 'Your reply:', 300 + SLOW_THINK_TOKENS,
+                             older, lead=self.context(obs, view), think=True)
+            if not reply.strip():   # thought until max_tokens: play without thinking rather than not at all
+                reply = self.ask(obs, 'player', event + ' (no thinking)', player_prompt(), text + 'Your reply:', 300,
+                                 older, lead=self.context(obs, view))
+        else:
+            reply = self.ask(obs, 'player', event, player_prompt(), text + 'Your reply:', 300, older,
+                             lead=self.context(obs, view))
         progress = re.search(r'^\s*Progress:\s*(.+)$', reply, re.M)
         fix = re.search(r'^\s*Note:\s*(.+)$', reply, re.M)
         decision = parse(reply, obs.info['width'], obs.info['height'])
@@ -809,6 +849,11 @@ class Agent(AutoPilot):
             else:
                 text += f"  controller it played: {a['code'].splitlines()[0]}\n"
             text += f"  watcher's yes answers per ASK question: {a['jeff']}\n" if a['jeff'] else ''
+        if self.slow():   # D2: a pixel controller for petty_kingdoms read the map by colour and never conquered
+            text += f"Playbook of the best attempt:\n{attempts[best].get('playbook') or 'none'}\n" + DEVELOP_SLOW
+            reply = self.ask(obs, 'developer', f'playbook after attempt {len(attempts)}', COACH, text,
+                             800 + DEVELOP_THINK_TOKENS, frames, lead=self.brief(obs), think=True)
+            return reply.strip()[:1500] or None
         text += palette(frames) + attempts[-1].get('motion', '') + DEVELOP
         return self.controller_code(obs, 'developer', f'after attempt {len(attempts)}', text,
                                     self.brief(obs), think=True, images=frames)

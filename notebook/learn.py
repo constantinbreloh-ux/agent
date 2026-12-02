@@ -14,8 +14,8 @@ from pathlib import Path
 
 PHASE = 'B'
 MINUTES = {'A': 2, 'B': 1}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
-ATTEMPTS = 3   # check run; 4 for the big one
-GAMES = ['blast_13kb', 'boing_kat', 'dodge_that_shit']   # small check of the developer fix; None = all of train
+ATTEMPTS = 4
+GAMES = None   # all of train; a list for a check run
 SHOT_S = 5   # one screenshot every 5 s of an attempt for the developer: 12 a minute, ~400 tokens each
 
 tool = next(Path('/kaggle/input').rglob('tools/extra_games.py'))
@@ -57,10 +57,10 @@ def replies_text(first):
                    for r in Agent.replies[first:])
 
 
-def play(name, part, seed=None):
+def play(name, part, seed=None, playbook=None):
     """One game. Returns its result row, what the developer needs to know about it, and its last observation."""
     began, first = time.time(), len(Agent.replies)
-    Agent.seed = seed
+    Agent.seed, Agent.playbook = seed, playbook
     game = Game(name)
     game.initialize({'minutes': MINUTES})
     tools, steps, refused, timeline, obs, shots, seen = game.tools(), 0, 0, [], None, [], []
@@ -78,7 +78,7 @@ def play(name, part, seed=None):
         if steps % 150 == 0:
             print(f'memory: {name} step {steps}, notebook RSS {rss_mb()} MB', flush=True)
     game.stop()
-    Agent.seed = None
+    Agent.seed = Agent.playbook = None
     log.write(f'##### {part} {name}\n' + replies_text(first)
               # run A: 283 failed player calls on captain_katamov left no reply; the events say why
               + '=== events\n' + '\n'.join(f'{t:.1f} s: {e}' for t, e in agent.events if e != 'ready') + '\n\n')
@@ -87,7 +87,8 @@ def play(name, part, seed=None):
     played = max((e for e in agent.library if e.get('code') and agent.runtime(e, end) > 0),
                  key=lambda e: agent.runtime(e, end), default=None)   # the controller that played longest
     row = {'phase': PHASE, 'part': part, 'game': name, 'genre': SPLIT['genre'][name], 'trivial': name in SPLIT['trivial'],
-           'raw best': game.best_value, 'normalized': game.get_score(), 'seeded': seed is not None, 'steps': steps,
+           'raw best': game.best_value, 'normalized': game.get_score(), 'seeded': seed is not None,
+           'playbook': playbook is not None, 'slow': agent.slow(), 'steps': steps,
            'refused': refused, 'reply failures': sum(e.startswith('your last reply failed') for _, e in agent.events),
            'controllers': len(agent.library), 'controller steps': agent.att_steps['controller'],
            'jeff armed / fired / sensor calls': (agent.stats['jeff armed'], agent.stats['jeff fired'],
@@ -97,7 +98,7 @@ def play(name, part, seed=None):
     developer = {'raw': game.best_value, 'timeline': timeline, 'frames': shots, 'motion': motion(seen, steps),
                  'events': [f'{t:.0f} s: {e[:120]}' for t, e in agent.events
                             if e != 'ready' and not e.startswith('start helper')],
-                 'code': played and played['code'],
+                 'code': played and played['code'], 'playbook': playbook,
                  'jeff': played and {q: f"{played['jeff_yes'][q]} of {n}" for q, n in played.get('jeff_asked', {}).items()}}
     return row, developer, obs
 
@@ -112,29 +113,35 @@ if PHASE == 'A':
             save('learn.json', results)
 else:
     for name in GAMES or SPLIT['train']:
-        attempts, seed = [], None
+        attempts, seed, playbook = [], None, None
         for k in range(ATTEMPTS):
-            row, developer, last = play(name, 'train', seed)
+            row, developer, last = play(name, 'train', seed, playbook)
             results.append({**row, 'attempt': k + 1})
             attempts.append(developer)
             save('learn.json', results)
             if k + 1 < ATTEMPTS and last is not None:
                 began, first = time.time(), len(Agent.replies)
                 frames = attempts[-1]['frames'] + [jpeg for _, jpeg in agent.last_frames][-3:]
+                slow = agent.slow()   # D2: a game that waits for input gets a playbook for the player, not a controller
                 try:
-                    seed = agent.develop(last, frames, attempts, getattr(extra.readers.READERS.get(name), 'note', '')) or seed
+                    out = agent.develop(last, frames, attempts, getattr(extra.readers.READERS.get(name), 'note', ''))
+                    if slow:
+                        playbook, seed = out or playbook, None
+                    else:
+                        seed = out or seed
                 except OSError as e:   # the server down or too slow: keep the last controller, do not lose the run
                     print(f'developer for {name} failed: {e!r}', flush=True)
                 log.write(f'##### developer {name} after attempt {k + 1}\n' + replies_text(first))   # run B logged none
                 log.flush()
                 print(f'developer for {name} after attempt {k + 1}: {time.time() - began:.0f} s, '
-                      f'{"new controller" if seed else "no controller"}', flush=True)
+                      f'{"playbook" if slow and playbook else "new controller" if seed else "no controller"}', flush=True)
         best = max(range(ATTEMPTS), key=lambda i: (attempts[i]['raw'] is not None, attempts[i]['raw'] or 0))
-        if attempts[best]['code']:   # a template only from an attempt a controller played in
+        if attempts[best]['code'] or attempts[best]['playbook']:   # a template only from an attempt something played
             spec = extra.load_extra()[name]
             templates.append({'game': name, 'genre': SPLIT['genre'][name], 'description': spec.description,
                               'controls': spec.controls, 'raw': attempts[best]['raw'], 'attempt': best + 1,
-                              'raw per attempt': [a['raw'] for a in attempts], 'code': attempts[best]['code']})
+                              'raw per attempt': [a['raw'] for a in attempts], 'code': attempts[best]['code'],
+                              'playbook': attempts[best]['playbook']})
         save('templates.json', templates)
 log.close()
 for part in sorted({r['part'] for r in results}):
