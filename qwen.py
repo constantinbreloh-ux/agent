@@ -64,6 +64,7 @@ keydown KEY           press KEY and keep it held while you think, until keyup KE
                       (steer, accelerate, keep firing)
 keyup KEY             release a key held by keydown
 Commands joined with ; play one after another while you think, e.g. hold ArrowRight 500; press Space.
+repeat N first on the line plays the whole chain N times, e.g. repeat 20 press 2; wait 250 (instead of writing it 20 times)
 scroll, keydown and keyup stand alone: one of them per ACTION line, not joined with ;'''
 WHEN_EXAMPLES = [   # condition, then the action as json, as commands and as a sentence
     ('the player stands at the edge of the platform', '{"tool":"press_key","params":{"key":"Space"}}', 'press Space',
@@ -79,7 +80,7 @@ WHEN_EXAMPLES = [   # condition, then the action as json, as commands and as a s
 ]
 
 
-def player_prompt(v=None):
+def player_prompt(v=None, slow=False):
     v = v or VARIANT
     tools = {'line': COMMANDS, 'text': COMMANDS + '\nSay them in a sentence with the same verbs.'}.get(
         v['proto'], {'keys': TOOLS_KEYS, 'element': TOOLS_ELEMENT}.get(v['act'], TOOLS))
@@ -99,8 +100,13 @@ def player_prompt(v=None):
              'Your reply is these lines and nothing else.\nWhy: <one short line: what the screen shows and why your '
              'next move fits it>')
     examples = '\n'.join(examples)
-    return f'''You play a real-time browser game from screenshots, as the fast player of a team. The game keeps
-running while you think: answer quickly and keep the game moving.
+    intro = ('You play a browser game from screenshots, as the player of a team. This game waits for your input: '
+             'think each move through, then act.' if slow else
+             'You play a real-time browser game from screenshots, as the fast player of a team. The game keeps\n'
+             'running while you think: answer quickly and keep the game moving.')
+    last = ('' if slow else ' While the game plays, never only wait: move, dodge or act until a controller takes\n'
+            'over (run 5: four waits at the start of a dodging game, hit after 1.7 s).')
+    return f'''{intro}
 
 {tools}
 
@@ -129,8 +135,7 @@ step that holds its key about 100 ms, then a pause step of about 250 ms with no 
 input while a move still plays. Then look again before more.
 Prefer a sequence for fixed routes and menu paths. If a menu or game-over screen shows, start the game the
 way the brief or the screen says. If something did not help, try something different. Never repeat what
-the library lists as failed. {SURVIVE} While the game plays, never only wait: move, dodge or act until a controller takes
-over (run 5: four waits at the start of a dodging game, hit after 1.7 s).'''
+the library lists as failed. {SURVIVE}{last}'''
 
 
 CONTROLLER = '''A controller is Python code that plays every 200 ms from the screen:
@@ -316,10 +321,10 @@ the score, and the mistakes to avoid. ''' + SURVIVE + ''' Keep what raised the s
 nothing; build on the best attempt. The screenshots are the last attempt, oldest first: one every 5 s, then its last
 seconds; the last one is now. Reply with the playbook lines only.'''
 COACH = 'You coach the player of a browser game between short attempts. Plain text, no code.'
-SLOW = ('This game waits for your input: there is time to think. Think the screen through first (numbers, whose '
-        'turn, what each choice leads to), then play one move of at most 5 inputs and look at its result before '
-        'the next. Do not repeat a move the screen did not answer.\n')
-SLOW_THINK_TOKENS = 1500   # ~10 s at 150 tokens/s per move: a few moves in a 60 s attempt
+SLOW = ('This game waits for your input: there is time to think, but keep it short: a few sentences on the screen '
+        '(numbers, whose turn, what each choice leads to), then decide. Play one move of at most 5 inputs and look at '
+        'its result before the next. Do not repeat a move the screen did not answer.\n')
+SLOW_THINK_TOKENS = 2200   # v7: 1500 cut 22 of 60 thoughts; 90% of the rest fit 1380. ~15 s at most, ~3 s median
 DEVELOP_THINK_TOKENS = 10500   # run B: 2500 (+1500 code) ran out mid-thought in 36 of 39 calls; offline, time is cheap
 
 MISSING_ASK = '''
@@ -371,7 +376,7 @@ def parse(reply, width, height):
     return {'tool': choice['tool'], 'params': to_pixels(params, width, height)}
 
 
-VERBS = r'press|tap|hold|rclick|click|move|drag|wait|scroll|keydown|keyup'
+VERBS = r'press|tap|hold|rclick|click|move|drag|wait|scroll|keydown|keyup|repeat'
 KEY_NAMES = {'up': 'ArrowUp', 'down': 'ArrowDown', 'left': 'ArrowLeft', 'right': 'ArrowRight', 'space': 'Space',
              'enter': 'Enter', 'return': 'Enter', 'esc': 'Escape', 'escape': 'Escape', 'shift': 'Shift',
              'ctrl': 'Control', 'control': 'Control', 'tab': 'Tab', 'backspace': 'Backspace',
@@ -395,9 +400,11 @@ def action_of(text, proto):
             raise ValueError('reply had no JSON action, KEEP, REUSE or WRITE')
         return action_json(text[start:])
     if proto == 'line':
-        found = re.search(rf'^\s*(?:ACTION:\s*)?((?:{VERBS})\b.*)$', text, re.M | re.I)
+        found = (re.search(rf'^\s*(?:ACTION:\s*)?((?:{VERBS})\b.*)$', text, re.M | re.I)
+                 or re.search(r'^\s*ACTION:\s*(?!(?:KEEP|REUSE)\b)(\S.*)$', text, re.M))   # an unknown verb: told the known ones
         if not found:
-            raise ValueError('reply had no ACTION line, KEEP, REUSE or WRITE')
+            raise ValueError("no ACTION line: end with a line such as 'ACTION: press Space' or 'ACTION: click 500 300; "
+                             "wait 200', or 'WHEN: <condition> | press Space', 'WRITE: <goal>', 'KEEP', 'REUSE #2'")
         return commands(found.group(1))
     words = ' '.join(line for line in text.splitlines() if not re.match(r'\s*(Progress|State|Note|Why)\s*:', line))
     said = sentence_commands(words)
@@ -441,6 +448,19 @@ def sentence_commands(text):
     return '; '.join(out)
 
 
+USAGE = {   # T1: what a failed command is told, the right form with an example
+    'press': 'press KEY [MS], the key first, e.g. press Space or press 2 100',
+    'hold': 'hold KEY+KEY [MS], e.g. hold ArrowRight 500 or hold MouseLeft+ArrowUp 800',
+    'click': 'click X Y on the 0-999 grid, e.g. click 500 300', 'rclick': 'rclick X Y, e.g. rclick 500 300',
+    'move': 'move X Y, e.g. move 500 300', 'drag': 'drag X1 Y1 X2 Y2, e.g. drag 100 500 800 500',
+    'wait': 'wait MS, e.g. wait 500', 'scroll': 'scroll X Y DY, e.g. scroll 500 500 100',
+    'keydown': 'keydown KEY alone on the ACTION line, e.g. ACTION: keydown ArrowRight',
+    'keyup': 'keyup KEY alone on the ACTION line, e.g. ACTION: keyup ArrowRight',
+    'repeat': 'repeat N first on the line, e.g. ACTION: repeat 10 press 2; wait 250'}
+USAGE['tap'] = USAGE['press']
+REPEAT_STEPS = 200   # a sequence holds at most 200 steps
+
+
 def commands(text):
     """'press Space; hold ArrowRight+Space 500; click 412 230' -> one sequence action in grid coordinates.
     scroll, keydown and keyup are tools of their own, which a sequence cannot hold: they come alone."""
@@ -453,10 +473,19 @@ def commands(text):
                 return {'tool': 'scroll', 'params': {'x': x, 'y': y, 'dy': dy}}
             return {'tool': {'keydown': 'key_down', 'keyup': 'key_up'}[verb], 'params': {'key': key_name(rest[0])}}
         except (ValueError, IndexError):
-            raise ValueError(f'not a command: {text.strip()[:60]} (scroll X Y DY, keydown KEY, keyup KEY)') from None
+            raise ValueError(f'not a command: {text.strip()[:60]}; use {USAGE[verb]}') from None
+    # T2: 'repeat 20 press 2; wait 250' plays the chain 20 times (run 6: 16 replies cut at max_tokens, mostly such chains)
+    times = re.match(r'\s*repeat\s+(\d+)\s*[x:]?\s*', text, re.I)
+    if times:
+        text = text[times.end():]
     steps = []
     for cmd in filter(None, (c.strip() for c in text.split(';'))):
         verb, *args = cmd.split()
+        if re.fullmatch(r'(WHEN|WRITE|KEEP|REUSE)\b.*', cmd, re.S):
+            raise ValueError(f'{verb.rstrip(":")} goes on a line of its own, not inside a command chain: '
+                             'WHEN: <condition> | press Space; WRITE: <goal>; KEEP; REUSE #2')
+        if verb.lower() == 'repeat':
+            raise ValueError(f'not a command: {cmd[:60]}; use {USAGE["repeat"]}')
         nums = [int(float(a)) for a in args if re.fullmatch(r'-?\d+(?:\.\d+)?', a)]
         words = [a for a in args if not re.fullmatch(r'-?\d+(?:\.\d+)?', a)]
         if verb.lower() in ('scroll', 'keydown', 'keyup'):
@@ -484,9 +513,14 @@ def commands(text):
             else:
                 raise ValueError
         except (ValueError, IndexError):
-            raise ValueError(f'not a command: {cmd[:60]}') from None
+            usage = USAGE.get(verb.lower(), 'one of press, hold, click, rclick, move, drag, wait, scroll, keydown, '
+                                            'keyup, e.g. press Space')
+            raise ValueError(f'not a command: {cmd[:60]}; use {usage}') from None
     if not steps:
-        raise ValueError('no command')
+        raise ValueError("no command: write one, e.g. 'ACTION: press Space'")
+    if times:
+        n = max(1, min(int(times.group(1)), (REPEAT_STEPS - 1) // len(steps)))   # room for the final release step
+        steps = steps * n
     steps.append({'duration_ms': 50})   # the last step of a sequence stays held: end with everything released
     return {'tool': 'sequence', 'params': {'steps': [{'keys': [], 'buttons': [], **st} for st in steps]}}
 
@@ -753,10 +787,10 @@ class Agent(AutoPilot):
         # Latency ~0.42 s + 4.4 ms per token: at most ~1.7 s.
         if view.get('slow'):   # D1: petty_kingdoms, glitched_15 never thought and spammed one click 30 times
             text += SLOW
-            reply = self.ask(obs, 'player', event, player_prompt(), text + 'Your reply:', 300 + SLOW_THINK_TOKENS,
+            reply = self.ask(obs, 'player', event, player_prompt(slow=True), text + 'Your reply:', 300 + SLOW_THINK_TOKENS,
                              older, lead=self.context(obs, view), think=True)
             if not reply.strip():   # thought until max_tokens: play without thinking rather than not at all
-                reply = self.ask(obs, 'player', event + ' (no thinking)', player_prompt(), text + 'Your reply:', 300,
+                reply = self.ask(obs, 'player', event + ' (no thinking)', player_prompt(slow=True), text + 'Your reply:', 300,
                                  older, lead=self.context(obs, view))
         else:
             reply = self.ask(obs, 'player', event, player_prompt(), text + 'Your reply:', 300, older,

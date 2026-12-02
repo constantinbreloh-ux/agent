@@ -959,6 +959,20 @@ for bad, why in (('ACTION: keydown Space; press x', 'stands alone'), ('ACTION: s
         raise AssertionError('should fail: ' + bad)
     except ValueError as e:
         assert why in str(e), e
+# T1: a failed command is told the right form with an example; T2: repeat N plays the chain N times
+for bad, hint in (('ACTION: press', 'press KEY [MS], the key first'), ('ACTION: click 500', 'click X Y on the 0-999 grid'),
+                  ('ACTION: jump', 'one of press, hold'), ('Progress: 1', "end with a line such as 'ACTION: press Space'"),
+                  ('ACTION: click 1 2; WHEN: a ship | press Space', 'goes on a line of its own'),
+                  ('ACTION: keydown', 'keydown KEY alone')):
+    try:
+        qwen.parse(bad, 641, 481)
+        raise AssertionError('should fail: ' + bad)
+    except ValueError as e:
+        assert hint in str(e), (bad, e)
+steps = qwen.parse('ACTION: repeat 20 press 2; wait 250', 1000, 1000)['params']['steps']
+assert len(steps) == 20 * 3 + 1 and steps[0]['keys'] == ['2'] and steps[2]['duration_ms'] == 250 and steps[3]['keys'] == ['2'], steps[:4]
+assert len(qwen.parse('ACTION: repeat 500 press 2', 1000, 1000)['params']['steps']) <= 200   # a sequence holds 200 steps
+assert 'never only wait' in qwen.player_prompt() and 'repeat N' in qwen.player_prompt()
 qwen.VARIANT.update(proto='json')
 print('parse ok')
 
@@ -1114,7 +1128,8 @@ assert agent.slow()
 qwen.Agent.playbook = 'Recruit first, then attack the weakest neighbour.'
 FakeServer.reply = '{"tool":"click","params":{"x":0,"y":999}}'
 agent.think(o, 'ready', agent._view(5.0))
-assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and FakeServer.body['max_tokens'] == 1800
+assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and FakeServer.body['max_tokens'] == 2500
+assert 'waits for your input' in FakeServer.body['messages'][0]['content'] and 'never only wait' not in FakeServer.body['messages'][0]['content']
 asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
 assert 'there is time to think' in asked and 'Playbook from earlier attempts at this game:\nRecruit first' in asked, asked
 # D2: between attempts at a slow game the developer writes the playbook, not a controller

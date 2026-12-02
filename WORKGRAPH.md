@@ -19,7 +19,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 - S1 [done] Developer learns between attempts (phase B). Finding F1.
 - S2 [evaluating] Thinking games: D1 (player thinks when the game waits) + D2 (developer writes a playbook, not a controller).
       Test run gga-learn v7: petty_kingdoms, glitched_15, terraform x 3 attempts. parent: F3
-- S3 [done, proposals T1-T6 open] Tools review against "Writing effective tools for agents" (Anthropic, 2025-09-11). parent: F4
+- S3 [T1-T5 built, T6 open] Tools review against "Writing effective tools for agents" (Anthropic, 2025-09-11). parent: F4
 - S4 [pending] Phase C: gate templates vs none, paired on val, 2 rounds (PLAN.md). Wait for S2: templates should cover both kinds of games.
 - S5 [pending] E1 active self test, E2 kinds from consequences, C2 click refinement (locate -> crop -> verify).
 - S6 [pending] Competition test run (4 games, videos) to check C1/E3/priming.
@@ -47,27 +47,30 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 - F11 v7: 21 of ~60 thinking player calls ran into the 1800-token limit (9-13 s each, 3500-7800 chars of thought) -> wasted turn + fallback.
 - F12 Error messages to the player are not actionable ('not a command: press 2'): rainbow_dash repeated the same error 16x in one attempt.
 
+- F13 T1-T5 built (uncommitted): actionable error messages (USAGE), `repeat N`, mode-dependent player intro, thinking
+      budget 2200 + 'keep it short', tool_stats.py. Replay of v6 with the current parser: 46 -> 7 failures.
+      test_agent.py once failed on 'step() blocked' (timing, passed on rerun).
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
 - H3 rainbow_dash scores > 0 once `press 2` works (F4).
 
 ## Plan (next)
-1. [done] test_agent.py green after the parser changes.
-2. Finish S3: map the article's principles onto TOOLS/COMMANDS/CONTROLLER; propose fixes and tests.
+1. Get commit approval for T1-T5.
+2. Test run v8 on the thinking games + rainbow_dash (H3), measured with tool_stats.py.
 3. Analyse v7 in detail (F9): why petty stays at 1, is 1500 thinking tokens enough (21 fallbacks), slow() flipping. Then S4.
 
 ## Uncommitted changes (need approval)
-- learn.py: GAMES = 3 thinking games, ATTEMPTS = 3 (reset to None/4 before a full run); playbook passing.
-- autopilot.py: slow(), playbook, cap moves when slow.
-- qwen.py: SLOW/COACH/DEVELOP_SLOW, slow thinking, scroll/keydown/keyup commands, digit keys, ACTION-prefixed WRITE/WHEN.
-- test_agent.py: tests for all of the above. Notebooks rebuilt.
+- Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
+- Open: qwen.py T1/T2/T4/T5, tool_stats.py (T3), test_agent.py tests.
 
 ## Folded history (newest last)
 - N1 Runs B..v5: developer budget 12000 + no-thinking fallback; server wait; 429 retry; best-attempt parent; palette; 10-20 frames.
 - N2 Motion A/B/C: objects() tracker, self by contingency, blocked, area, kinds via classifier (E3 restrictions), C1 menu stuck.
 - N3 Priming: SURVIVE everywhere; genre guide + metric chosen in the in-play note revision with frames (user: metric needs images).
 - N4 Run v6 (full phase B) evaluated -> F1, F2. Genre analysis -> F3. D1/D2 built, v7 pushed (user approved).
+- N7 Commit 7154963 approved and pushed; T1-T5 built.
 - N6 User asked to apply Self-Context instead of compaction: WORKGRAPH.md + CLAUDE.md rule.
 - N5 User asked for the agent's tools; scroll + keydown/keyup added to the player's commands (one per ACTION line).
 
