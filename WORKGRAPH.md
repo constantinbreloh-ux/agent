@@ -209,6 +209,14 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   stage 1 cut 78 sequences; score near the best all the same. Never fired in v18: variants, layers, constraints,
   writer, unstick, self test, dead colors; no controllers at all.
 
+- F41 v19 = v18 + A (world model). Raw: petty 1 (=), glitched 0 (=), terraform 72 (best so far; v18 41, v16 max 58),
+  captain_katamov 100 (v18 3100). One 3-min run per game, so noise is large. A is written: 14-22 world models per game;
+  petty's Action model reasons ("Army is already 10/10, so recruiting is blocked"; "slider drag missed the handle")
+  but the region count stays 1. D fired 11x in petty (white). Thinking still cut: glitched 13/17 (125 s lost),
+  petty 7/17 (77 s), captain 6/24 (71 s). captain's drop: the mode judge flipped to turn-based at 24.6 s and stayed
+  until 145.8 s (v18: real-time from 28.6 s), so the player thought ~2 min in a real-time game; v19 had 60 player
+  calls, v18 132. The v37 submission is still PENDING.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
