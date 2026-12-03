@@ -321,6 +321,11 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    at once. A wait is exempt from the repeat ban. THINK_CUTS = 2: after two slow thoughts in a row cut at max_tokens
    the game plays without thinking (the no-thinking reply was already the fallback per call). Mode hysteresis for
    captain (item 3 of that list) not chosen.
+15. [built, not run; user after F42] Undo seen: in a thinking game, when a move changed the screen back to what it was
+   two moves ago, the player hears "your last move undid the one before it" (stats 'undos seen'; nothing refused).
+   Item 14's next-move and wait-round sentences removed again (no effect in v20), with the wait exemption; THINK_CUTS
+   kept. Mode: once real-time was seen, turn-based again only after a whole MODE_WINDOW (30 s) without any movement.
+   D for puzzles not chosen (it blocked movable tiles in v20 glitched).
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

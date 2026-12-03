@@ -309,11 +309,8 @@ def board_of(reply):
 
 
 COACH = 'You coach the player of a browser game between short attempts. Plain text, no code.'
-SLOW = ('This game waits for your input. Think only about the next single move, not the whole solution, and stop '
-        'thinking as soon as you know it: your plan lives in your world model. If you need more thought, think in short '
-        'rounds: write what you found into your world model and play ACTION: wait 100; you are asked again at once and '
-        'can go on. Then write at most 5 sentences on the screen '
-        f'(numbers, whose turn, what each choice leads to), and decide. Play one move of at most {TURN_MOVES} inputs and look at '
+SLOW = ('This game waits for your input: there is time to think, but keep it short: at most 5 sentences on the screen '
+        f'(numbers, whose turn, what each choice leads to), then decide. Play one move of at most {TURN_MOVES} inputs and look at '
         'its result before the next: each input a short press of about 100 ms, then a pause of about 250 ms, since many '
         'games ignore input while a move still plays. Name what each click should hit '
         'after its coordinates, e.g. click 700 505 Send army button: a helper then places it exactly.\n')

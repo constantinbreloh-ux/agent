@@ -439,6 +439,12 @@ assert agent.memory['mode'] == 'turn-based', (agent.memory['mode'], list(agent.i
 for i in range(8, 30):
     agent.step(obs(float(i), red_x=5 + (7 * i) % 50), [])   # now it moves on its own
 assert agent.memory['mode'] == 'real-time', (agent.memory['mode'], list(agent.idle_moves))
+for i in range(30, 40):
+    agent.step(obs(float(i)), [])   # a real-time game resting 10 s stays real-time (v19/v20, captain_katamov)
+assert agent.memory['mode'] == 'real-time', (agent.memory['mode'], list(agent.idle_moves))
+for i in range(40, 72):
+    agent.step(obs(float(i)), [])   # ... a whole still window turns it
+assert agent.memory['mode'] == 'turn-based', (agent.memory['mode'], list(agent.idle_moves))
 
 # 8g. One game over per attempt on every path: the state path ends it, the pixel change after it does not count.
 def states(agent, event):
@@ -514,8 +520,12 @@ assert all(agent._apply(spot(x), 8.0 + i, gray) is not None for i, x in enumerat
 assert agent._apply(spot(15), 12.0, gray) is None and agent.stats['dead clicks refused'] == 1
 assert agent.wake.startswith('clicks on ') and 'here changed nothing 3 times' in agent.wake, agent.wake
 assert agent._apply(spot(15), 13.0, white) is not None   # white was never clicked
-wait = {'tool': 'wait', 'params': {'duration_ms': 100}}   # short thinking rounds: a wait again is never refused
-assert agent._apply(dict(wait), 14.0, white) is not None and agent._apply(dict(wait), 14.2, white) is not None
+# a move that brings back the screen of two moves ago undid the one before: the player hears it, nothing is refused
+agent.last_move, agent.wake, agent.stats['undos seen'] = None, None, 0
+assert agent._apply(spot(500), 14.0, gray) is not None and agent._apply(spot(560), 14.2, white) is not None
+r3 = agent._apply(spot(620), 14.4, gray)
+assert r3 is not None and agent.stats['undos seen'] == 1, (r3, agent.stats['undos seen'], agent.wake, texts(agent)[-3:])
+assert agent.wake.startswith('your last move undid the one before it'), agent.wake
 print('block B ok')
 
 # 8l. The metric switches only after 2 failed tests in a row, only if its number did not move the predicted way
@@ -1082,7 +1092,7 @@ agent.think(o, 'ready', agent._view(5.0))
 assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and FakeServer.body['max_tokens'] == 300 + qwen.WORLD_TOKENS + qwen.SLOW_THINK_TOKENS == 1700
 assert 'waits for your input' in FakeServer.body['messages'][0]['content'] and 'never only wait' not in FakeServer.body['messages'][0]['content']
 asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
-assert 'next single move' in asked and 'Playbook from earlier attempts at this game:\nRecruit first' in asked, asked
+assert 'there is time to think' in asked and 'Playbook from earlier attempts at this game:\nRecruit first' in asked, asked
 # D2: between attempts at a slow game the developer writes the playbook, not a controller
 FakeServer.reply = '1. Click Start game.\n2. Recruit in your home region.'
 assert agent.develop(o, [o.image] * 5, [{**attempt, 'playbook': 'old plan'}]) == FakeServer.reply
@@ -1161,7 +1171,6 @@ agent._update(decision['updates'], 5.0)
 assert agent.memory['world'].startswith('World model: a 4x4')
 # shorter thinking: the prompt asks for the next move only, in short rounds; 2 thoughts cut in a row end thinking
 agent.memory['mode'] = 'turn-based'
-assert 'next single move' in qwen.SLOW and 'ACTION: wait 100' in qwen.SLOW
 FakeServer.cut, agent.cut_thoughts = True, 0
 for _ in range(qwen.THINK_CUTS):
     assert agent.think(o, 'ready', agent._view(5.0))['tool'] == 'click'   # the no-thinking reply plays

@@ -668,6 +668,7 @@ class Agent:
         self.verify_t, self.over_seen, self.was_playing = None, False, False
         self.ever_played = False              # the game was seen playing at least once
         self.idle_moves = deque(maxlen=MODE_WINDOW)   # per idle second: did the screen change on its own?
+        self.seen_real_time = False                   # once real-time, turn-based again only after a whole still window
         self.prev_small = self.start_small = None     # last second's preview; the very first screen's
         self.left_start = self.on_start = self.restart_pending = False
         self.helper, self.helper_t, self.left_start_t = None, 0.0, None   # the start helper; when play first showed
@@ -1376,8 +1377,7 @@ class Agent:
         action = Action(decision['tool'], decision.get('params') or {})
         if action.tool == 'sequence' and self._thinking():
             self._cap_moves(t, action)
-        # a wait is no move: the slow player waits to think on in short rounds (qwen.SLOW), so it is never refused
-        if self._thinking() and action.tool not in ('wait', 'skip') and self._repeat(decision, action, t, image):
+        if self._thinking() and self._repeat(decision, action, t, image):
             return None
         if action.tool == 'sequence' and (self.facts or {}).get('step_gap'):
             steps = action.params.get('steps') or []
@@ -1464,6 +1464,10 @@ class Agent:
                 self.events.append((t, f'click measured: {line}'))
             for b, name in last['bins'].items():
                 self.dead.setdefault((last['scene'], b), [0, 0, name])[changed] += 1
+            # v20 glitched: one tile slid back and forth ~10 times, each move changing the screen: an undo, not progress
+            if changed and last['before'] is not None and (np.abs(now - last['before']) > NOVEL_PIXEL).mean() < C2_CHANGED:
+                self.stats['undos seen'] += 1
+                self._wake(t, 'your last move undid the one before it: the screen is back where it was two moves ago')
         if last is not None and not changed and signature(action) == last['sig']:
             self.stats['repeats refused'] += 1
             self._wake(t, 'your last input changed nothing on the screen: try another input or another spot')
@@ -1475,7 +1479,7 @@ class Agent:
                           'or use a key')
             return True
         self.last_move = {'sig': signature(action), 'screen': now, 'named': decision.get('named') or [], 'bins': bins,
-                          'scene': self.scene_id}
+                          'scene': self.scene_id, 'before': last and last['screen']}   # before: two moves ago
         return False
 
     def _cap_moves(self, t, action):
@@ -1807,7 +1811,11 @@ class Agent:
         if self.prev_small is not None and not self.controller and not self.program_left and t - self.last_input_t >= 1:
             self.idle_moves.append(bool((np.abs(small - self.prev_small) > NOVEL_PIXEL).mean() >= NOVEL_SHARE))
             if len(self.idle_moves) >= MODE_MIN:
-                mode = 'turn-based' if sum(self.idle_moves) / len(self.idle_moves) < MODE_STILL else 'real-time'
+                still = sum(self.idle_moves) / len(self.idle_moves) < MODE_STILL
+                if still and self.seen_real_time:   # v19/v20: captain_katamov rested and read turn-based for 2 min
+                    still = len(self.idle_moves) == MODE_WINDOW and not any(self.idle_moves)   # a whole still window
+                mode = 'turn-based' if still else 'real-time'
+                self.seen_real_time = self.seen_real_time or mode == 'real-time'
                 if mode != self.memory['mode']:
                     self.memory['mode'] = mode
                     self.events.append((t, f'the game looks {mode}'))
