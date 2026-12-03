@@ -313,7 +313,8 @@ SLOW_THINK_TOKENS = 1200
 # lmgame-Bench (arXiv 2505.15146): the board as text helped grid puzzles most; here the player reads it itself
 BOARD = ('Before deciding, write the board as you see it now: a line "Board:", then one line per row, cells separated '
          'by spaces, _ for an empty cell. Compare it with the board you wrote before your last move: did that move do '
-         'what you meant?\n')
+         'what you meant? A strip of small blocks or a bar along an edge that changes every move is a timer or move '
+         'counter, not part of the board: leave it out and never click through it.\n')   # E: from the ARC-AGI-3 winner's prompt
 DEVELOP_THINK_TOKENS = 10500   # run B: 2500 (+1500 code) ran out mid-thought in 36 of 39 calls; offline, time is cheap
 
 MISSING_ASK = '''

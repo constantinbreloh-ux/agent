@@ -499,6 +499,13 @@ assert agent.memory['clicks'] == ['Start game at 500 400: nothing changed'], age
 assert agent._apply(dict(click), 6.0, white) is not None and agent.memory['clicks'] == ['Start game at 500 400: nothing changed']
 agent._apply({'tool': 'sequence', 'params': {'steps': [move, pause]}}, 7.0, gray)
 assert agent.memory['clicks'][-1] == 'Start game at 500 400: the screen changed', agent.memory['clicks']
+# D: three clicks on gray at other spots that changed nothing make gray dead on this screen; another color still plays
+agent.last_move, agent.dead, agent.wake = None, {}, None
+spot = lambda x: {'tool': 'click', 'params': {'x': x, 'y': 20}}
+assert all(agent._apply(spot(x), 8.0 + i, gray) is not None for i, x in enumerate((0, 35, 63)))
+assert agent._apply(spot(15), 12.0, gray) is None and agent.stats['dead clicks refused'] == 1
+assert agent.wake.startswith('clicks on ') and 'here changed nothing 3 times' in agent.wake, agent.wake
+assert agent._apply(spot(15), 13.0, white) is not None   # white was never clicked
 print('block B ok')
 
 # 8l. The metric switches only after 2 failed tests in a row, only if its number did not move the predicted way

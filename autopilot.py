@@ -50,6 +50,8 @@ NOVEL_SIZE = 64            # new screen content: 64x64 gray previews, measured o
 NOVEL_PIXEL = 20           # a preview pixel changed if its gray value moved more than this
 C2_CHANGED = 0.005         # a move counts as answered if this share of the preview changed by > NOVEL_PIXEL
 CLICKS_KEPT = 8            # Z4: the latest measured named clicks the player and the developer see
+DEAD_AFTER = 3             # D (ARC-AGI-3 2nd place's dead signature): clicks on one color that changed nothing this often,
+                           # and never anything, on this screen: further clicks on it are refused
 NOVEL_SHARE = 0.005        # new if at least this share of pixels differs from every screen of the window
 NOVEL_WINDOW_S = 30        # new against the screens of the last this many seconds, not the whole game
 DISPLAY_DIFF = 6           # mean abs change in the progress display box that counts as the display changing
@@ -497,6 +499,17 @@ def signature(action):
                               for s in steps if action.tool != 'sequence' or s.get('keys') or s.get('buttons'))
 
 
+def click_bins(action, image):
+    """D: {color bin (KIND_BIN): color name} under the spots an action clicks, in pixels: a click, or sequence steps
+    with a button."""
+    p = action.params
+    spots = ([(p.get('x'), p.get('y'))] if action.tool == 'click' else
+             [(s.get('x'), s.get('y')) for s in p.get('steps') or [] if s.get('buttons')] if action.tool == 'sequence' else [])
+    colors = [np.median(np.asarray(image.crop((x - 2, y - 2, x + 3, y + 3))).reshape(-1, 3), 0)
+              for x, y in spots if x is not None and y is not None]
+    return {tuple(int(v) // KIND_BIN for v in c): color_name(c) for c in colors}
+
+
 def preview(image):
     """The 64x64 gray preview that screen changes are measured on."""
     return np.asarray(image.convert('L').resize((NOVEL_SIZE, NOVEL_SIZE)), np.float32)
@@ -630,6 +643,7 @@ class Agent:
         self.facts = None                     # B1-B6: brief_facts() of this game, read at its first step
         self.template, self.picked = None, False   # phase C: the template the agent picked for this game
         self.last_move = None                 # Z4: the last player move in a thinking game, to measure and compare
+        self.dead = {}                        # D: (screen, color bin) -> [clicks that changed nothing, that changed it]
         self.moving, self.held, self.warned_danger = [], set(), False
         self.key_plan = []                    # P2: (from, to, keys) of the input playing, game time
         self.screen_size = None               # R1: the screenshot's size in pixels
@@ -1432,19 +1446,31 @@ class Agent:
         """True if this move repeats the last one and the screen did not answer that one: refused. After 'Feedback
         That Backfires' (arXiv 2610.30205): a "do not repeat" line does not stop a model from repeating a failed move,
         and quoting the move makes it likelier, so the conductor refuses it and says so without the move (v16 glitched:
-        one 8-click sequence twice). Z4: also records whether the screen answered each named click of the last move."""
-        now, last = preview(image), self.last_move
-        changed = last is not None and (np.abs(now - last['screen']) > NOVEL_PIXEL).mean() >= C2_CHANGED
-        for name, x, y in (last or {}).get('named') or []:
-            line = f"{name} at {x} {y}: {'the screen changed' if changed else 'nothing changed'}"
-            self.memory['clicks'] = (self.memory['clicks'] + [line])[-CLICKS_KEPT:]
-            self.events.append((t, f'click measured: {line}'))
+        one 8-click sequence twice). Z4: also records whether the screen answered each named click of the last move.
+        D: a click on a color that changed nothing DEAD_AFTER times on this screen, and never anything, is refused too.
+        shortcut: dead colors are kept per screen id, so a level that looks like the last one keeps them"""
+        now, last, bins = preview(image), self.last_move, click_bins(action, image)
+        changed = bool(last is not None and (np.abs(now - last["screen"]) > NOVEL_PIXEL).mean() >= C2_CHANGED)
+        if last is not None and not last.get('measured'):   # measured once, however often its successors are refused
+            last['measured'] = True
+            for name, x, y in last['named']:
+                line = f"{name} at {x} {y}: {'the screen changed' if changed else 'nothing changed'}"
+                self.memory['clicks'] = (self.memory['clicks'] + [line])[-CLICKS_KEPT:]
+                self.events.append((t, f'click measured: {line}'))
+            for b, name in last['bins'].items():
+                self.dead.setdefault((last['scene'], b), [0, 0, name])[changed] += 1
         if last is not None and not changed and signature(action) == last['sig']:
-            last['named'] = []   # measured once
             self.stats['repeats refused'] += 1
             self._wake(t, 'your last input changed nothing on the screen: try another input or another spot')
             return True
-        self.last_move = {'sig': signature(action), 'screen': now, 'named': decision.get('named') or []}
+        dead = next((d for d in (self.dead.get((self.scene_id, b)) for b in bins) if d and d[0] >= DEAD_AFTER and not d[1]), None)
+        if dead:
+            self.stats['dead clicks refused'] += 1
+            self._wake(t, f'clicks on {dead[2]} here changed nothing {dead[0]} times: click something of another color, '
+                          'or use a key')
+            return True
+        self.last_move = {'sig': signature(action), 'screen': now, 'named': decision.get('named') or [], 'bins': bins,
+                          'scene': self.scene_id}
         return False
 
     def _cap_moves(self, t, action):
