@@ -199,6 +199,16 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   Fixed: USE_PRINCIPLES, plus a test that no notebook cell rebinds a name of qwen.py or setup.py. The submission
   (play.py) was not affected. Stage 1+2 remain unmeasured.
 
+- F40 v18 = the v17 test rerun after the fix (stage 1+2 + D + E; 4 games x 3 min x 1 attempt, principles on). Raw:
+  petty 1 (v16: 1,0,0,1), glitched 0 (v16: 0,2,1,2), terraform 41 (v16 at 1 min: 50,41,5,58), captain_katamov 3100
+  (normalized 0.97; earlier only val 100 in gga-learn-1). Reply failures 0-6. Thinking still cut: glitched 15 of 18
+  thoughts at 1200 tokens (4000+ chars each), 130 of 168 s player time lost; petty 5/25, terraform 5/15. Board: works
+  in glitched (18 boards, the player tracks the hole and tile moves), 51 in terraform. Repeat ban 4/1/4/16. Dead colors
+  0 (never reached 3). petty: C2 found the real Start button (y 398, not 253), play from 16.8 s, End turn clicked once,
+  then 2.5 min of Recruit/Send sliders that changed nothing; still 1 region. captain: real-time, note strategy, so
+  stage 1 cut 78 sequences; score near the best all the same. Never fired in v18: variants, layers, constraints,
+  writer, unstick, self test, dead colors; no controllers at all.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
