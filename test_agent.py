@@ -1497,3 +1497,28 @@ assert 'WHEN:' not in slow and 'WRITE:' not in slow and 'KEEP' not in slow and '
 assert qwen.STATE_LINE in slow and qwen.STATE_LINE in qwen.player_prompt() and 'is level_end' in qwen.CHECKER
 
 print('qwen ok')
+
+# The notebooks run setup.py, qwen.py and learn.py/play.py in one namespace: a cell must not rebind the agent's names
+# (v17: learn.py's PRINCIPLES = True replaced qwen.PRINCIPLES, and every player reply failed)
+import ast
+
+
+def top_names(path):
+    """(names a file assigns or defines at top level, names it imports)."""
+    assigned, imported = set(), set()
+    for node in ast.parse(open(path).read()).body:
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            imported |= {(a.asname or a.name).split('.')[0] for a in node.names}
+        elif isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            assigned.add(node.name)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            for target in (node.targets if isinstance(node, ast.Assign) else [node.target]):
+                assigned |= {n.id for n in ast.walk(target) if isinstance(n, ast.Name)}
+    return assigned, imported
+
+
+agent_names = set().union(*top_names('qwen.py'), *top_names('notebook/setup.py'))
+for cell in ('notebook/learn.py', 'notebook/play.py', 'notebook/submit.py'):
+    clash = top_names(cell)[0] & agent_names - {'log'}   # setup.py's log() is only called while setup runs
+    assert not clash, f'{cell} rebinds {clash}'
+print('notebook namespace ok')

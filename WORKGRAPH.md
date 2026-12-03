@@ -192,6 +192,13 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   "dead signature" rule (stop clicking an object type that never changed anything this level). 3rd: the best run
   turned all extra machinery off. Caveat: ARC-AGI-3 is turn-based on a 64x64 grid; most of our games run in real time.
 
+- F39 v17 (stage 1+2 test, 4 games x 3 min) is void: 0 player replies, 881-894 reply failures per game,
+  AttributeError "'bool' object has no attribute 'get'". The notebook runs setup.py, qwen.py and learn.py in one
+  namespace, and learn.py's test switch PRINCIPLES = True replaced qwen.PRINCIPLES (the dict), so context() failed
+  on every call in every game. Scores came from the model-free start helper only (terraform 46, the rest 0).
+  Fixed: USE_PRINCIPLES, plus a test that no notebook cell rebinds a name of qwen.py or setup.py. The submission
+  (play.py) was not affected. Stage 1+2 remain unmeasured.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
