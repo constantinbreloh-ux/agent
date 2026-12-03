@@ -499,7 +499,7 @@ def thumb(image):
 class Agent:
     seed = None       # learning runs: controller code started once play first shows (None in real play)
     playbook = None   # learning runs: the developer's text for a game that waits for input (D2; None in real play)
-    template = None   # phase C: the best phase-B attempt of a train game of the same genre (None in real play)
+    templates = ()    # phase C: the train games' best phase-B attempts; the agent picks one in the run (none in real play)
     principles = False   # phase C: genre principles for strategy and puzzle notes (qwen.PRINCIPLES), until measured
 
     def __init__(self):
@@ -550,6 +550,10 @@ class Agent:
         """The checker: {"verdict": "KEEP" | "REPLACE", "reason": str, "reading": number or None, "dead": bool,
         "state": str}, or None.
         view['frames'] holds the last seconds as jpegs, view['playing'] the running controller."""
+        return None
+
+    def pick_template(self, obs, view):
+        """Phase C: the one of self.templates that plays most like this game, or None."""
         return None
 
     def plan(self, obs, view):
@@ -609,6 +613,7 @@ class Agent:
         self.kind_votes, self.kinds_asked = {}, {}   # O4: color bin -> the classifier's answers; -> when last asked
         self.track_mem = {'_track': {}, 'kinds': self.kinds}   # objects() every step, shared with controllers
         self.facts = None                     # B1-B6: brief_facts() of this game, read at its first step
+        self.template, self.picked = None, False   # phase C: the template the agent picked for this game
         self.moving, self.held, self.warned_danger = [], set(), False
         self.key_plan = []                    # P2: (from, to, keys) of the input playing, game time
         self.screen_size = None               # R1: the screenshot's size in pixels
@@ -1160,12 +1165,19 @@ class Agent:
             self.memory['metrics'], self.memory['metric_i'], self.verify_t = result['metrics'], 0, t + VERIFY_S
             self.memory['numbers'], self.verify_fails = [], 0
         self.events.append((t, f"analyst wrote the note ({job['why']})"))
+        if self.templates and not self.picked:   # phase C: chosen from what this game is, not from a fixed list
+            self.picked = True
+            self._job('picker', 'analyst', self.pick_template, obs)
         if job['why'] != 'start' and not self.probed:   # the game itself runs now: plan the control check
             self.probed = True
             self._job('analyst:probe', 'analyst', self.analyse, obs, 'probe')
         if job['why'] != 'start' and not self.memory['plan'] and (self.wants_plan(result['note'])
                                                                    or self.memory['mode'] == 'turn-based'):
             self._job('planner', 'planner', self.plan, obs)
+
+    def _got_picker(self, job, result, here, obs, t):
+        self.template = result
+        self.events.append((t, f"template: {result['game'] if result else 'none fits'}"))
 
     def _got_planner(self, job, result, here, obs, t):
         if result and result.get('plan'):

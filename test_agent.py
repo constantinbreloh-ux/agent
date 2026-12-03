@@ -1092,16 +1092,29 @@ agent.memory['note'] = 'Type: strategy'
 agent.think(o, 'ready', agent._view(5.0))
 assert 'Principles for' not in ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
 qwen.Agent.principles = True
-qwen.Agent.template = {'game': 'petty_kingdoms', 'code': None, 'playbook': 'Click Recruit at (918,433).'}
+agent.template = {'game': 'petty_kingdoms', 'code': None, 'playbook': 'Click Recruit at (918,433).'}
 agent.think(o, 'ready', agent._view(5.0))
 asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
 assert 'Principles for strategy' in asked and 'Playbook from a similar game (petty_kingdoms' in asked, asked
-qwen.Agent.template = {'game': 'boing_kat', 'code': 'def control(frame, mem):\n    return None\n', 'playbook': None}
+agent.template = {'game': 'boing_kat', 'code': 'def control(frame, mem):\n    return None\n', 'playbook': None}
 FakeServer.reply = '```python\ndef control(frame, mem):\n    return None\n```'
 agent.write(o, 'jump on the platforms', agent._view(5.0))
 asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
 assert 'similar game (boing_kat)' in asked and 'def control(frame, mem)' in asked, asked
-qwen.Agent.principles, qwen.Agent.template, agent.memory['note'] = False, None, None
+# the agent picks the template in the run, from the brief and its note
+qwen.Agent.templates = [{'game': 'boing_kat', 'genre': 'Platformer', 'description': 'Jump.', 'controls': 'Space'},
+                        {'game': 'rainbow_dash', 'genre': 'Racing', 'description': 'Race.', 'controls': 'arrows'}]
+FakeServer.reply = '2'
+assert agent.pick_template(o, agent._view(5.0))['game'] == 'rainbow_dash'
+assert 'rainbow_dash (Racing)' in FakeServer.body['messages'][1]['content'][-2]['text']
+FakeServer.reply = '0'
+assert agent.pick_template(o, agent._view(5.0)) is None
+agent.picked = False
+agent._got_analyst_note({'why': 'start'}, {'note': 'Type: racing'}, None, o, 5.0)
+assert agent.picked and any(j['key'] == 'picker' for j in agent.jobs)   # asked once the note says what the game is
+agent._got_picker({}, qwen.Agent.templates[1], None, o, 6.0)
+assert agent.template['game'] == 'rainbow_dash' and agent.events[-1][1] == 'template: rainbow_dash'
+qwen.Agent.principles, qwen.Agent.templates, agent.template, agent.memory['note'] = False, (), None, None
 assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': False}   # real-time play stays fast
 
 # objects(): a falling block gets its speed, a still player none; the developer reads it grouped by color

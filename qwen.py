@@ -936,6 +936,16 @@ class Agent(AutoPilot):
         found = re.search(r'Done:\s*(.*)', reply)
         return {'done': [int(n) for n in re.findall(r'\d+', found.group(1))] if found else []}
 
+    def pick_template(self, obs, view):
+        listed = '\n'.join(f"{i}. {t['game']} ({t['genre']}): {t['description'][:200]} Controls: {t['controls'][:120]}"
+                           for i, t in enumerate(self.templates, 1))
+        reply = self.ask(obs, 'analyst', 'pick template', 'You compare browser games.',
+                         f"Games played before:\n{listed}\nWhich of them plays most like this game: the same kind of "
+                         'goal and controls? Reply with its number only, or 0 if none is close.', 10,
+                         lead=self.brief(obs) + f"Game note:\n{self.note_text(view)}\n")
+        number = re.search(r'\d+', reply)
+        return self.templates[int(number.group()) - 1] if number and 0 < int(number.group()) <= len(self.templates) else None
+
     def analyse(self, obs, task, view):
         width, height = obs.info['width'], obs.info['height']
         if task == 'note':

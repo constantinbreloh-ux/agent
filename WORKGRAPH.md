@@ -242,9 +242,10 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    turn after 1-3 actions, select before an action, read numbers, spend, attack with advantage) and puzzle (test move,
    a move must change the board, lock in the easy parts, keep moving, undo in a dead end), chosen by the note's Type
    (hidden games come without genre), switched by Agent.principles (off in real play until measured). Phase C in
-   learn.py: on val, ROUNDS 2 x ARMS none / templates / principles, 2 min each; the templates arm gives the writer the
-   code (and the player the playbook) of the train game of the same genre, code first, then most gain over attempt 1
-   (captain_katamov: no Strategy template, petty got none). Tie in B now goes to the later attempt. Not yet run.
+   learn.py: on val, ROUNDS 2 x ARMS none / templates / principles, 2 min each. Templates arm (user: chosen in the
+   run, not fixed beforehand): the agent gets all 11 train templates and, once the analyst's first note is written,
+   one call picks the game that plays most like this one (number, or 0 = none fits); the writer then gets its code,
+   the player its playbook. Row 'template' = the pick. Tie in B now goes to the later attempt. Not yet run.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
