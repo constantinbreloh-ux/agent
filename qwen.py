@@ -309,14 +309,19 @@ def board_of(reply):
 
 
 COACH = 'You coach the player of a browser game between short attempts. Plain text, no code.'
-SLOW = ('This game waits for your input: there is time to think, but keep it short: at most 5 sentences on the screen '
-        f'(numbers, whose turn, what each choice leads to), then decide. Play one move of at most {TURN_MOVES} inputs and look at '
+SLOW = ('This game waits for your input. Think only about the next single move, not the whole solution, and stop '
+        'thinking as soon as you know it: your plan lives in your world model. If you need more thought, think in short '
+        'rounds: write what you found into your world model and play ACTION: wait 100; you are asked again at once and '
+        'can go on. Then write at most 5 sentences on the screen '
+        f'(numbers, whose turn, what each choice leads to), and decide. Play one move of at most {TURN_MOVES} inputs and look at '
         'its result before the next: each input a short press of about 100 ms, then a pause of about 250 ms, since many '
         'games ignore input while a move still plays. Name what each click should hit '
         'after its coordinates, e.g. click 700 505 Send army button: a helper then places it exactly.\n')
 # v7: 1500 cut 22 of 60 thoughts; v16 at 2200: glitched cut 18 of 43, losing 138 of its 240 s: a cut thought costs
 # its whole time and is thrown away, so cap it low and let the no-thinking reply come sooner (~7 s at most)
 SLOW_THINK_TOKENS = 1200
+THINK_CUTS = 2   # v19: glitched cut 13 of 17 thoughts (125 s lost): after this many cut in a row, the game plays without
+                 # thinking (a cut thought costs ~10 s and is thrown away)
 # lmgame-Bench (arXiv 2505.15146): the board as text helped grid puzzles most; here the player reads it itself
 BOARD = ('Before deciding, write the board as you see it now: a line "Board:", then one line per row, cells separated '
          'by spaces, _ for an empty cell. Compare it with the board you wrote before your last move: did that move do '
@@ -778,8 +783,13 @@ class Agent(AutoPilot):
         if view.get('slow'):   # D1: petty_kingdoms, glitched_15 never thought and spammed one click 30 times
             text += SLOW + WORLD
             out = 300 + WORLD_TOKENS
-            reply = self.ask(obs, 'player', event, player_prompt(slow=True), text + 'Your reply:', out + SLOW_THINK_TOKENS,
-                             (), lead=self.context(obs, view), think=True)
+            reply = '' if self.cut_thoughts >= THINK_CUTS else self.ask(
+                obs, 'player', event, player_prompt(slow=True), text + 'Your reply:', out + SLOW_THINK_TOKENS, (),
+                lead=self.context(obs, view), think=True)
+            if self.cut_thoughts < THINK_CUTS:
+                self.cut_thoughts = 0 if reply.strip() else self.cut_thoughts + 1
+                if self.cut_thoughts == THINK_CUTS:
+                    self.events.append((obs.elapsed_s, f'{THINK_CUTS} thoughts in a row cut at max_tokens: no more thinking this game'))
             if not reply.strip():   # thought until max_tokens: play without thinking rather than not at all
                 reply = self.ask(obs, 'player', event + ' (no thinking)', player_prompt(slow=True), text + 'Your reply:', out,
                                  (), lead=self.context(obs, view))

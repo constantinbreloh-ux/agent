@@ -304,7 +304,13 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    little; C (Python REPL player) only if A, B, D, E do not lift the puzzles. F (delete Layers, Constraints) pending.
    A as built: slow games only; WORLD asks for five lines (World model, Goal, Action model, Open questions, Plan) after
    the thoughts, world_of() keeps them in memory['world'], context() hands them back next move; kept over a game over,
-   cleared on a round end; +WORLD_TOKENS = 200 output tokens. Not yet run.
+   cleared on a round end; +WORLD_TOKENS = 200 output tokens. Run in v19 (F41).
+14. [built, not run; user after F41: 1 and 2, plus short thinking rounds] Shorter thinking. SLOW now says: think only
+   about the next single move, not the whole solution, stop once it is known (the plan lives in the world model); for
+   more thought, think in short rounds: write the finding into the world model and play ACTION: wait 100, asked again
+   at once. A wait is exempt from the repeat ban. THINK_CUTS = 2: after two slow thoughts in a row cut at max_tokens
+   the game plays without thinking (the no-thinking reply was already the fallback per call). Mode hysteresis for
+   captain (item 3 of that list) not chosen.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

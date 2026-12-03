@@ -652,6 +652,7 @@ class Agent:
         self.contacts, self.confirmed = deque(maxlen=200), {}   # E2: (time, color bin) touching self; bin -> kind
         self.track_mem['confirmed'] = self.confirmed
         self.c2_moves, self.c2_open = 0, None  # C2 check in qwen.refine: move count, (arm, preview) awaiting its answer
+        self.cut_thoughts = 0                 # qwen.think: slow thoughts cut at max_tokens in a row (THINK_CUTS)
         self.restart_t, self.restart_delays = None, []
         self.over_times = []                  # when attempts ended
         self.stops = []                       # (game time, status, reason) whenever a controller stopped
@@ -1375,7 +1376,8 @@ class Agent:
         action = Action(decision['tool'], decision.get('params') or {})
         if action.tool == 'sequence' and self._thinking():
             self._cap_moves(t, action)
-        if self._thinking() and self._repeat(decision, action, t, image):
+        # a wait is no move: the slow player waits to think on in short rounds (qwen.SLOW), so it is never refused
+        if self._thinking() and action.tool not in ('wait', 'skip') and self._repeat(decision, action, t, image):
             return None
         if action.tool == 'sequence' and (self.facts or {}).get('step_gap'):
             steps = action.params.get('steps') or []

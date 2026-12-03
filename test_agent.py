@@ -514,6 +514,8 @@ assert all(agent._apply(spot(x), 8.0 + i, gray) is not None for i, x in enumerat
 assert agent._apply(spot(15), 12.0, gray) is None and agent.stats['dead clicks refused'] == 1
 assert agent.wake.startswith('clicks on ') and 'here changed nothing 3 times' in agent.wake, agent.wake
 assert agent._apply(spot(15), 13.0, white) is not None   # white was never clicked
+wait = {'tool': 'wait', 'params': {'duration_ms': 100}}   # short thinking rounds: a wait again is never refused
+assert agent._apply(dict(wait), 14.0, white) is not None and agent._apply(dict(wait), 14.2, white) is not None
 print('block B ok')
 
 # 8l. The metric switches only after 2 failed tests in a row, only if its number did not move the predicted way
@@ -928,9 +930,11 @@ print('parse ok')
 # 14. Qwen's requests to the SGLang server, against a fake one: roles, priorities, images, the log, Jeff.
 class FakeServer(http.server.BaseHTTPRequestHandler):
     reply = '{"tool":"click","params":{"x":0,"y":999}}'
+    cut = False
     def do_POST(self):
         FakeServer.body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-        out = json.dumps({'choices': [{'message': {'content': FakeServer.reply}}], 'usage': {'completion_tokens': 20, 'prompt_tokens': 700}}).encode()
+        cut = FakeServer.cut and FakeServer.body.get('chat_template_kwargs', {}).get('enable_thinking')   # thought until max_tokens
+        out = json.dumps({'choices': [{'message': {'content': '' if cut else FakeServer.reply}}], 'usage': {'completion_tokens': 20, 'prompt_tokens': 700}}).encode()
         self.send_response(200), self.end_headers(), self.wfile.write(out)
     def log_message(self, *args): pass
 
@@ -1078,7 +1082,7 @@ agent.think(o, 'ready', agent._view(5.0))
 assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and FakeServer.body['max_tokens'] == 300 + qwen.WORLD_TOKENS + qwen.SLOW_THINK_TOKENS == 1700
 assert 'waits for your input' in FakeServer.body['messages'][0]['content'] and 'never only wait' not in FakeServer.body['messages'][0]['content']
 asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
-assert 'there is time to think' in asked and 'Playbook from earlier attempts at this game:\nRecruit first' in asked, asked
+assert 'next single move' in asked and 'Playbook from earlier attempts at this game:\nRecruit first' in asked, asked
 # D2: between attempts at a slow game the developer writes the playbook, not a controller
 FakeServer.reply = '1. Click Start game.\n2. Recruit in your home region.'
 assert agent.develop(o, [o.image] * 5, [{**attempt, 'playbook': 'old plan'}]) == FakeServer.reply
@@ -1155,6 +1159,17 @@ assert 'World model' not in decision['updates']['log'], decision['updates']['log
 assert FakeServer.body['max_tokens'] == 300 + qwen.WORLD_TOKENS + qwen.SLOW_THINK_TOKENS
 agent._update(decision['updates'], 5.0)
 assert agent.memory['world'].startswith('World model: a 4x4')
+# shorter thinking: the prompt asks for the next move only, in short rounds; 2 thoughts cut in a row end thinking
+agent.memory['mode'] = 'turn-based'
+assert 'next single move' in qwen.SLOW and 'ACTION: wait 100' in qwen.SLOW
+FakeServer.cut, agent.cut_thoughts = True, 0
+for _ in range(qwen.THINK_CUTS):
+    assert agent.think(o, 'ready', agent._view(5.0))['tool'] == 'click'   # the no-thinking reply plays
+assert agent.cut_thoughts == qwen.THINK_CUTS, agent.cut_thoughts
+assert any('no more thinking this game' in e for e in texts(agent)), texts(agent)[-3:]
+agent.think(o, 'ready', agent._view(5.0))
+assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': False}   # thinking not even tried
+FakeServer.cut, agent.cut_thoughts = False, 0
 agent.memory['world'], agent.memory['mode'] = None, None
 # the agent picks the template in the run, from the brief and its note
 qwen.Agent.templates = [{'game': 'boing_kat', 'genre': 'Platformer', 'description': 'Jump.', 'controls': 'Space'},
