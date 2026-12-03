@@ -616,7 +616,8 @@ class Agent:
         self.future = None                  # shortcut: calls still running from the last game delay this one
         self.jobs = []                      # background calls: {key, role, scene, future, ...}
         self.memory = {'note': None, 'fixes': [], 'probes': [], 'lessons': [], 'progress': [], 'log': [],
-                       'display_box': None, 'signals': 'nothing yet', 'board': None, 'clicks': []}
+                       'display_box': None, 'signals': 'nothing yet', 'board': None, 'clicks': [],
+                       'world': None}   # A: the slow player's world model, carried from move to move
         self.library = []
         self.last_frames = deque(maxlen=12)   # (game time, jpeg), one a second
         self.attempts = []                    # durations of ended attempts
@@ -695,7 +696,7 @@ class Agent:
                 'frames': [jpeg for _, jpeg in self.last_frames],
                 'plan': [dict(g) for g in m['plan']], 'mode': m['mode'],
                 'metric': self.metric(), 'constraints': list(m['constraints']), 'prefer': self.prefer,
-                'board': m['board'], 'clicks': list(m['clicks']),
+                'board': m['board'], 'clicks': list(m['clicks']), 'world': m['world'],
                 'slow': self.slow(), 'playbook': self.playbook, 'template': self.template,
                 'principles': self.principles, **extra}
 
@@ -1036,6 +1037,8 @@ class Agent:
         self._state(t, updates.get('state'), 'player')
         if updates.get('board'):
             m['board'] = updates['board']
+        if updates.get('world'):
+            m['world'] = updates['world']
         if updates.get('note_fix'):
             m['fixes'].append(updates['note_fix'])
             if updates.get('display_box'):
@@ -1950,6 +1953,8 @@ class Agent:
         self._fail_trial(t, 'the round ended' if source == 'round end' else 'the run ended', alive=ended,
                          judge=source != 'round end')   # a round that simply ended judges no one
         self.attempts.append(ended)
+        if source == 'round end':   # A: a new level may work otherwise (the ARC-AGI-3 winner clears it there too)
+            self.memory['world'] = None   # shortcut: kept over a game over, since the same level starts again
         if source != 'round end':
             self.deaths.append(ended)
             # v10/v11: E2 learned only on _bump(game_over), which the pixel path (a play screen giving way) skipped

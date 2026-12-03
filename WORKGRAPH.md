@@ -288,12 +288,15 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    changed|nothing changed", last 8) to the player and as events to the developer. Test run: phase B, 4 games
    (petty_kingdoms, glitched_15, terraform, captain_katamov = val, slight leak), 3 min, 1 attempt, PRINCIPLES on.
    Reset learn.py (GAMES None, ATTEMPTS 4, B 1 min, PRINCIPLES off) before a full run.
-13. [D, E built; A after v17; user: "wie du vorgeschlagen hast"] From F38: A world-model block for the slow player
+13. [A, D, E built; after v18 the user chose A only of: thinking fallback, A, delete Layers+Constraints, variants off] From F38: A world-model block for the slow player
    (World/Goal/Action model, Open questions, Plan; carried, cleared on a new level), after v17's evidence on Board:.
    D dead colors: in a thinking game a click on a color (KIND_BIN under the spot) that changed nothing DEAD_AFTER = 3
    times and never anything on this screen is refused, the player hears the color, not the move. E: BOARD says an edge
    strip or bar that changes every move is a timer, not the board. B (static segmentation as text) if Board: helps
    little; C (Python REPL player) only if A, B, D, E do not lift the puzzles. F (delete Layers, Constraints) pending.
+   A as built: slow games only; WORLD asks for five lines (World model, Goal, Action model, Open questions, Plan) after
+   the thoughts, world_of() keeps them in memory['world'], context() hands them back next move; kept over a game over,
+   cleared on a round end; +WORLD_TOKENS = 200 output tokens. Not yet run.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

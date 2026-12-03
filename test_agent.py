@@ -499,6 +499,14 @@ assert agent.memory['clicks'] == ['Start game at 500 400: nothing changed'], age
 assert agent._apply(dict(click), 6.0, white) is not None and agent.memory['clicks'] == ['Start game at 500 400: nothing changed']
 agent._apply({'tool': 'sequence', 'params': {'steps': [move, pause]}}, 7.0, gray)
 assert agent.memory['clicks'][-1] == 'Start game at 500 400: the screen changed', agent.memory['clicks']
+# A: the world model survives a game over (the same level again) and is cleared when a round ends (a new level)
+agent.memory['world'] = 'Goal: sort'
+agent._end_attempt(7.5, 'dead', 'state')
+assert agent.memory['world'] == 'Goal: sort'
+agent.over_seen = False
+agent._end_attempt(7.6, 'level done', 'round end')
+assert agent.memory['world'] is None
+agent.over_seen, agent.queue = False, []
 # D: three clicks on gray at other spots that changed nothing make gray dead on this screen; another color still plays
 agent.last_move, agent.dead, agent.wake = None, {}, None
 spot = lambda x: {'tool': 'click', 'params': {'x': x, 'y': 20}}
@@ -1067,7 +1075,7 @@ assert agent.slow()
 qwen.Agent.playbook = 'Recruit first, then attack the weakest neighbour.'
 FakeServer.reply = '{"tool":"click","params":{"x":0,"y":999}}'
 agent.think(o, 'ready', agent._view(5.0))
-assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and FakeServer.body['max_tokens'] == 300 + qwen.SLOW_THINK_TOKENS == 1500
+assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and FakeServer.body['max_tokens'] == 300 + qwen.WORLD_TOKENS + qwen.SLOW_THINK_TOKENS == 1700
 assert 'waits for your input' in FakeServer.body['messages'][0]['content'] and 'never only wait' not in FakeServer.body['messages'][0]['content']
 asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
 assert 'there is time to think' in asked and 'Playbook from earlier attempts at this game:\nRecruit first' in asked, asked
@@ -1133,6 +1141,21 @@ assert decision['updates']['board'] == '1 2\n_ 3' and decision['tool'] == 'click
 assert 'write the board as you see it now' in asked and 'Board you wrote before your last move:\n1 2\n3 _' in asked, asked
 assert 'Named clicks measured this game' in asked and 'Start at 500 400' in asked
 agent.memory['board'], agent.memory['clicks'] = None, []
+# A: a slow player writes a world model; it comes back next move, stays out of the reply log, a round end clears it
+assert qwen.world_of('World model: tiles slide\nGoal: sort 1-15\nPlan: click 8\nACTION: click 1 1') == \
+    'World model: tiles slide\nGoal: sort 1-15\nPlan: click 8' and qwen.world_of('ACTION: click 1 1') is None
+agent.memory['mode'], agent.memory['world'] = 'turn-based', 'World model: tiles slide'
+FakeServer.reply = ('World model: a 4x4 sliding puzzle\nAction model: a click on a tile next to the hole slides it\n'
+                    'Progress: 1\nState: playing\n{"tool":"click","params":{"x":0,"y":999}}')
+decision = agent.think(o, 'ready', agent._view(5.0))
+asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
+assert 'write your world model' in asked and 'Your world model from your last move:\nWorld model: tiles slide' in asked, asked
+assert decision['updates']['world'] == 'World model: a 4x4 sliding puzzle\nAction model: a click on a tile next to the hole slides it'
+assert 'World model' not in decision['updates']['log'], decision['updates']['log']
+assert FakeServer.body['max_tokens'] == 300 + qwen.WORLD_TOKENS + qwen.SLOW_THINK_TOKENS
+agent._update(decision['updates'], 5.0)
+assert agent.memory['world'].startswith('World model: a 4x4')
+agent.memory['world'], agent.memory['mode'] = None, None
 # the agent picks the template in the run, from the brief and its note
 qwen.Agent.templates = [{'game': 'boing_kat', 'genre': 'Platformer', 'description': 'Jump.', 'controls': 'Space'},
                         {'game': 'rainbow_dash', 'genre': 'Racing', 'description': 'Race.', 'controls': 'arrows'}]

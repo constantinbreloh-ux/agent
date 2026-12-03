@@ -287,6 +287,13 @@ def principles(note):
     return PRINCIPLES.get(kind_of(note))
 
 
+def world_of(reply):
+    """A: the world model lines of a reply (the first line for each label), or None."""
+    lines = [m.group(0).strip()[:200] for label in WORLD_LABELS
+             for m in [re.search(rf'^\s*{label}:\s*\S.*$', reply, re.M)] if m]
+    return '\n'.join(lines) or None
+
+
 def board_of(reply):
     """The rows after a 'Board:' line, up to the next labelled line or a blank one."""
     lines = reply.splitlines()
@@ -315,6 +322,13 @@ BOARD = ('Before deciding, write the board as you see it now: a line "Board:", t
          'by spaces, _ for an empty cell. Compare it with the board you wrote before your last move: did that move do '
          'what you meant? A strip of small blocks or a bar along an edge that changes every move is a timer or move '
          'counter, not part of the board: leave it out and never click through it.\n')   # E: from the ARC-AGI-3 winner's prompt
+# A (ARC-AGI-3 milestone 1 winner, F38): a world model the player rewrites each move and gets back on the next
+WORLD_LABELS = ('World model', 'Goal', 'Action model', 'Open questions', 'Plan')
+WORLD = ('Then, before the action, write your world model: copy the one from your last move and revise what the screen '
+         'now contradicts, one short line each:\nWorld model: <what is on the screen and how it works>\n'
+         'Goal: <what wins or scores>\nAction model: <what each input you tried did, and what did nothing>\n'
+         'Open questions: <what you do not know yet, and the move that would tell>\nPlan: <the next 1-3 moves>\n')
+WORLD_TOKENS = 200   # the five lines, on top of the 300 a reply gets
 DEVELOP_THINK_TOKENS = 10500   # run B: 2500 (+1500 code) ran out mid-thought in 36 of 39 calls; offline, time is cheap
 
 MISSING_ASK = '''
@@ -723,6 +737,7 @@ class Agent(AutoPilot):
                    'sequences; write a controller only if you clearly need one.\n' if view.get('prefer') == 'player' else '')
                 + (f"Playbook from earlier attempts at this game:\n{view['playbook']}\n" if view.get('playbook') else '')
                 + (f"Board you wrote before your last move:\n{view['board']}\n" if view.get('board') else '')
+                + (f"Your world model from your last move:\n{view['world']}\n" if view.get('world') else '')
                 + ('Named clicks measured this game, x y on the 0-999 grid (did the screen answer?):\n'
                    + '\n'.join(view['clicks']) + '\n' if view.get('clicks') else '')
                 + (principles(view['note']) + '\n' if view.get('principles') and principles(view['note']) else '')
@@ -761,11 +776,12 @@ class Agent(AutoPilot):
         if kind_of(view['note']) == 'puzzle':
             text += BOARD
         if view.get('slow'):   # D1: petty_kingdoms, glitched_15 never thought and spammed one click 30 times
-            text += SLOW
-            reply = self.ask(obs, 'player', event, player_prompt(slow=True), text + 'Your reply:', 300 + SLOW_THINK_TOKENS,
+            text += SLOW + WORLD
+            out = 300 + WORLD_TOKENS
+            reply = self.ask(obs, 'player', event, player_prompt(slow=True), text + 'Your reply:', out + SLOW_THINK_TOKENS,
                              (), lead=self.context(obs, view), think=True)
             if not reply.strip():   # thought until max_tokens: play without thinking rather than not at all
-                reply = self.ask(obs, 'player', event + ' (no thinking)', player_prompt(slow=True), text + 'Your reply:', 300,
+                reply = self.ask(obs, 'player', event + ' (no thinking)', player_prompt(slow=True), text + 'Your reply:', out,
                                  (), lead=self.context(obs, view))
         else:
             reply = self.ask(obs, 'player', event, player_prompt(), text + 'Your reply:', 300, (),
@@ -784,10 +800,12 @@ class Agent(AutoPilot):
         decision['updates'] = {
             'state': state_of(reply),
             'log': f'[{event[:60]}] ' + ' '.join(' '.join(line for line in reply.splitlines()   # these are kept apart
-                                                          if not re.match(r'\s*(Progress|State|Note):', line)).split())[:200],
+                                                          if not re.match(r'\s*(Progress|State|Note|' + '|'.join(WORLD_LABELS)
+                                                                          + r'):', line)).split())[:200],
             'progress': progress and (progress.group(1).strip()[:40], first_number(progress.group(1))),
             'note_fix': fix and fix.group(1).strip()[:200],
             'board': board_of(reply),
+            'world': view.get('slow') and world_of(reply),
             'display_box': fix and display_box(fix.group(0)),
         }
         return decision
