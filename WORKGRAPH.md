@@ -177,6 +177,21 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
       (replies 5-15 s, some cut at the token limit), End turn clicked 0 times in the 2 attempts on the map, the
       Recruit button looked for at 4 different spots, locate found no 'Send army button'.
 
+- F38 ARC-AGI-3 Milestone #1 winner, Tufa Labs "The Duck" (arcprize.org/blog/arc-prize-2026-milestone-1; code read from
+  Kaggle dataset jeroencottaar/taaf-kaggle-source-share): Qwen3.6-27B FP8, thinking on, temperature 0.6, context 32k.
+  One tool only, `python`, fresh each call (30 s limit, output capped at 1024 tokens), many calls per turn. The game
+  state is given as variables: current_frame (.ascii, .segmentation = 4-connected same-color objects with a
+  shape hash, boundary, children, adjacency), previous_frame, history, transitions, last_action_result
+  (board_changed, level_completed, game_over), valid_actions; action([...]) runs real moves from inside the code
+  (batches, loops, BFS). Plus the grid image (4x upscale). Each turn the model rewrites a world model (World/Goal/
+  Action model, Recent findings, Open questions, Plan, Cross-level notes), carried to the next turn; all but
+  Cross-level notes are cleared on a new level. Old messages are evicted, system prompt and recent turns kept.
+  Prompt: HUD/timer bars are not puzzle pieces; once the action effects are known, stop probing and search (BFS).
+  "Hand-crafted tools actually hurt the model" (no details given). 2nd (Reki, Gemma-4-31B, JSON actions): 1-4
+  actions a turn, reflection memory every ~10 steps, a click heuristic for small rare-colored button shapes, a
+  "dead signature" rule (stop clicking an object type that never changed anything this level). 3rd: the best run
+  turned all extra machinery off. Caveat: ARC-AGI-3 is turn-based on a 64x64 grid; most of our games run in real time.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
