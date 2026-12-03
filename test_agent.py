@@ -474,18 +474,31 @@ assert not agent.verdicts['REPLACE when rising'] and agent.writing is None, agen
 autopilot.CHECK_S = 10
 print('block A ok')
 
-# 8k. Block B: in a game that waits for input a sequence keeps at most 5 moves and the pause after the last;
-#     in real time it stays whole.
+# 8k. Block B: in a game that waits for input a sequence keeps at most 3 moves and the pause after the last;
+#     in real time it stays whole, unless the note calls it a puzzle or strategy game (v16 glitched: read real-time).
 move, pause = {'keys': ['ArrowRight'], 'duration_ms': 100}, {'keys': [], 'duration_ms': 250}
+gray, white = Image.new('RGB', (64, 48), (90, 90, 90)), Image.new('RGB', (64, 48), (250, 250, 250))
 agent = Agent()
 agent.step(obs(0.0), [])
 agent.memory['mode'] = 'turn-based'
 long = {'tool': 'sequence', 'params': {'steps': [move, pause] * 8}}
-cut = agent._apply(long, 1.0, None)
-assert len(cut.params['steps']) == 10 and cut.params['steps'][-1] == pause, cut.params['steps']
-assert 'sequence cut to 5 moves: the game waits for input' in texts(agent), texts(agent)
-agent.memory['mode'] = 'real-time'
-assert len(agent._apply({'tool': 'sequence', 'params': {'steps': [move, pause] * 8}}, 2.0, None).params['steps']) == 16
+cut = agent._apply(long, 1.0, gray)
+assert len(cut.params['steps']) == 6 and cut.params['steps'][-1] == pause, cut.params['steps']
+assert 'sequence cut to 3 moves: the game waits for input' in texts(agent), texts(agent)
+agent.memory['mode'], agent.last_move = 'real-time', None
+assert len(agent._apply({'tool': 'sequence', 'params': {'steps': [move, pause] * 8}}, 2.0, gray).params['steps']) == 16
+agent.memory['note'] = 'Type: puzzle'
+assert len(agent._apply({'tool': 'sequence', 'params': {'steps': [move, pause] * 8}}, 3.0, gray).params['steps']) == 6
+# the same move again on an unchanged screen is refused, the player hears it without the move; after a change it runs
+click = {'tool': 'sequence', 'params': {'steps': [{'buttons': ['left'], 'x': 300, 'y': 200, 'duration_ms': 100}, pause]},
+         'named': [('Start game', 500, 400)]}
+assert agent._apply(dict(click), 4.0, gray) is not None
+assert agent._apply(dict(click), 5.0, gray) is None and agent.stats['repeats refused'] == 1
+assert agent.wake.startswith('your last input changed nothing') and 'Start game' not in agent.wake
+assert agent.memory['clicks'] == ['Start game at 500 400: nothing changed'], agent.memory['clicks']
+assert agent._apply(dict(click), 6.0, white) is not None and agent.memory['clicks'] == ['Start game at 500 400: nothing changed']
+agent._apply({'tool': 'sequence', 'params': {'steps': [move, pause]}}, 7.0, gray)
+assert agent.memory['clicks'][-1] == 'Start game at 500 400: the screen changed', agent.memory['clicks']
 print('block B ok')
 
 # 8l. The metric switches only after 2 failed tests in a row, only if its number did not move the predicted way
@@ -1047,7 +1060,7 @@ assert agent.slow()
 qwen.Agent.playbook = 'Recruit first, then attack the weakest neighbour.'
 FakeServer.reply = '{"tool":"click","params":{"x":0,"y":999}}'
 agent.think(o, 'ready', agent._view(5.0))
-assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and FakeServer.body['max_tokens'] == 2500
+assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and FakeServer.body['max_tokens'] == 300 + qwen.SLOW_THINK_TOKENS == 1500
 assert 'waits for your input' in FakeServer.body['messages'][0]['content'] and 'never only wait' not in FakeServer.body['messages'][0]['content']
 asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
 assert 'there is time to think' in asked and 'Playbook from earlier attempts at this game:\nRecruit first' in asked, asked
@@ -1101,6 +1114,18 @@ FakeServer.reply = '```python\ndef control(frame, mem):\n    return None\n```'
 agent.write(o, 'jump on the platforms', agent._view(5.0))
 asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
 assert 'similar game (boing_kat)' in asked and 'def control(frame, mem)' in asked, asked
+# lmgame-Bench: in a puzzle the player writes the board and sees the one from its last move, and the measured clicks
+assert qwen.kind_of('Type: sliding puzzle') == 'puzzle' and qwen.kind_of('Type: shooter') is None
+assert qwen.board_of('Board: 1 2\n3 _\nProgress: 4\nACTION: click 1 1') == '1 2\n3 _'
+assert qwen.board_of('Board:\n1 2 3\n4 _ 5\n\nACTION: x') == '1 2 3\n4 _ 5' and qwen.board_of('Progress: 1') is None
+agent.memory['note'], agent.memory['board'], agent.memory['clicks'] = 'Type: puzzle', '1 2\n3 _', ['Start at 500 400: the screen changed']
+FakeServer.reply = 'Board:\n1 2\n_ 3\nProgress: 1\nState: playing\n{"tool":"click","params":{"x":0,"y":999}}'
+decision = agent.think(o, 'ready', agent._view(5.0))
+asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
+assert decision['updates']['board'] == '1 2\n_ 3' and decision['tool'] == 'click', decision
+assert 'write the board as you see it now' in asked and 'Board you wrote before your last move:\n1 2\n3 _' in asked, asked
+assert 'Named clicks measured this game' in asked and 'Start at 500 400' in asked
+agent.memory['board'], agent.memory['clicks'] = None, []
 # the agent picks the template in the run, from the brief and its note
 qwen.Agent.templates = [{'game': 'boing_kat', 'genre': 'Platformer', 'description': 'Jump.', 'controls': 'Space'},
                         {'game': 'rainbow_dash', 'genre': 'Racing', 'description': 'Race.', 'controls': 'arrows'}]
@@ -1302,6 +1327,10 @@ plain.queue = []
 plain._obs.info = {'controls': 'Hover a spot and press Q, W, E or R to build. Arrow keys scroll.'}
 plain._self_test(50.0)
 assert not plain.queue   # no key that moves the player
+plain._obs.info, plain.self_tests, plain.memory['note'] = {'controls': 'Arrow keys move.'}, 0, 'Type: puzzle'
+plain._self_test(60.0)
+assert not plain.queue   # in a puzzle the keys are moves (v16 glitched: arrows slid rows)
+plain.memory['note'] = None
 del plain._menu_now
 # S1: the moving keys of the real briefs (dodge, boing, asteroid_capitalist, cavebots, blarglike)
 assert autopilot.move_keys('Use the left and right arrow keys to move the player.') == ['ArrowLeft', 'ArrowRight']

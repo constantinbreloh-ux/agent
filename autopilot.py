@@ -48,6 +48,8 @@ SCENE_COOLDOWN_S = 1       # frames are kept meanwhile, so a quick return still 
 SCENE_MATCH = 12           # mean abs difference of 16x16 gray thumbnails under which two screens are one scene
 NOVEL_SIZE = 64            # new screen content: 64x64 gray previews, measured on the 8 videos of runs 10 and 11
 NOVEL_PIXEL = 20           # a preview pixel changed if its gray value moved more than this
+C2_CHANGED = 0.005         # a move counts as answered if this share of the preview changed by > NOVEL_PIXEL
+CLICKS_KEPT = 8            # Z4: the latest measured named clicks the player and the developer see
 NOVEL_SHARE = 0.005        # new if at least this share of pixels differs from every screen of the window
 NOVEL_WINDOW_S = 30        # new against the screens of the last this many seconds, not the whole game
 DISPLAY_DIFF = 6           # mean abs change in the progress display box that counts as the display changing
@@ -85,8 +87,8 @@ RESTART_WAIT_S = 3         # a replayed restart gets this long to leave the star
 MODE_WINDOW = 30           # idle seconds the mode is judged on, kept rolling: a game may wait at its start
 MODE_MIN = 5               # idle seconds needed before the mode is named at all
 MODE_STILL = 0.2           # turn-based if the screen changed in fewer than this share of idle seconds
-TURN_MOVES = 5             # in a game that waits for input, at most this many moves per sequence: a wrong
-                           # move there is often for good, so look again after a few
+TURN_MOVES = 3             # in a game that waits for input, at most this many moves per sequence: a wrong
+                           # move there is often for good, so look again after a few (v16 glitched: 8 blind clicks)
 START_MATCH = 0.03         # the start screen shows again if fewer than this share of preview pixels differ
 START_LEFT = 0.10          # ... once the screen had differed from it by more than this share, so a menu that is a
                            # small overlay on the play field does not read as game over during play
@@ -487,6 +489,14 @@ def resource_of(lesson):
     return None
 
 
+def signature(action):
+    """The inputs of an action, positions to 30 px: two tries at one spot are the same move."""
+    steps = action.params.get('steps') or [] if action.tool == 'sequence' else [action.params]
+    return action.tool, tuple((tuple(s.get('keys') or ()), tuple(s.get('buttons') or ()), s.get('key'),
+                               round((s.get('x') or 0) / 30), round((s.get('y') or 0) / 30))
+                              for s in steps if action.tool != 'sequence' or s.get('keys') or s.get('buttons'))
+
+
 def preview(image):
     """The 64x64 gray preview that screen changes are measured on."""
     return np.asarray(image.convert('L').resize((NOVEL_SIZE, NOVEL_SIZE)), np.float32)
@@ -569,6 +579,11 @@ class Agent:
         """A plan helps where the next move needs thought more than speed."""
         return bool(re.search(r'Type:.*(strateg|puzzle|turn|board|card|tactic)', note or '', re.I))
 
+    def _thinking(self):
+        """A game where each move counts: it waits for input, or the note calls it a strategy or puzzle game (v16:
+        glitched_15 read as real-time from its glitch effects, so its moves were neither capped nor kept from the self test)."""
+        return self.slow() or self.wants_plan(self.memory['note'])
+
     def slow(self):
         """D1: a game that waits for input, where thinking beats speed. Turn-based by the screen, or a strategy or
         puzzle note until the screen shows it runs on its own (terraform: a 'puzzle' whose pieces fall)."""
@@ -588,7 +603,7 @@ class Agent:
         self.future = None                  # shortcut: calls still running from the last game delay this one
         self.jobs = []                      # background calls: {key, role, scene, future, ...}
         self.memory = {'note': None, 'fixes': [], 'probes': [], 'lessons': [], 'progress': [], 'log': [],
-                       'display_box': None, 'signals': 'nothing yet'}
+                       'display_box': None, 'signals': 'nothing yet', 'board': None, 'clicks': []}
         self.library = []
         self.last_frames = deque(maxlen=12)   # (game time, jpeg), one a second
         self.attempts = []                    # durations of ended attempts
@@ -614,6 +629,7 @@ class Agent:
         self.track_mem = {'_track': {}, 'kinds': self.kinds}   # objects() every step, shared with controllers
         self.facts = None                     # B1-B6: brief_facts() of this game, read at its first step
         self.template, self.picked = None, False   # phase C: the template the agent picked for this game
+        self.last_move = None                 # Z4: the last player move in a thinking game, to measure and compare
         self.moving, self.held, self.warned_danger = [], set(), False
         self.key_plan = []                    # P2: (from, to, keys) of the input playing, game time
         self.screen_size = None               # R1: the screenshot's size in pixels
@@ -665,6 +681,7 @@ class Agent:
                 'frames': [jpeg for _, jpeg in self.last_frames],
                 'plan': [dict(g) for g in m['plan']], 'mode': m['mode'],
                 'metric': self.metric(), 'constraints': list(m['constraints']), 'prefer': self.prefer,
+                'board': m['board'], 'clicks': list(m['clicks']),
                 'slow': self.slow(), 'playbook': self.playbook, 'template': self.template,
                 'principles': self.principles, **extra}
 
@@ -791,7 +808,7 @@ class Agent:
         the note's Controls line (move_keys), each a few times; objects() then sees which thing followed: steering
         keys by the steering test, others (Space to jump) by key_effects with ACD_QUICK calls."""
         tr = self.track_mem['_track']
-        if (self.self_tests >= SELF_TESTS or self.queue or self.probes or self._menu_now() or self.slow()
+        if (self.self_tests >= SELF_TESTS or self.queue or self.probes or self._menu_now() or self._thinking()
                 or t - max(tr.get('self_t', -1e9), self.self_test_t) < SELF_TEST_S):
             return
         note = re.findall(r'^\s*Controls:\s*(.*)$', self.memory.get('note') or '', re.M)
@@ -1003,6 +1020,8 @@ class Agent:
                     and updates.get('state') in (None, 'playing', 'paused')):   # a menu's number is no play
                 self.entry['readings'].append((seen, number))   # read under this controller: compare by it
         self._state(t, updates.get('state'), 'player')
+        if updates.get('board'):
+            m['board'] = updates['board']
         if updates.get('note_fix'):
             m['fixes'].append(updates['note_fix'])
             if updates.get('display_box'):
@@ -1337,8 +1356,10 @@ class Agent:
         self._stop(t, 'ok', 'replaced by an action')
         self.probes, self.queue = [], []
         action = Action(decision['tool'], decision.get('params') or {})
-        if action.tool == 'sequence' and self.slow():
+        if action.tool == 'sequence' and self._thinking():
             self._cap_moves(t, action)
+        if self._thinking() and self._repeat(decision, action, t, image):
+            return None
         if action.tool == 'sequence' and (self.facts or {}).get('step_gap'):
             steps = action.params.get('steps') or []
             for prev, st in zip(steps, steps[1:]):   # B6: the pause after a press lasts STEP_GAP_MS
@@ -1406,6 +1427,25 @@ class Agent:
         self.stats['menu stuck tries'] += 1
         self.events.append((t, f'menu screen unchanged {t - s["t"]:.0f} s despite input: trying {other.tool} {other.params}'))
         return other
+
+    def _repeat(self, decision, action, t, image):
+        """True if this move repeats the last one and the screen did not answer that one: refused. After 'Feedback
+        That Backfires' (arXiv 2610.30205): a "do not repeat" line does not stop a model from repeating a failed move,
+        and quoting the move makes it likelier, so the conductor refuses it and says so without the move (v16 glitched:
+        one 8-click sequence twice). Z4: also records whether the screen answered each named click of the last move."""
+        now, last = preview(image), self.last_move
+        changed = last is not None and (np.abs(now - last['screen']) > NOVEL_PIXEL).mean() >= C2_CHANGED
+        for name, x, y in (last or {}).get('named') or []:
+            line = f"{name} at {x} {y}: {'the screen changed' if changed else 'nothing changed'}"
+            self.memory['clicks'] = (self.memory['clicks'] + [line])[-CLICKS_KEPT:]
+            self.events.append((t, f'click measured: {line}'))
+        if last is not None and not changed and signature(action) == last['sig']:
+            last['named'] = []   # measured once
+            self.stats['repeats refused'] += 1
+            self._wake(t, 'your last input changed nothing on the screen: try another input or another spot')
+            return True
+        self.last_move = {'sig': signature(action), 'screen': now, 'named': decision.get('named') or []}
+        return False
 
     def _cap_moves(self, t, action):
         """Keep the first TURN_MOVES moves (steps that hold a key or button) and the pause right after the last."""

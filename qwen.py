@@ -13,7 +13,7 @@ from collections import Counter
 import numpy as np
 from PIL import Image, ImageDraw
 
-from autopilot import GRID, JEFF_READ, NOVEL_PIXEL, Agent as AutoPilot, preview, to_pixels
+from autopilot import C2_CHANGED, GRID, JEFF_READ, NOVEL_PIXEL, TURN_MOVES, Agent as AutoPilot, preview, to_pixels
 
 SERVER = 'http://localhost:8000/v1/chat/completions'
 
@@ -278,18 +278,42 @@ PRINCIPLES = {
 }
 
 
-def principles(note):
+def kind_of(note):
     kind = re.search(r'Type:.*?(strateg|tactic|turn|board|card|puzzle)', note or '', re.I)
-    return kind and PRINCIPLES['puzzle' if kind.group(1).lower() == 'puzzle' else 'strategy']
+    return kind and ('puzzle' if kind.group(1).lower() == 'puzzle' else 'strategy')
+
+
+def principles(note):
+    return PRINCIPLES.get(kind_of(note))
+
+
+def board_of(reply):
+    """The rows after a 'Board:' line, up to the next labelled line or a blank one."""
+    lines = reply.splitlines()
+    start = next((i for i, line in enumerate(lines) if re.match(r'\s*Board:', line)), None)
+    if start is None:
+        return None
+    rows = [lines[start].split(':', 1)[1].strip()]
+    for line in lines[start + 1:start + 13]:
+        if not line.strip() or re.match(r'\s*([A-Z][A-Za-z ]*:|\{|KEEP|REUSE)', line):
+            break
+        rows.append(line.strip())
+    return '\n'.join(r for r in rows if r)[:300] or None
 
 
 COACH = 'You coach the player of a browser game between short attempts. Plain text, no code.'
-SLOW = ('This game waits for your input: there is time to think, but keep it short: a few sentences on the screen '
-        '(numbers, whose turn, what each choice leads to), then decide. Play one move of at most 5 inputs and look at '
+SLOW = ('This game waits for your input: there is time to think, but keep it short: at most 5 sentences on the screen '
+        f'(numbers, whose turn, what each choice leads to), then decide. Play one move of at most {TURN_MOVES} inputs and look at '
         'its result before the next: each input a short press of about 100 ms, then a pause of about 250 ms, since many '
-        'games ignore input while a move still plays. Do not repeat a move the screen did not answer. Name what each click should hit '
+        'games ignore input while a move still plays. Name what each click should hit '
         'after its coordinates, e.g. click 700 505 Send army button: a helper then places it exactly.\n')
-SLOW_THINK_TOKENS = 2200   # v7: 1500 cut 22 of 60 thoughts; 90% of the rest fit 1380. ~15 s at most, ~3 s median
+# v7: 1500 cut 22 of 60 thoughts; v16 at 2200: glitched cut 18 of 43, losing 138 of its 240 s: a cut thought costs
+# its whole time and is thrown away, so cap it low and let the no-thinking reply come sooner (~7 s at most)
+SLOW_THINK_TOKENS = 1200
+# lmgame-Bench (arXiv 2505.15146): the board as text helped grid puzzles most; here the player reads it itself
+BOARD = ('Before deciding, write the board as you see it now: a line "Board:", then one line per row, cells separated '
+         'by spaces, _ for an empty cell. Compare it with the board you wrote before your last move: did that move do '
+         'what you meant?\n')
 DEVELOP_THINK_TOKENS = 10500   # run B: 2500 (+1500 code) ran out mid-thought in 36 of 39 calls; offline, time is cheap
 
 MISSING_ASK = '''
@@ -307,7 +331,6 @@ x,y on a 0-999 grid over this image (x: left to right, y: top to bottom), e.g. 4
 image, and nothing else.'''
 ZOOM = 0.3          # C2: the crop around a named click, as a share of the screen's width and height (about 2.5x zoom)
 ZOOM_CLICKS = 5     # ... at most this many clicks of one reply are looked up (three calls each, ~0.6 s)
-C2_CHANGED = 0.005  # C2 check: a move counts as answered if this share of a 64x64 gray preview changed by > NOVEL_PIXEL
 
 JEFF = '''You watch a real-time browser game for a teammate who holds an action ready. Look at the screenshot and
 answer with one word, Yes or No: does it show the condition below right now?'''
@@ -698,6 +721,9 @@ class Agent(AutoPilot):
                 + ('Measured: you play this game better yourself than the controllers so far: play with actions and '
                    'sequences; write a controller only if you clearly need one.\n' if view.get('prefer') == 'player' else '')
                 + (f"Playbook from earlier attempts at this game:\n{view['playbook']}\n" if view.get('playbook') else '')
+                + (f"Board you wrote before your last move:\n{view['board']}\n" if view.get('board') else '')
+                + ('Named clicks measured this game, x y on the 0-999 grid (did the screen answer?):\n'
+                   + '\n'.join(view['clicks']) + '\n' if view.get('clicks') else '')
                 + (principles(view['note']) + '\n' if view.get('principles') and principles(view['note']) else '')
                 + (f"Playbook from a similar game ({view['template']['game']}; its positions differ here):\n"
                    f"{view['template']['playbook']}\n" if (view.get('template') or {}).get('playbook') else ''))
@@ -731,6 +757,8 @@ class Agent(AutoPilot):
         # 300, from run 31 (no cap): every reply outside long sequences fit (max 189 tokens); a sequence step costs
         # ~27 tokens, so a cut sequence keeps ~10 steps, the 5 moves + pauses a turn-based game plays (TURN_MOVES).
         # Latency ~0.42 s + 4.4 ms per token: at most ~1.7 s.
+        if kind_of(view['note']) == 'puzzle':
+            text += BOARD
         if view.get('slow'):   # D1: petty_kingdoms, glitched_15 never thought and spammed one click 30 times
             text += SLOW
             reply = self.ask(obs, 'player', event, player_prompt(slow=True), text + 'Your reply:', 300 + SLOW_THINK_TOKENS,
@@ -748,12 +776,17 @@ class Agent(AutoPilot):
         targets = decision.pop('targets', None)
         if targets and view.get('slow'):   # C2: there is time to place each named click exactly
             self.refine(obs, decision['params']['steps'], targets[:ZOOM_CLICKS])
+        if targets and decision.get('tool') == 'sequence':   # Z4: the conductor measures whether each click worked
+            steps, w, h = decision['params']['steps'], obs.info['width'], obs.info['height']
+            decision['named'] = [(name[:40], round(steps[i]['x'] * GRID / w), round(steps[i]['y'] * GRID / h))
+                                 for i, name in targets if 'x' in steps[i]]
         decision['updates'] = {
             'state': state_of(reply),
             'log': f'[{event[:60]}] ' + ' '.join(' '.join(line for line in reply.splitlines()   # these are kept apart
                                                           if not re.match(r'\s*(Progress|State|Note):', line)).split())[:200],
             'progress': progress and (progress.group(1).strip()[:40], first_number(progress.group(1))),
             'note_fix': fix and fix.group(1).strip()[:200],
+            'board': board_of(reply),
             'display_box': fix and display_box(fix.group(0)),
         }
         return decision

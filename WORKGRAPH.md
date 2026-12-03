@@ -246,6 +246,16 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    run, not fixed beforehand): the agent gets all 11 train templates and, once the analyst's first note is written,
    one call picks the game that plays most like this one (number, or 0 = none fits); the writer then gets its code,
    the player its playbook. Row 'template' = the pick. Tie in B now goes to the later attempt. Not yet run.
+12. [built, test run pending] Strategy/puzzle stages 1+2 (from lmgame-Bench 2505.15146, AutoHarness 2603.03329,
+   Vox Deorum 2512.18564, Feedback That Backfires 2610.30205; F37 + v16 glitched: 18/43 thoughts cut, 138 of 240 s
+   lost). Stage 1, active when slow() or the note says puzzle/strategy (_thinking): Z1 thinking 1200 tokens (was 2200),
+   at most 5 sentences; Z2 at most TURN_MOVES = 3 inputs per sequence; Z3 no self-test keys; repeat ban in code (same
+   input signature on an unchanged screen is refused, the player hears that it changed nothing, without the move
+   string; the "do not repeat" prompt line is gone). Stage 2: puzzle notes get BOARD (write the board as text, compare
+   with the board from the last move, memory['board']); Z4 measured named clicks ("Start at 500 400: the screen
+   changed|nothing changed", last 8) to the player and as events to the developer. Test run: phase B, 4 games
+   (petty_kingdoms, glitched_15, terraform, captain_katamov = val, slight leak), 3 min, 1 attempt, PRINCIPLES on.
+   Reset learn.py (GAMES None, ATTEMPTS 4, B 1 min, PRINCIPLES off) before a full run.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

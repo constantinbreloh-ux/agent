@@ -17,10 +17,11 @@ import time
 from collections import Counter
 from pathlib import Path
 
-PHASE = 'C'
-MINUTES = {'A': 2, 'B': 1, 'C': 2}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
-ATTEMPTS = 4
-GAMES = None   # None = all 13 train games (learn/split.json)
+PHASE = 'B'
+MINUTES = {'A': 2, 'B': 3, 'C': 2}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
+ATTEMPTS = 1
+GAMES = ['petty_kingdoms', 'glitched_15', 'terraform', 'captain_katamov']   # test of stages 1+2 (B: 3 min, was 1); None = all train
+PRINCIPLES = True   # phase B: qwen.PRINCIPLES on (strategy: end each turn after 1-3 actions)
 LONGER = {'far_from_ground_control': 2, 'dodge_that_shit': 2}   # F26: their score caps out within 1 min: x2 the time
 ARMS = ('none', 'templates', 'principles')   # phase C
 ROUNDS = 2                                    # phase C: each game x arm this often, to see the spread
@@ -140,7 +141,7 @@ else:
     for name in GAMES or SPLIT['train']:
         attempts, seed, playbook = [], None, None
         for k in range(ATTEMPTS):
-            row, developer, last = play(name, 'train', seed, playbook)
+            row, developer, last = play(name, 'train', seed, playbook, principles=PRINCIPLES)
             results.append({**row, 'attempt': k + 1})
             attempts.append(developer)
             save('learn.json', results)
