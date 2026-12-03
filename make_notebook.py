@@ -26,7 +26,8 @@ notebooks = {
         ('markdown', '# GGA learn: the agent on the jam games, judged by their score readers\n'
                      'Inputs as gga-autopilot, plus alexchilton/gga-open-jam-games-test-set. Built by `make_notebook.py`.'),
         *agent,
-        ('code', 'SPLIT = ' + (here / 'learn/split.json').read_text() + '\n\n' + (here / 'notebook/learn.py').read_text()),
+        ('code', 'SPLIT = ' + (here / 'learn/split.json').read_text() + '\n\nimport json\nTEMPLATES = json.loads('
+                 + repr((here / 'learn/templates.json').read_text()) + ')\n\n' + (here / 'notebook/learn.py').read_text()),
     ],
 }
 for name, cells in notebooks.items():

@@ -499,6 +499,8 @@ def thumb(image):
 class Agent:
     seed = None       # learning runs: controller code started once play first shows (None in real play)
     playbook = None   # learning runs: the developer's text for a game that waits for input (D2; None in real play)
+    template = None   # phase C: the best phase-B attempt of a train game of the same genre (None in real play)
+    principles = False   # phase C: genre principles for strategy and puzzle notes (qwen.PRINCIPLES), until measured
 
     def __init__(self):
         self.pool = ThreadPoolExecutor(1)                        # the player
@@ -658,7 +660,8 @@ class Agent:
                 'frames': [jpeg for _, jpeg in self.last_frames],
                 'plan': [dict(g) for g in m['plan']], 'mode': m['mode'],
                 'metric': self.metric(), 'constraints': list(m['constraints']), 'prefer': self.prefer,
-                'slow': self.slow(), 'playbook': self.playbook, **extra}
+                'slow': self.slow(), 'playbook': self.playbook, 'template': self.template,
+                'principles': self.principles, **extra}
 
     def library_text(self, t):
         lines = []

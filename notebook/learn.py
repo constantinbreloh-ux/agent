@@ -5,6 +5,10 @@
 #   phase B: on train, ATTEMPTS short attempts per game; between them the developer (Qwen, thinking) rewrites the
 #            controller from what each attempt scored, and the next attempt starts it once play shows. The attempt
 #            with the best raw score gives the game's template (templates.json), for phase C to test.
+#   phase C: the gate, on val, paired: each game ROUNDS times in each arm of ARMS, 2 min each: none (the agent as it
+#            is), templates (the best phase-B attempt of a train game of the same genre, TEMPLATES from
+#            learn/templates.json), principles (qwen.PRINCIPLES for strategy and puzzle notes). An arm is kept only
+#            if it beats none on the raw values of most games, per game against the same game's none.
 import dataclasses
 import importlib.util
 import json
@@ -13,11 +17,13 @@ import time
 from collections import Counter
 from pathlib import Path
 
-PHASE = 'B'
-MINUTES = {'A': 2, 'B': 1}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
+PHASE = 'C'
+MINUTES = {'A': 2, 'B': 1, 'C': 2}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
 ATTEMPTS = 4
 GAMES = None   # None = all 13 train games (learn/split.json)
 LONGER = {'far_from_ground_control': 2, 'dodge_that_shit': 2}   # F26: their score caps out within 1 min: x2 the time
+ARMS = ('none', 'templates', 'principles')   # phase C
+ROUNDS = 2                                    # phase C: each game x arm this often, to see the spread
 SHOT_S = 5   # one screenshot every 5 s of an attempt for the developer: 12 a minute, ~400 tokens each
 
 tool = next(Path('/kaggle/input').rglob('tools/extra_games.py'))
@@ -59,10 +65,10 @@ def replies_text(first):
                    for r in Agent.replies[first:])
 
 
-def play(name, part, seed=None, playbook=None):
+def play(name, part, seed=None, playbook=None, template=None, principles=False):
     """One game. Returns its result row, what the developer needs to know about it, and its last observation."""
     began, first = time.time(), len(Agent.replies)
-    Agent.seed, Agent.playbook = seed, playbook
+    Agent.seed, Agent.playbook, Agent.template, Agent.principles = seed, playbook, template, principles
     game = Game(name)
     game.initialize({'minutes': MINUTES * LONGER.get(name, 1)})
     tools, steps, refused, timeline, obs, shots, seen = game.tools(), 0, 0, [], None, [], []
@@ -80,7 +86,8 @@ def play(name, part, seed=None, playbook=None):
         if steps % 150 == 0:
             print(f'memory: {name} step {steps}, notebook RSS {rss_mb()} MB', flush=True)
     game.stop()
-    Agent.seed = Agent.playbook = None
+    Agent.seed = Agent.playbook = Agent.template = None
+    Agent.principles = False
     log.write(f'##### {part} {name}\n' + replies_text(first)
               # run A: 283 failed player calls on captain_katamov left no reply; the events say why
               + '=== events\n' + '\n'.join(f'{t:.1f} s: {e}' for t, e in agent.events if e != 'ready') + '\n\n')
@@ -90,7 +97,8 @@ def play(name, part, seed=None, playbook=None):
                  key=lambda e: agent.runtime(e, end), default=None)   # the controller that played longest
     row = {'phase': PHASE, 'part': part, 'game': name, 'genre': SPLIT['genre'][name], 'trivial': name in SPLIT['trivial'],
            'raw best': game.best_value, 'normalized': game.get_score(), 'seeded': seed is not None,
-           'playbook': playbook is not None, 'slow': agent.slow(), 'steps': steps,
+           'playbook': playbook is not None, 'template': template and template['game'], 'principles': principles,
+           'slow': agent.slow(), 'steps': steps,
            'refused': refused, 'reply failures': sum(e.startswith('your last reply failed') for _, e in agent.events),
            'controllers': len(agent.library), 'controller steps': agent.att_steps['controller'],
            'jeff armed / fired / sensor calls': (agent.stats['jeff armed'], agent.stats['jeff fired'],
@@ -121,6 +129,20 @@ if PHASE == 'A':
         for name in SPLIT[part]:
             results.append(play(name, part)[0])
             save('learn.json', results)
+elif PHASE == 'C':
+    def gain(t):   # code first (the val games run in real time), then how much the developer raised the score
+        raws = [r or 0 for r in t['raw per attempt']]   # shortcut: raw values of different games do not compare
+        return bool(t['code']), max(raws) / max(raws[0], 1)
+    for k in range(ROUNDS):
+        for name in GAMES or SPLIT['val']:
+            same = [t for t in TEMPLATES if t['genre'] == SPLIT['genre'][name]]
+            for arm in ARMS:
+                template = max(same, key=gain) if arm == 'templates' and same else None
+                if arm == 'templates' and not template:
+                    continue   # no train game of this genre: nothing to compare
+                results.append({**play(name, 'val', template=template, principles=arm == 'principles')[0],
+                                'arm': arm, 'round': k + 1})
+                save('learn.json', results)
 else:
     for name in GAMES or SPLIT['train']:
         attempts, seed, playbook = [], None, None
@@ -145,7 +167,8 @@ else:
                 log.flush()
                 print(f'developer for {name} after attempt {k + 1}: {time.time() - began:.0f} s, '
                       f'{"playbook" if slow and playbook else "new controller" if seed else "no controller"}', flush=True)
-        best = max(range(ATTEMPTS), key=lambda i: (attempts[i]['raw'] is not None, attempts[i]['raw'] or 0))
+        # a tie goes to the later attempt: attempt 1 has no developer code yet (v16: petty, sopwith got no template)
+        best = max(range(ATTEMPTS), key=lambda i: (attempts[i]['raw'] is not None, attempts[i]['raw'] or 0, i))
         if attempts[best]['code'] or attempts[best]['playbook']:   # a template only from an attempt something played
             spec = extra.load_extra()[name]
             templates.append({'game': name, 'genre': SPLIT['genre'][name], 'description': spec.description,

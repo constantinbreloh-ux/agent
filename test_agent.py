@@ -1085,6 +1085,23 @@ qwen.VARIANT.update(proto='json')
 qwen.Agent.playbook, agent.memory['note'], agent.memory['mode'] = None, None, None
 FakeServer.reply = '{"tool":"click","params":{"x":0,"y":999}}'
 agent.think(o, 'ready', agent._view(5.0))
+# phase C: genre principles by the note's Type (off unless switched on), and a similar game's template for the writer
+assert qwen.principles('Type: turn-based strategy').startswith('Principles for strategy') and 'End turn' in qwen.principles('Type: strategy')
+assert qwen.principles('Type: sliding puzzle').startswith('Principles for puzzle') and qwen.principles('Type: shooter') is None
+agent.memory['note'] = 'Type: strategy'
+agent.think(o, 'ready', agent._view(5.0))
+assert 'Principles for' not in ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
+qwen.Agent.principles = True
+qwen.Agent.template = {'game': 'petty_kingdoms', 'code': None, 'playbook': 'Click Recruit at (918,433).'}
+agent.think(o, 'ready', agent._view(5.0))
+asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
+assert 'Principles for strategy' in asked and 'Playbook from a similar game (petty_kingdoms' in asked, asked
+qwen.Agent.template = {'game': 'boing_kat', 'code': 'def control(frame, mem):\n    return None\n', 'playbook': None}
+FakeServer.reply = '```python\ndef control(frame, mem):\n    return None\n```'
+agent.write(o, 'jump on the platforms', agent._view(5.0))
+asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
+assert 'similar game (boing_kat)' in asked and 'def control(frame, mem)' in asked, asked
+qwen.Agent.principles, qwen.Agent.template, agent.memory['note'] = False, None, None
 assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': False}   # real-time play stays fast
 
 # objects(): a falling block gets its speed, a still player none; the developer reads it grouped by color

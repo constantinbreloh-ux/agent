@@ -260,6 +260,29 @@ start, what the screen shows and where (x, y on a 0-999 grid), the rules the att
 the score, and the mistakes to avoid. ''' + SURVIVE + ''' Keep what raised the score, change what lost it or did
 nothing; build on the best attempt. The screenshots are the last attempt, oldest first: one every 5 s, then its last
 seconds; the last one is now. Reply with the playbook lines only.'''
+# Handwritten, not learned (one strategy game in train): general rules of each kind of game, no positions, so they
+# carry over to unseen games. Keyed by the note's Type, since hidden games come without a genre. Unsure until phase C.
+PRINCIPLES = {
+    'strategy': """Principles for strategy games:
+- Find how a turn ends (End turn, Next, Done) and end every turn after 1-3 actions: a turn never ended scores nothing.
+- An action button often needs a selection first: select your own unit or region, then the action, then the target.
+- Read the numbers before acting: your resources and armies, and those of your neighbours.
+- Spend what you have each turn; grow your economy early, then expand.
+- Attack only with a clear advantage, the weakest neighbour first; keep your home defended.""",
+    'puzzle': """Principles for puzzle games:
+- One test move first: see what a move changes before planning many.
+- Every move must change the board; if it did not, the input missed: change it, never repeat it.
+- Lock in what is easiest first (corners, the first row, the edges) and do not disturb it again.
+- Keep moving: the score often counts time or moves, and a still board scores nothing.
+- In a dead end, undo or restart rather than shuffle.""",
+}
+
+
+def principles(note):
+    kind = re.search(r'Type:.*?(strateg|tactic|turn|board|card|puzzle)', note or '', re.I)
+    return kind and PRINCIPLES['puzzle' if kind.group(1).lower() == 'puzzle' else 'strategy']
+
+
 COACH = 'You coach the player of a browser game between short attempts. Plain text, no code.'
 SLOW = ('This game waits for your input: there is time to think, but keep it short: a few sentences on the screen '
         '(numbers, whose turn, what each choice leads to), then decide. Play one move of at most 5 inputs and look at '
@@ -674,7 +697,10 @@ class Agent(AutoPilot):
                 + ''.join(c + '\n' for c in view.get('constraints') or [])
                 + ('Measured: you play this game better yourself than the controllers so far: play with actions and '
                    'sequences; write a controller only if you clearly need one.\n' if view.get('prefer') == 'player' else '')
-                + (f"Playbook from earlier attempts at this game:\n{view['playbook']}\n" if view.get('playbook') else ''))
+                + (f"Playbook from earlier attempts at this game:\n{view['playbook']}\n" if view.get('playbook') else '')
+                + (principles(view['note']) + '\n' if view.get('principles') and principles(view['note']) else '')
+                + (f"Playbook from a similar game ({view['template']['game']}; its positions differ here):\n"
+                   f"{view['template']['playbook']}\n" if (view.get('template') or {}).get('playbook') else ''))
 
     @staticmethod
     def plan_text(view):
@@ -807,6 +833,9 @@ class Agent(AutoPilot):
         playing = view['playing']
         text = ((f"The controller playing now, #{playing['id']}:\n```python\n{playing['code']}```\n"
                  if playing and goal.startswith('replace') else '')
+                + (f"A controller that scored well on a similar game ({view['template']['game']}); take what fits, its "
+                   f"colors and positions differ here:\n```python\n{view['template']['code']}```\n"
+                   if (view.get('template') or {}).get('code') else '')
                 + f"Write a controller for this goal: {goal}")
         # one controller, improved step by step: in runs 20-22 module sets scored far below it
         return self.controller_code(obs, 'writer', goal[:60], text, self.context(obs, view))

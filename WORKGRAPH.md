@@ -170,6 +170,13 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
       Same run of autopilot v37 on the 4 sample games: mean estimate 0.085 (v36 0.071); off_line attempts 3 -> 13 s,
       cavebots 1 -> 94 s; blarglike 0.03 -> 0.01 (B6 step gap? unverified), asteroid restart 2 -> 9-18 s. Submitted.
 
+- F37 petty_kingdoms in v16 (score 1 region = the home region, all 4 attempts): not a lack of strategy (the
+      playbooks say "expand one border region per turn", "attack only with advantage"), but execution. Attempts 2
+      and 3 never left the menu: the playbooks after attempts 1 and 2 put Start game at y 249/255, while attempts 1
+      and 4 started it at y 424/425 (why the developer's y was off: unsicher). In play: 8-10 player turns a minute
+      (replies 5-15 s, some cut at the token limit), End turn clicked 0 times in the 2 attempts on the map, the
+      Recruit button looked for at 4 different spots, locate found no 'Send army button'.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
@@ -231,6 +238,13 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 10. [done: v37 submitted, score pending; B = gga-learn v16, F36] Submit the current agent (gga-autopilot v37 = items 1-9), then a full phase-B run on all 13 train
    games, 4 attempts: fresh templates for phase C (the last full B was v6, an agent far older). Phase C is not yet in
    learn.py (only A and B): build it while B runs.
+11. [built, user's call after F37] Genre principles: qwen.PRINCIPLES, 5 handwritten lines each for strategy (end each
+   turn after 1-3 actions, select before an action, read numbers, spend, attack with advantage) and puzzle (test move,
+   a move must change the board, lock in the easy parts, keep moving, undo in a dead end), chosen by the note's Type
+   (hidden games come without genre), switched by Agent.principles (off in real play until measured). Phase C in
+   learn.py: on val, ROUNDS 2 x ARMS none / templates / principles, 2 min each; the templates arm gives the writer the
+   code (and the player the playbook) of the train game of the same genre, code first, then most gain over attempt 1
+   (captain_katamov: no Strategy template, petty got none). Tie in B now goes to the later attempt. Not yet run.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
