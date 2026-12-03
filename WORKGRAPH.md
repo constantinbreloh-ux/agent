@@ -217,6 +217,16 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   until 145.8 s (v18: real-time from 28.6 s), so the player thought ~2 min in a real-time game; v19 had 60 player
   calls, v18 132. The v37 submission is still PENDING.
 
+- F42 v20 = v19 + item 14 (next-move-only thinking, short wait rounds, THINK_CUTS 2). Raw: petty 1, glitched 2 (ties
+  its best), terraform 49 (v19 72, v18 41), captain 1100 (v19 100, v18 3100): one run each, noisy. Thinking: THINK_CUTS
+  did the work (lost to cut thoughts: glitched 125 -> 20 s, petty 77 -> 22, captain 71 -> 12; glitched player calls
+  28 -> 85; thinking switched off at 14.4 s in glitched, once in petty). The next-move sentence did not shorten
+  thoughts (glitched mean 4415 chars, v19 3973). Wait rounds: never used (0). D in glitched: gray became dead after 3
+  clicks on tiles that could not move, then 13 refusals in a row (39-68 s) blocked every gray tile, the movable ones
+  too: the dead-color rule is wrong for sliding puzzles, where all tiles share a color. New: from 73 s glitched
+  clicked the same tile back and forth (465 333 / 393 332) about 10 times; each move changed the screen, so neither
+  the repeat ban nor D saw that it undid itself. captain: mode flipped to turn-based 4 times.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
