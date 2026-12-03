@@ -326,7 +326,8 @@ BOARD = ('Before deciding, write the board as you see it now: a line "Board:", t
          'counter, not part of the board: leave it out and never click through it.\n')   # E: from the ARC-AGI-3 winner's prompt
 # A (ARC-AGI-3 milestone 1 winner, F38): a world model the player rewrites each move and gets back on the next
 WORLD_LABELS = ('World model', 'Goal', 'Action model', 'Open questions', 'Plan')
-WORLD = ('Then, before the action, write your world model: copy the one from your last move and revise what the screen '
+# v21 petty: written before the action, the five lines ended 16 replies (temperature 0) with no ACTION line at all
+WORLD = ('After your ACTION line, write your world model: copy the one from your last move and revise what the screen '
          'now contradicts, one short line each:\nWorld model: <what is on the screen and how it works>\n'
          'Goal: <what wins or scores>\nAction model: <what each input you tried did, and what did nothing>\n'
          'Open questions: <what you do not know yet, and the move that would tell>\nPlan: <the next 1-3 moves>\n')

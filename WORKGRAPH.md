@@ -227,6 +227,13 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   clicked the same tile back and forth (465 333 / 393 332) about 10 times; each move changed the screen, so neither
   the repeat ban nor D saw that it undid itself. captain: mode flipped to turn-based 4 times.
 
+- F43 v21 = v20 + item 15. Raw: petty 1, glitched 2, terraform 35, captain 2000 (v20 1100, v19 100). Mode: captain
+  stayed real-time (0 flips; v20 4), 125 player calls. glitched now reads real-time from the start (as feared):
+  1 thinking call, 1 world model, 153 calls, score unchanged 2. Undo hints: glitched 6, terraform 2, captain 17 (captain
+  is real-time but its note says strategy, so _thinking measures it). petty: 16 reply failures, all "no ACTION line":
+  the reply ended after the five world-model lines (223 tokens, the same reply again at temperature 0). Fixed: the
+  world model now comes after the ACTION line.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
