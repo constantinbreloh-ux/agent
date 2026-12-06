@@ -274,6 +274,15 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   stopped. Jeff's 1263 calls: controller sensors 734 (yes 15: boing prompt 1/196, stuck 0/196, writer's danger/jump
   0/56, rainbow bomb 8/140, golden 5/135, menu/over 1/9), player WHEN triggers 382 (boing gap/spikes 21/321, captain
   3/61), C2 click rings 147 in petty (73 yes: spot + decoy). Most sensor calls ask every call for rare events, say no.
+- F49 v24 = items 20 (KS test) + 21 (controller prompt kinds); same games as v23. Raw (v23 in brackets): rainbow 0/0
+  (0/3800), boing 37/85 (38/85), captain 1200/2300 (1300/1100; 2300 is the best since v18's 3100, developer controller
+  played 69 steps), petty 1/1. Prompt: no template uses pickup/enemy kinds any more (only "self"). KS: boing found no
+  key effect in either attempt (v23 attempt 1 found space (6.9, -15.1)): with 5 quick samples eta is 0.87, stricter;
+  boing's score is the same, its controller reads the ground from pixels. rainbow attempt 2 lost by the start: the
+  seed controller started at 6.0 s on the PLAY NOW menu (a player click missed the button 3x), never started the
+  game; the checker said REPLACE 8x ("failed to start the game, remaining on the menu") but was overruled (no
+  number trend on a menu); the Waits lock at 23 s read the menu and locked "yes" (thinking). Gap: nobody owns a menu
+  while a controller runs (checker prompt: "clicking menus is not the controller's job").
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
@@ -402,6 +411,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    targets vs dangers by color and size in P (measured list where there is one), brief kinds, or ASK; threats()
    described with unknown things counting while the note names dangers. Not yet run on Kaggle.
    Test run v24 (user): items 20 + 21, same four games as v23, 2 min x 2.
+   v24 done -> F49.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
