@@ -237,10 +237,11 @@ Then add two more lines, read once and kept for the whole game:
 Waits: <yes if the game stands still until you put something in (a move, a turn, a click), even if decoration
   flickers; no if things move, fall or count down on their own>
 Stages: <3 to 5 milestones of getting further in this game, in the order they come, separated by " ; ". Each is
-  a state one screenshot shows once it is reached, so a yes/no look can confirm it: a new level, area or wave
-  shows, a gate or goal is reached, a building or item is owned, a boss is beaten. Never the game merely
-  starting, never movement, and not the score changing: the score is counted on its own. E.g.: level 2 shows ;
-  the first gate is open ; the boss is beaten>
+  a lasting state that stays on screen once reached, so any later screenshot still shows it and a yes/no look
+  can confirm it: a new level, area or wave shows, a gate stands open, a building or item is owned. Never a
+  single hit, catch, shot or other action (it is over before a look comes), never the game merely starting,
+  never movement, and not the score changing: the score is counted on its own. E.g.: level 2 shows ; the first
+  gate stands open ; level 3 shows>
 
 ''' + GENRES
 

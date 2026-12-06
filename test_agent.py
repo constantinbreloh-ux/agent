@@ -429,26 +429,62 @@ agent._obs = obs(5.0)
 agent._end_attempt(5.0, 'test', 'state')
 assert agent.gains == [(5.0, 5.0, autopilot.DEATH_POINTS, 'death')], agent.gains
 # ... stages: the first list a note brings is kept (a stage about movement is dropped), later notes change nothing;
-#     Jeff asks for the next stage only, STAGE_CONFIRM yes in a row reach it, dated at the first yes; a no resets.
+#     F53: Jeff asks the unreached stages in turn; after a yes the same stage at once (no STAGE_CHECK_S wait);
+#     STAGE_CONFIRM yes in a row for one stage reach it, dated at its first yes; a no resets that stage's count.
 class Seer(Agent):
     def __init__(self, answers):
-        self.answers, self.asked = list(answers), []
+        self.answers, self.asked = answers, []
         super().__init__()
 
     def trigger(self, obs, condition):
         self.asked.append(condition)
-        return self.answers.pop(0) if self.answers else False
-agent = Seer([True, False, True, True, True])
+        answer = self.answers(condition) if callable(self.answers) else self.answers.pop(0) if self.answers else False
+        return answer
+def run_stages(agent, times):
+    for t in times:
+        agent._check_stage(obs(t), t)
+        agent.stage_job and agent.stage_job['future'].result()
+agent = Seer([True, False, False, True, True])
 agent._got_analyst_note({'why': 'start'}, {'note': 'x', 'stages': ['the player moves right', 'level 2 shows',
                                                                    'the boss is beaten']}, True, obs(1.0), 1.0)
 agent._got_analyst_note({'why': 'start'}, {'note': 'x', 'stages': ['something else']}, True, obs(2.0), 2.0)
 assert [st['text'] for st in agent.memory['stages']] == ['level 2 shows', 'the boss is beaten'], agent.memory['stages']
-for k in range(6):
-    agent._check_stage(obs(5.0 * k), 5.0 * k)
-    agent.stage_job and agent.stage_job['future'].result()
-assert agent.asked == ['level 2 shows'] * 4 + ['the boss is beaten'] * 2, agent.asked   # yes, no, yes, yes: reached
+run_stages(agent, [0.0, 1.0, 2.0, 5.0, 10.0, 11.0, 12.0, 15.0])
+# 0 yes -> 1 at once: no (reset) -> 2 too soon -> 5 boss: no -> 10 level 2: yes -> 11 at once: yes, reached at 10
+assert agent.asked == ['level 2 shows'] * 2 + ['the boss is beaten'] + ['level 2 shows'] * 2 + ['the boss is beaten'], agent.asked
 assert agent.memory['stages'][0]['t'] == 10.0 and agent.gains == [(10.0, 10.0, 1.0, 'stage 1')], agent.gains
 assert 'stage 1 reached: level 2 shows' in texts(agent) and agent.progress_t == 10.0, texts(agent)
+assert agent.stats['stage checks'] == 6, agent.stats
+# ... the blocking case (v25 katamov): stage 1 never confirmed, stage 3 on screen; it is reached all the same
+agent = Seer(lambda c: c == 'level 2 shows')
+agent.memory['stages'] = [{'text': t, 't': None} for t in ('the first bomb is dropped', 'a crate is owned', 'level 2 shows')]
+run_stages(agent, [5.0 * k for k in range(8)])
+assert agent.memory['stages'][2]['t'] is not None and agent.memory['stages'][0]['t'] is None, agent.memory['stages']
+assert agent.gains == [(10.0, 10.0, 1.0, 'stage 3')] and agent.asked[:4] == [
+    'the first bomb is dropped', 'a crate is owned', 'level 2 shows', 'level 2 shows'], (agent.gains, agent.asked)
+# ... a short screen (v25: a level end shown ~2.4 s): two steps 1 s apart confirm it; a yes for one stage does not
+#     count for another, and a no on one stage leaves another's count alone
+agent = Seer(lambda c: c == 'level 2 shows' and agent.asking_t < 4.0)
+agent.memory['stages'] = [{'text': 'level 2 shows', 't': None}]
+for t in (2.0, 3.0, 4.0, 5.0):
+    agent.asking_t = t
+    run_stages(agent, [t])
+assert agent.gains == [(2.0, 2.0, 1.0, 'stage 1')], agent.gains
+from concurrent.futures import Future
+def answered(yes):
+    f = Future()
+    f.set_result(yes)
+    return f
+agent = Seer([])
+agent.memory['stages'] = [{'text': 'a', 't': None}, {'text': 'b', 't': None}]
+agent.stage_yes, agent.stage_first = {0: 1}, {0: 3.0}                 # stage a: one yes so far
+agent.stage_job = {'stage': agent.memory['stages'][1], 't': 4.0, 'future': answered(True)}
+agent._check_stage(obs(4.5), 4.5)                                   # a yes for b is b's first, not a's second
+assert agent.gains == [] and agent.stage_yes == {0: 1, 1: 1} and agent.asked == ['a'], (agent.gains, agent.stage_yes)
+agent.stage_job['future'].result()
+agent.stage_job = {'stage': agent.memory['stages'][1], 't': 5.0, 'future': answered(False)}
+agent._check_stage(obs(5.5), 5.5)                                   # a no for b leaves a's count alone
+assert agent.stage_yes == {0: 1, 1: 0} and agent.stage_first[0] == 3.0, agent.stage_yes
 # ... a controller's gain() is its points per minute while it played; _best restarts by it
 agent = Agent()
 agent._obs = obs(1.0)

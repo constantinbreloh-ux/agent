@@ -486,6 +486,18 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    REPEAT_W, DEATH_POINTS, window length: chosen, not measured. Not yet run on Kaggle.
    Side fix: the 1000x1000 frame is built once per step (was twice: objects + controller), median step 9 -> 6 ms;
    the test's step-block check tolerates one spike > 50 ms per play() (old code spiked to 55 ms too).
+25. [built, user after F53] Stage fixes for F53's 1 of 18. (1) Jeff asks the unreached stages in turn (round the
+   list, one every STAGE_CHECK_S), not only the next: a stage never confirmed blocks none after it (v25 katamov:
+   level end seen at 32.6 s while stage 1 waited). Each stage still counts once per game. Yes counts are per stage
+   (stage_yes / stage_first dicts by index; a yes for one stage is never another's second). (2) Fast confirm: a
+   stage with one yes is asked again at the next step, before any other and without the 5 s wait; still
+   STAGE_CONFIRM = 2 in a row, dated at the first yes (v25: a level end showed ~2.4 s). (3) REVISE's Stages line
+   asks for lasting states that stay on screen (never a single hit, catch, shot or action; start and motion ban
+   kept); example "level 2 shows ; the first gate stands open ; level 3 shows". (4) learn.json row
+   'F52 stages reached/total, checks, points, B layer' carries stats['stage checks'].
+   Known, not changed: a stage is dated at its first yes but booked at the second; if a B window or a checker
+   check closes in between, that window/check misses the point (same as a number's spread-back share). With (2)
+   the gap is one step + Jeff's latency. Not yet run on Kaggle.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

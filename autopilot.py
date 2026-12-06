@@ -103,7 +103,7 @@ LAYER_EDGE = 1.2           # ... how much better counts as clearly
 # reached, the number read rising or falling, a death where no number is read.
 STAGES_MAX = 5             # milestones the analyst may list; frozen once written (InterEvolve 2610.02196: the
                            # evaluator stays fixed, so nothing it judges can ease its own grade)
-STAGE_CHECK_S = 5          # Jeff asks about the next unreached stage this often; only the next one, in order (RM-VLM)
+STAGE_CHECK_S = 5          # Jeff asks about one unreached stage this often, in turn (F53: in order only blocked)
 STAGE_CONFIRM = 2          # yes answers in a row before a stage counts (D&A 2611.03622: asked straight, models lean to yes)
 STAGE_POINTS = 1.0         # a stage reached; the number's first climb from 0 counts the same (see _read)
 REPEAT_W = 0.25            # a rise up to the game's best so far counts this much (EARN 2611.11565 discounts repeated
@@ -718,7 +718,8 @@ class Agent:
         self.gains = []                       # F52: (from, to, points, what): the one progress signal, see gain_between
         self.record = self.last_read = None   # the best sign-adjusted play number so far (EARN's frontier); the last
                                               # play number read: (attempt, value, time)
-        self.stage_job, self.stage_yes, self.stage_first, self.stage_check_t = None, 0, None, -STAGE_CHECK_S
+        self.stage_job, self.stage_check_t, self.stage_last = None, -STAGE_CHECK_S, -1
+        self.stage_yes, self.stage_first = {}, {}   # per stage index: yes in a row, the time of the first of them
         self.progress_t = 0.0                 # the latest progress event, for the stuck signal
         self.window_t = 0.0                   # B: the current window of play began
 
@@ -1538,10 +1539,11 @@ class Agent:
         self.record = max(best, value)
 
     def _check_stage(self, obs, t):
-        """F52: Jeff looks for the next unreached stage every STAGE_CHECK_S; STAGE_CONFIRM yes in a row reach it,
-        dated at the first yes's screen. A stage counts once per game: only new progress earns (EARN)."""
+        """F52/F53: Jeff asks about the unreached stages in turn, every STAGE_CHECK_S, so one he never confirms blocks
+        none after it (v25: a level end seen while stage 1 waited). After a yes he asks the same stage again at once,
+        so a screen shown for 2 s can still be confirmed. STAGE_CONFIRM yes in a row for one stage reach it, dated
+        at its first yes's screen; each stage keeps its own count. A stage counts once per game (EARN)."""
         stages = self.memory['stages']
-        nxt = next((s for s in stages if s['t'] is None), None)
         job = self.stage_job
         if job and job['future'].done():
             self.stage_job = None
@@ -1550,19 +1552,29 @@ class Agent:
             except Exception as e:
                 yes = False
                 self.events.append((t, f'jeff failed on a stage: {e!r}'))
-            if job['stage'] is nxt:
-                self.stage_yes = self.stage_yes + 1 if yes else 0
-                self.stage_first = job['t'] if self.stage_yes == 1 else self.stage_first
-                if self.stage_yes >= STAGE_CONFIRM:
-                    nxt['t'], self.stage_yes = self.stage_first, 0
-                    self._gain(nxt['t'], nxt['t'], STAGE_POINTS, f"stage {stages.index(nxt) + 1}")
+            st, i = job['stage'], stages.index(job['stage'])
+            if st['t'] is None:
+                self.stage_yes[i] = self.stage_yes.get(i, 0) + 1 if yes else 0
+                if self.stage_yes[i] == 1:
+                    self.stage_first[i] = job['t']
+                if self.stage_yes[i] >= STAGE_CONFIRM:
+                    st['t'], self.stage_yes[i] = self.stage_first[i], 0
+                    self._gain(st['t'], st['t'], STAGE_POINTS, f"stage {i + 1}")
                     self.stats['stages reached'] += 1
-                    self.events.append((t, f"stage {stages.index(nxt) + 1} reached: {nxt['text'][:80]}"))
-                    nxt = next((s for s in stages if s['t'] is None), None)
-        if nxt is None or self.stage_job or t - self.stage_check_t < STAGE_CHECK_S:
+                    self.events.append((t, f"stage {i + 1} reached: {st['text'][:80]}"))
+        open_ = [i for i, s in enumerate(stages) if s['t'] is None]
+        if not open_ or self.stage_job:
             return
-        self.stage_check_t = t
-        self.stage_job = {'stage': nxt, 't': t, 'future': self.jeff_pool.submit(self.trigger, obs, nxt['text'])}
+        pending = [i for i in open_ if self.stage_yes.get(i, 0)]   # a yes waits for its confirmation: ask it now
+        if pending:
+            i = pending[0]
+        elif t - self.stage_check_t < STAGE_CHECK_S:
+            return
+        else:   # the next unreached stage after the last one asked, round the list
+            i = next((k for k in open_ if k > self.stage_last), open_[0])
+            self.stage_check_t = t
+        self.stage_last = i
+        self.stage_job = {'stage': stages[i], 't': t, 'future': self.jeff_pool.submit(self.trigger, obs, stages[i]['text'])}
         self.stats['stage checks'] += 1
 
     def window_gain(self, readings, start, end):
