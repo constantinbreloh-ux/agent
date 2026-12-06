@@ -352,6 +352,18 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   ~35 s after repeated 'click 500 254 Start game'), the att2 playbook has no start line and the player armed
   WHEN "the map ... is shown" instead. The menu-stuck helper clicks x 800 px at grid y 300/400/500..., never 378.
   Unsicher: whether a click inside a sequence (button held for a step) registers on these menus at all.
+- F56 Research "click accuracy" (user, alphaXiv 2026-12-06). Training-free GUI grounding: 2604.14113 UI-Zoomer:
+  zoom only when uncertain (8 samples at T 0.9, pairwise IoU + token confidence); unconditional zoom fell below
+  direct prediction on ScreenSpot-v2 (DiMo-GUI 81.84 -> 77.20 %); Qwen2.5-VL-7B UI-Vision +10.3. 2611.13177
+  GroundCascade: full-screen vs zoom (half-width crop) agreement, L-inf <= 0.01 -> stop, else second opinion;
+  +2.35-2.66 pp with Qwen3.6/3.8-27B, 2.4-2.7 calls; gating beats random second opinions. 2610.17792 MHVF: several
+  full-screen hypotheses -> zoom (kappa 3) -> red ring + yes/no logprob margin (l_yes - l_no) -> best; Qwen2.5-VL-7B
+  ScreenSpot-Pro 23.6 -> 53.6 %; no magnification costs 5-12.5 pp; gains on targets < 1 visual token, -2.3 pp on
+  large ones; ~5x visual tokens. 2609.32036 ScreenHaystack: position-dependent blind zones (Qwen3-VL-8B -16.1 pp
+  inside), not a global coordinate drift. Own gaps: C2 runs only in locked slow games, so never on start menus or in
+  real-time games (rainbow 0 refinements; petty v26 att1 clicked 'Start game' at y 254, v18 C2 found it at y 398);
+  model images are thumbnailed to 768 px from 1600x1000. Our C2b decoy ring is the MHVF verifier (spot ~0.99, decoy
+  ~0.05, F48) but uses Jeff's p threshold, not the margin.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
