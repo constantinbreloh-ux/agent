@@ -24,7 +24,6 @@ import autopilot  # noqa: E402
 from autopilot import Agent  # noqa: E402
 autopilot.SETTLE_S = 0   # the tests play seconds, not minutes; 7g tests the settling time itself
 autopilot.HELP_S = 0     # no start helper in the tests that check what the player does; 7k tests it
-autopilot.VARIANTS = True   # F50: off in play; the idle trial code stays tested, the off switch is tested in 7k2
 autopilot.JEFF_REQUIRED = False   # the tests' controllers ask Jeff nothing; 12b tests the rule
 
 CONTROLLER = '''
@@ -44,10 +43,9 @@ class FakeModel(Agent):
     """Every role answers from the test: player replies (a list or a function), the others from attributes."""
     def __init__(self, replies):
         self.replies, self.seen = (replies if callable(replies) else list(replies)), []
-        self.write_code = self.variant_code = self.repair_code = self.verdict = self.varied = self.repaired = None
-        self.note = self.probe_plan = self.planned = self.metrics = None
+        self.write_code = self.repair_code = self.verdict = self.repaired = None
+        self.note = self.probe_plan = self.metrics = None
         self.holds = True
-        self.reached = []
         self.write_s, self.think_s = 0.3, 0.3
         super().__init__()
 
@@ -62,22 +60,12 @@ class FakeModel(Agent):
         time.sleep(self.write_s)
         return self.write_code
 
-    def vary(self, obs, entry, view):
-        self.varied = entry
-        return self.variant_code
-
     def repair(self, obs, entry, view):
         self.repaired = entry
         return self.repair_code
 
     def check(self, obs, view):
         return self.verdict(view) if callable(self.verdict) else self.verdict
-
-    def plan(self, obs, view):
-        return self.planned and {'plan': self.planned}
-
-    def check_plan(self, obs, view):
-        return {'done': self.reached}
 
     def analyse(self, obs, task, view):
         if task == 'note' and self.note:
@@ -179,28 +167,18 @@ assert agent.library and agent.library[0]['status'] == 'stored' and agent.contro
 print('stored ok')
 
 # 7. Stage 2, the checker: every CHECK_S while a controller plays. Its REPLACE goes through only once the number
-#    read stayed the same between two checks (the first, with one reading, is overruled); then the controller is
-#    improved: an edit with the checker's reason plays as a trial against it.
+#    read stayed the same between two checks (the first, with one reading, is overruled); then the writer writes a
+#    new one for the checker's reason (F50/F54: no variants).
 autopilot.CHECK_S = 1
 agent = FakeModel([{'controller': 'def control(frame, mem): return {"tool": "hold_keys", "params": {"keys": ["", "a"], "duration_ms": 200}}'}])
 agent.verdict = {'verdict': 'REPLACE', 'reason': 'it never aims', 'reading': 5.0}
-agent.variant_code = MOVE
+agent.write_code = MOVE
 actions = play(agent, 3.4)
 held = [a for a in actions if a.tool == 'hold_keys']
 assert held and all(a.params['keys'] == ['a'] for a in held), actions   # empty key dropped
 assert any(e.startswith('checker on #1: REPLACE') for e in texts(agent)), texts(agent)
 assert agent.verdicts['REPLACE overruled'] >= 1 and agent.verdicts['REPLACE when flat or falling'] >= 1, agent.verdicts
-assert 'improving #1: it never aims' in texts(agent) and agent.varied['symptom'] == 'it never aims', texts(agent)
-assert agent.entry is agent.library[1] and agent.library[1]['parent'] == 1 and agent.writing is None, agent.library
-
-# 7a. An edit that crashes hands back to its parent; after EDIT_FAILS such edits the controller is written anew.
-agent = FakeModel([{'controller': MOVE}])
-agent.verdict = {'verdict': 'REPLACE', 'reason': 'it never aims', 'reading': 5.0}
-agent.variant_code, agent.write_code = 'def control(frame, mem): return 1 / 0', MOVE
-play(agent, 6.0)
-assert 'variant #2 crashed (ZeroDivisionError' in ' '.join(texts(agent)) and agent.library[1]['status'] == 'crashed', texts(agent)
-assert (agent.writing or '').startswith('replace #1') or any("writer's" in e for e in texts(agent)), texts(agent)
-assert agent._edit_fails(agent.library[0]) == 2 and agent.repaired is None, agent.library
+assert any(e.startswith("writer's #2") for e in texts(agent)) and agent.library[1]['goal'] == 'replace #1: it never aims', texts(agent)
 
 # 7d. A controller that crashes on its own is repaired with its error, at most REPAIRS times.
 agent = FakeModel([{'controller': 'def control(frame, mem): return 1 / 0'}])
@@ -220,27 +198,17 @@ assert agent.over_seen and agent.controller is None, agent.memory['states']
 agent._state(3.0, 'playing', 'player')
 assert agent.entry is best and 'controller #1 plays again' in texts(agent), texts(agent)
 
-# 7f. A variant on trial whose player dies hands back to its parent at once; so does a game over during the trial.
-agent = FakeModel([{'controller': MOVE}])
-agent.verdict = lambda view: {'verdict': 'KEEP', 'reason': 'x', 'reading': 5.0,
-                              'dead': bool(agent.trial), 'state': 'playing'}
-autopilot.VARY_AFTER_S = 0.5
-agent.variant_code = MOVE.replace('500, "y"', '400, "y"')
-play(agent, 4.0)
-autopilot.VARY_AFTER_S = 20   # CHECK_S stays 1 for 7b
-assert 'variant #2 on trial: it lost a life; back to #1' in texts(agent), texts(agent)
-assert agent.library[1]['status'] == 'worse than #1' and agent._edit_fails(agent.library[0]) >= 1, agent.library
+# 7f. One sighting of a menu makes the checker look again at once; two end the attempt; play again restarts the best.
 agent = FakeModel([])
 agent._obs = obs(1.0)
 parent = agent._new_entry(MOVE, 1.0)
 parent.update(status='ok', readings=[(1.0, 10), (9.0, 90)], runtime=8.0)
 agent._start(parent, 10.0)
-agent._start_trial(MOVE, 10.0)
 agent._state(11.0, 'playing', 'checker')
 agent._state(12.0, 'menu', 'checker')
 assert agent.controller_t <= 12.0 - autopilot.CHECK_S and not agent.over_seen   # one sighting: look again at once
 agent._state(13.0, 'menu', 'player')
-assert agent.trial is None and agent.library[1]['status'] == 'worse than #1', agent.library
+assert agent.over_seen and agent.entry is None, agent.library
 agent._state(15.0, 'playing', 'player')
 assert agent.entry is parent, (agent.entry, texts(agent))
 
@@ -254,32 +222,17 @@ agent._start(parent, 10.0)
 agent._got_checker({'entry': 1, 't': 11.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 5}, True, None, 12.0)
 agent._got_checker({'entry': 1, 't': 14.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 6}, True, None, 15.0)
 assert parent['readings'] == [(14.0, 6)], parent['readings']
-agent._start_trial(MOVE, 20.0)
-agent._got_checker({'entry': 2, 't': 21.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 7, 'dead': True}, True, None, 22.0)
-assert agent.trial and agent.entry is agent.library[1] and not agent.library[1]['readings'], texts(agent)
-agent._got_checker({'entry': 2, 't': 24.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 7, 'dead': True}, True, None, 25.0)
-assert agent.trial is None and agent.entry is parent and agent.library[1]['status'] == 'worse than #1', texts(agent)
-agent._start_trial(MOVE, 30.0)
-agent._fail_trial(31.0, 'the run ended')   # a game over just after the switch: no verdict on the variant
-assert agent.trial is None and agent.library[2]['status'] == 'running' and agent.variants['dropped'] == 1, agent.library
 autopilot.SETTLE_S = 0
 
 # 7h. The gain per minute is measured per attempt: the number's reset at a game over is no loss.
-# 7i. A death fails a trial only if it came sooner than attempts usually last; a menu's number is no play.
+# 7i. A menu's number is no play.
 agent = FakeModel([])
 agent._obs = obs(1.0)
 parent = agent._new_entry(MOVE, 1.0)
 agent._start(parent, 10.0)
-agent.attempts = agent.deaths = [7.0, 8.0, 6.0]
-agent.attempt_t = 10.0
-agent._start_trial(MOVE, 12.0)
-agent._got_checker({'entry': 2, 't': 18.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 3, 'dead': True}, True, None, 19.0)
-assert agent.trial and agent.entry is agent.library[1], texts(agent)   # died after 8 s, as usual: plays on
-agent._got_checker({'entry': 2, 't': 20.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 0, 'state': 'menu'}, True, None, 21.0)
-assert agent.library[1]['readings'] == [(18.0, 3)], agent.library[1]['readings']
-agent.attempt_t = 17.0
-agent._got_checker({'entry': 2, 't': 22.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 4, 'dead': True}, True, None, 23.0)
-assert agent.trial is None and agent.library[1]['status'] == 'worse than #1', texts(agent)   # died after 5 s: sooner
+agent._got_checker({'entry': 1, 't': 18.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 3}, True, None, 19.0)
+agent._got_checker({'entry': 1, 't': 20.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 0, 'state': 'menu'}, True, None, 21.0)
+assert parent['readings'] == [(18.0, 3)] and agent.read_in_play, parent['readings']
 
 # v24: a controller the checker sees on a menu MENU_CHECKS times in a row (no play before: rainbow) is stopped; the
 #      player starts the game
@@ -293,15 +246,14 @@ assert agent.entry is agent.library[0], texts(agent)   # not in a row
 agent._got_checker({'entry': 1, 't': 14.0}, {'verdict': 'REPLACE', 'reason': 'on the menu', 'state': 'menu'}, True, None, 15.0)
 assert agent.entry is None and agent.library[0]['status'] == 'menu', texts(agent)
 
-# 7j. A round that simply ends (level_end) ends the attempt but is no death: a trial gets no verdict.
+# 7j. A round that simply ends (level_end) ends the attempt but is no death.
 agent = FakeModel([])
 agent._obs = obs(1.0)
 parent = agent._new_entry(MOVE, 1.0)
 agent._start(parent, 10.0)
-agent._start_trial(MOVE, 20.0)
 for when, state in ((21.0, 'playing'), (30.0, 'level_end'), (31.0, 'menu')):
     agent._state(when, state, 'checker')
-assert agent.trial is None and agent.library[1]['status'] == 'ok' and not agent.deaths, (agent.library, texts(agent))
+assert not agent.deaths and not any(w == 'death' for *_, w in agent.gains), (agent.library, texts(agent))
 assert agent.stats['game over by round end'] == 1 and len(agent.attempts) == 1, agent.stats
 
 # 7k. The start helper tries a start input every HELP_EVERY_S until play shows, and keeps the one that left.
@@ -377,11 +329,10 @@ for i in range(9):
 assert agent.queue == [] and agent.stats['unstick runs'] == 0
 print('package ok')
 
-agent = Agent()
-agent.over_times = [30.0]
-readings = [(0.0, 0), (20.0, 400), (35.0, 0), (55.0, 300)]
-assert round(agent.window_gain(readings, float('-inf'), float('inf'))) == 1050, agent.window_gain(readings, 0, 99)
-assert agent.window_gain([(10.0, 5), (40.0, 0)], 0, 99) is None   # one reading per attempt: no gain known
+agent = Agent()   # F54 C4: gain_between filters by event name (verify asks the number's own events)
+agent.gains = [(0.0, 10.0, 0.5, 'number 5'), (12.0, 12.0, 1.0, 'stage 1'), (20.0, 20.0, -1.0, 'death')]
+assert agent.gain_between(0, 30, 'number') == 0.5 and agent.gain_between(0, 30, 'stage') == 1.0
+assert agent.gain_between(0, 30) == 0.5 and agent.gain_between(5, 30, 'number') == 0.25
 print('improve ok')
 
 # 7b. A rising number is never replaced, whatever the checker says; unknown numbers neither.
@@ -509,6 +460,25 @@ agent._got_checker({'entry': 1, 't': 10.0}, dict(check), True, obs(10.0), 10.0)
 assert agent.verdicts['KEEP when unknown'] == agent.verdicts['KEEP when rising'] == 1 and agent.writing is None, agent.verdicts
 agent._got_checker({'entry': 1, 't': 15.0}, dict(check), True, obs(15.0), 15.0)
 assert agent.verdicts['REPLACE when flat or falling'] == 1, agent.verdicts
+# F54 A4: a revised note naming the same metric keeps its numbers, frontier and tests; another metric resets them
+agent = Agent()
+agent._obs = obs(1.0)
+metric = lambda name: {'metric': name, 'direction': 'higher', 'prediction': ''}
+agent._got_analyst_note({'why': 'start'}, {'note': 'x', 'metrics': [metric('Score')]}, True, obs(1.0), 1.0)
+agent._read(2.0, 10, 'playing')
+agent._read(3.0, 20, 'playing')
+verify_t = agent.verify_t
+agent._got_analyst_note({'why': 'start'}, {'note': 'y', 'metrics': [metric(' score ')]}, True, obs(4.0), 4.0)
+assert agent.record == 20 and len(agent.memory['numbers']) == 2 and agent.verify_t == verify_t, agent.memory['numbers']
+agent._got_analyst_note({'why': 'start'}, {'note': 'z', 'metrics': [metric('Coins')]}, True, obs(5.0), 5.0)
+assert agent.record is None and agent.memory['numbers'] == [] and (agent.stats['metric kept'], agent.stats['metric reset']) == (1, 2)
+# F54 B4: a learning run's later attempt starts with the first attempt's milestones, frozen
+Agent.stages = ('level 2 shows',)
+agent = Agent()
+Agent.stages = ()
+assert agent.memory['stages'] == [{'text': 'level 2 shows', 't': None}] and agent.stats['stages carried'] == 1
+agent._got_analyst_note({'why': 'start'}, {'note': 'x', 'stages': ['something else']}, True, obs(1.0), 1.0)
+assert [st['text'] for st in agent.memory['stages']] == ['level 2 shows'] and 'carried over' in texts(agent)[0]
 print('F52 evaluator ok')
 
 # 8. Stage 2, the analyst: the note at the start, a revision at the first scene change, then the control check;
@@ -681,10 +651,11 @@ m['metrics'] = [{'metric': 'money', 'direction': 'higher', 'prediction': 'p'},
 fail = {'holds': False}
 agent._got_analyst_verify({'metric_i': 0}, fail, True, None, 30.0)
 assert m['metric_i'] == 0 and agent.verify_fails == 1, (m['metric_i'], texts(agent))
-m['numbers'] = [(20.0, 10.0), (55.0, 40.0)]   # moving up, as predicted
+agent._read(20.0, 10.0, 'playing')   # moving up, as predicted: the number's own progress events (F54 C4)
+agent._read(55.0, 40.0, 'playing')
 agent._got_analyst_verify({'metric_i': 0}, fail, True, None, 60.0)
 assert m['metric_i'] == 0 and 'moves the predicted way' in texts(agent)[-1], texts(agent)
-m['numbers'] = []
+m['numbers'], agent.gains = [], []
 agent._got_analyst_verify({'metric_i': 0}, fail, True, None, 90.0)
 assert m['metric_i'] == 1 and agent.stats['metric switches'] == 1, texts(agent)
 m['metric_i'], agent.verify_fails = 0, 0
@@ -865,52 +836,6 @@ stuck = [e for e in agent.seen if e.startswith('no progress signal')]
 assert stuck and 'these controls you have not used yet: Q (build)' in stuck[-1], agent.seen
 assert 'q' not in agent.used_keys, agent.used_keys   # the control check's own press does not count
 autopilot.STUCK_S = 15
-
-# 10e. The planner: a locked thinking game (F50) brings 3-5 subgoals; the checker marks them reached; all reached -> a new plan.
-autopilot.CHECK_S = 0.6
-agent = FakeModel(lambda agent, event: {'tool': 'wait', 'params': {'duration_ms': 100}})
-agent.note = 'Type: strategy\nProgress display: none'
-agent.planned = [{'goal': 'dig to the open ground', 'check': 'a tunnel reaches the green'}, {'goal': 'build a generator', 'check': 'a generator stands'}]
-play(agent, 1.4)
-agent.locked = True   # after the first step: a new game resets it
-play(agent, 1.6, start=1.4, color=(200, 200, 200))
-assert agent.memory['plan'] and 'planner: 2 subgoals' in texts(agent), texts(agent)
-agent.reached = [1]
-play(agent, 1.6, start=3.0, color=(200, 200, 200))
-assert agent.memory['plan'][0]['done'] and not agent.memory['plan'][1]['done'] and agent.stats['subgoals reached'] == 1, agent.memory['plan']
-autopilot.CHECK_S = 10
-print('plan ok')
-
-# 11. A variant that makes no more progress than its parent is dropped, and the parent plays again.
-autopilot.VARY_AFTER_S, autopilot.TRIAL_S = 0.6, 0.6
-agent = FakeModel([{'controller': MOVE}])
-agent.variant_code = '# skill: the same, a bit left\ndef control(frame, mem): return {"tool": "move", "params": {"x": 400, "y": 500}}'
-play(agent, 2.6)
-assert 'trying variant #2 of #1' in texts(agent) and 'variant #2 is not better than #1: back to #1' in texts(agent), texts(agent)
-assert agent.entry is agent.library[0] and agent.library[1]['status'] == 'worse than #1', agent.library
-assert agent.variants == {'dropped': 1}, agent.variants   # no number read during its trial: the parent stays
-
-autopilot.CHECK_S, autopilot.VARY_AFTER_S, autopilot.TRIAL_S = 0.4, 1.0, 1.2
-agent = FakeModel([{'controller': MOVE}])
-agent.variant_code = '# skill: faster\ndef control(frame, mem): return {"tool": "move", "params": {"x": 400, "y": 500}}'
-values = {1: iter([5, 5, 5, 5, 5, 5, 5, 5, 5, 5]), 2: iter(range(10, 1000, 30))}
-agent.verdict = lambda view: {'verdict': 'KEEP', 'reason': '', 'reading': next(values[view['playing']['id']])}
-play(agent, 3.4)
-assert any('variant #2 beats #1' in e for e in texts(agent)) and agent.variants['kept'] == 1, texts(agent)
-assert agent.library[2]['parent'] == 2, agent.library   # the kept variant is the one varied next
-autopilot.CHECK_S, autopilot.VARY_AFTER_S, autopilot.TRIAL_S = 10, 20, 25
-print('variant ok')
-# F50: variants off in play: a REPLACE goes straight to the writer, no variant job, no timed variant
-autopilot.VARIANTS = False
-agent = FakeModel([])
-agent._obs = obs(1.0)
-agent._start(agent._new_entry(MOVE, 1.0), 2.0)
-agent._got_checker({'entry': 1, 't': 5.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 4}, True, obs(5.0), 6.0)
-agent._got_checker({'entry': 1, 't': 8.0}, {'verdict': 'REPLACE', 'reason': 'stands still', 'reading': 4}, True, obs(8.0), 9.0)
-assert agent.writing == 'replace #1: stands still' and not any(j['key'] == 'variant' for j in agent.jobs), (agent.writing, agent.jobs)
-agent._schedule(obs(40.0), 40.0)
-assert not any(j['key'] == 'variant' for j in agent.jobs), agent.jobs
-autopilot.VARIANTS = True
 
 # 12. step() never raises.
 agent = Agent()
@@ -1098,12 +1023,14 @@ print('parse ok')
 class FakeServer(http.server.BaseHTTPRequestHandler):
     reply = '{"tool":"click","params":{"x":0,"y":999}}'
     cut = False
+    ending = None   # F54 A2: a finish_reason to send ('length': cut at max_tokens), or None (no field)
     top = None   # the first token's top logprobs to send when asked for, or None (a server without logprobs)
     def do_POST(self):
         FakeServer.body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         cut = FakeServer.cut and FakeServer.body.get('chat_template_kwargs', {}).get('enable_thinking')   # thought until max_tokens
         lp = {'logprobs': {'content': [{'top_logprobs': FakeServer.top}]}} if FakeServer.top and FakeServer.body.get('top_logprobs') else {}
-        out = json.dumps({'choices': [{'message': {'content': '' if cut else FakeServer.reply}, **lp}], 'usage': {'completion_tokens': 20, 'prompt_tokens': 700}}).encode()
+        fin = {'finish_reason': FakeServer.ending} if FakeServer.ending else {}
+        out = json.dumps({'choices': [{'message': {'content': '' if cut else FakeServer.reply}, **lp, **fin}], 'usage': {'completion_tokens': 20, 'prompt_tokens': 700}}).encode()
         self.send_response(200), self.end_headers(), self.wfile.write(out)
     def log_message(self, *args): pass
 
@@ -1168,18 +1095,12 @@ agent.memory['metrics'] = [{'metric': 'money', 'direction': 'higher', 'predictio
 assert agent.analyse(o, 'verify', agent._view(5.0)) == {'holds': False}
 FakeServer.reply = 'Progress: 40\nDead: yes\nVerdict: REPLACE\nReason: hit'
 assert agent.check(o, agent._view(5.0))['dead'] is True
-code = '# skill: aim\nP = {"tolerance": 60}\ndef control(frame, mem): return None\n'
-FakeServer.reply = 'P = {"tolerance": 30}'
-assert agent.vary(o, {'id': 3, 'desc': 'aim', 'code': code, 'tries': 0}, agent._view(5.0)) == code.replace('60', '30')
-assert FakeServer.body['max_tokens'] == 150   # a patch of P only
-FakeServer.reply = '```python\n# skill: aim 2\nP = {"tolerance": 9}\ndef control(frame, mem): return None\n```'
-assert agent.vary(o, {'id': 3, 'desc': 'aim', 'code': code, 'tries': 1}, agent._view(5.0)).startswith('# skill: aim 2')
-FakeServer.reply = '1. dig out | check: green reached\n2) build a generator\nnoise'
-assert agent.plan(o, agent._view(5.0)) == {'plan': [{'goal': 'dig out', 'check': 'green reached'}, {'goal': 'build a generator', 'check': ''}]}
-FakeServer.reply = 'Done: 1, 3'
-assert agent.check_plan(o, agent._view(5.0)) == {'done': [1, 3]}
-FakeServer.reply = 'Done: none'
-assert agent.check_plan(o, agent._view(5.0)) == {'done': []}
+# F54 B1: verify sees every role's numbers (memory['numbers']), not only the player's
+agent.memory['numbers'] = [(3.0, 40.0), (4.0, 55.0)]
+FakeServer.reply = 'Holds: yes'
+agent.analyse(o, 'verify', agent._view(5.0))
+assert 'Numbers read so far: 3 s: 40, 4 s: 55' in FakeServer.body['messages'][1]['content'][-2]['text'], FakeServer.body
+agent.memory['numbers'] = []
 FakeServer.reply = 'Yes'
 assert agent.trigger(o, 'the gap is ahead') is True
 assert FakeServer.body['max_tokens'] == 1 and FakeServer.body['priority'] == 0, FakeServer.body   # one token, beside the player
@@ -1229,6 +1150,11 @@ assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': False} and
 assert agent.replies[-2][1].endswith('after attempt 1') and agent.replies[-1][1].endswith('(no thinking)')
 assert agent.replies[-1][8] == '?', agent.replies[-1]   # the fake server sends no finish_reason
 server.RequestHandlerClass = FakeServer
+# F54 B3: the developer also gets the milestones, our progress points and the last attempt's note
+FakeServer.reply = '```python\n# skill: aim\nASK = {"near": "is a ship near?"}\ndef control(frame, mem): return None if mem.get("jeff") else None\n```'
+agent.develop(o, [o.image], [{**attempt, 'stages': 'level 2 shows [reached at 58 s]', 'points': 1.5, 'note': 'Type: shooter'}])
+asked = FakeServer.body['messages'][1]['content'][-2]['text']
+assert 'milestones: level 2 shows [reached at 58 s]' in asked and 'progress points' in asked and 'Type: shooter' in asked, asked
 # the note is revised in play from its last seconds, with the genre guide; the first note has neither
 FakeServer.reply = 'Type: builder\nMetric: Energy | direction: higher | prediction: if I build, then it rises'
 agent.analyse(o, 'note', {'note': None, 'fixes': [], 'frames': [o.image] * 8})
@@ -1262,7 +1188,7 @@ assert player and float(player[0].split(':')[1].split('%')[0]) > 0.2, colors   #
 
 # D1: a strategy or puzzle game, or one whose screen waits, is slow: the player thinks there and sees the playbook
 agent.memory['note'], agent.memory['mode'] = 'Type: strategy', None
-assert agent._screen_slow() and not agent.slow() and not agent._thinking()   # F50: real-time until the lock
+assert agent._screen_slow() and not agent.slow()   # F50: real-time until the lock
 agent.memory['mode'] = 'real-time'   # terraform: a "puzzle" whose pieces fall
 assert not agent._screen_slow()
 agent.memory['note'], agent.memory['mode'] = 'Type: shooter', 'turn-based'
@@ -1275,12 +1201,12 @@ assert revised['waits'] is True and 'Waits:' in FakeServer.body['messages'][0]['
 agent.memory['mode'] = 'real-time'
 assert not agent.slow()
 agent._got_analyst_note({'why': 'time'}, revised, True, o, 5.0)
-assert agent.locked is True and agent.slow() and agent._thinking() and 'thinking game locked: yes (Waits line)' in texts(agent)
+assert agent.locked is True and agent.slow() and 'thinking game locked: yes (Waits line)' in texts(agent)
 agent._got_analyst_note({'why': 'scene'}, {'note': 'Type: puzzle', 'waits': False}, True, o, 6.0)
 assert agent.locked is True   # read once
 agent.locked = None
 agent._got_analyst_note({'why': 'time'}, {'note': 'Type: shooter'}, True, o, 7.0)   # no Waits line: the screen decides
-assert agent.locked is False and not agent._thinking() and 'thinking game locked: no (no Waits line: the screen)' in texts(agent)
+assert agent.locked is False and not agent.slow() and 'thinking game locked: no (no Waits line: the screen)' in texts(agent)
 agent.locked = None
 # v24: on a menu the lock waits (a menu always waits); once play shows, the note is revised again and locks
 agent._state(7.5, 'menu', 'checker')
@@ -1696,6 +1622,43 @@ slow = qwen.player_prompt({'proto': 'line'}, slow=True)
 assert 'WHEN:' not in slow and 'WRITE:' not in slow and 'KEEP' not in slow and 'run 5' not in qwen.player_prompt()
 assert qwen.STATE_LINE in slow and qwen.STATE_LINE in qwen.player_prompt() and 'is level_end' in qwen.CHECKER
 
+# F54 A1: the note may be 400 tokens (v25: 3 of 8 revisions cut at 250 lost their Stages line, the last one)
+o = obs(5.0)
+o.info = {'description': 'd', 'controls': 'c', 'width': 64, 'height': 48, 'remaining_s': 9}
+FakeServer.reply = 'Type: x\nStages: level 2 shows'
+agent.analyse(o, 'note', {'note': 'Type: x', 'fixes': [], 'frames': [o.image] * 8})
+assert FakeServer.body['max_tokens'] == 400, FakeServer.body['max_tokens']
+# F54 A2: a player reply cut at max_tokens loses its unfinished last command, not the whole line
+assert qwen.trim_cut('Progress: 0\nACTION: click 499 378 PLAY NOW; wait 500; press') == (
+    'Progress: 0\nACTION: click 499 378 PLAY NOW; wait 500', True)
+assert qwen.trim_cut('ACTION: click 1 2') == ('ACTION: click 1 2', False)
+qwen.VARIANT.update(proto='line')
+FakeServer.reply, FakeServer.ending = 'Progress: 0\nState: menu\nACTION: click 499 378 PLAY NOW; wait 500; press', 'length'
+cut_agent = qwen.Agent()
+decision = cut_agent.think(o, 'ready', cut_agent._view(5.0))
+assert decision['tool'] == 'sequence' and cut_agent.stats['player cut'] == 1 and cut_agent.stats['player tail dropped'] == 1, decision
+FakeServer.ending = None
+try:   # not cut: the reply is parsed as it is, and an unfinished 'press' fails it, as before
+    cut_agent.think(o, 'ready', cut_agent._view(5.0))
+    raise AssertionError('an unfinished command must fail when the reply was not cut')
+except ValueError:
+    assert cut_agent.stats['player cut'] == 1, cut_agent.stats
+qwen.VARIANT.update(proto='json')
+# F54 A3: a judge thought cut before its Answer line is asked once more, plainly
+cut_agent.jeff_samples = {'yes': [(1.0, o.image, 'Brief: d\n', 'the gap is ahead', 0.9)]}
+replies = ['long thought, no answer', 'Answer: Yes']
+server.RequestHandlerClass = Ordered
+assert cut_agent.audit_jeff() == {'yes': '1 of 1'} and cut_agent.stats['judge retries'] == 1 and not replies
+assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': False} and FakeServer.body['max_tokens'] == 10
+server.RequestHandlerClass = FakeServer
+# F54 B2 + C5: the player sees every role's numbers; the milestones are the plan, the first not reached is NEXT
+view = cut_agent._view(5.0)
+view.update(numbers=[(3.0, 40.0)], stages=[{'text': 'a', 't': 2.0}, {'text': 'b', 't': None}, {'text': 'c', 't': None}])
+FakeServer.reply = '{"tool":"click","params":{"x":0,"y":999}}'
+cut_agent.think(o, 'ready', view)
+asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
+assert 'by you and the checker (game time: number): 3 s: 40' in asked, asked
+assert '1. a [reached at 2 s] ; 2. b [NEXT] ; 3. c' in asked and 'Plan:' not in asked, asked
 print('qwen ok')
 
 # The notebooks run setup.py, qwen.py and learn.py/play.py in one namespace: a cell must not rebind the agent's names

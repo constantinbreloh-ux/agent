@@ -5,11 +5,9 @@ library. Model roles run in threads and only return results, each tagged with th
 - player   (one at a time, fast): an action, KEEP, REUSE #id, or WRITE: <goal> for the writer
 - writer   (background): a controller for a goal; it starts by itself if its screen still shows,
            otherwise it goes into the library
-- variant  (background): a variant of a working controller, tried for TRIAL_S against its parent
 - checker  (background, every CHECK_S while a controller plays): KEEP or REPLACE, with the number it reads.
            The conductor lets REPLACE through only if the number stayed or fell between the last two
-           checks, or on a visible death; it then sends the writer a goal. With a plan, it also checks subgoals.
-- planner  (background, for strategy, puzzle and turn-based games): 3-5 checkable subgoals for the player
+           checks, or on a visible death; it then sends the writer a goal.
 Controllers, the player-vs-controller credit (B) and the checker's REPLACE all judge by one progress signal (F52):
 stages of the analyst's frozen milestone list that Jeff confirms, and the number the roles read; image signals
 only tell whether play is stuck.
@@ -34,7 +32,6 @@ import io
 import json
 import math
 import re
-import statistics
 import time
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
@@ -70,7 +67,7 @@ COLORS = {'black': (0, 0, 0), 'white': (255, 255, 255), 'gray': (128, 128, 128),
 def color_name(rgb):
     """The nearest of a few plain color names, as a brief would say it ('avoid the orange squares')."""
     return min(COLORS, key=lambda n: sum((a - b) ** 2 for a, b in zip(rgb, COLORS[n])))
-DANGER = ('enemy', 'hazard')
+DANGER = ('hazard',)       # kinds that hurt; F44: kinds come only from the brief, which names hazard and pickup
 PROBE_WAIT = 4             # decision points (200 ms) to watch after each control-check action
 PROBE_PREP = 2             # decision points to wait after the move or click that sets up a situation
 PROBE_EFFECT = 0.01        # a control works if it changes this much more of the screen (or of the area round
@@ -99,7 +96,7 @@ LAYER_WINDOW_S = 30        # ... a window is filed under the layer that played m
 LAYER_MIN = 3              # ... windows per layer before choosing
 LAYER_EDGE = 1.2           # ... how much better counts as clearly
 # F52, the evaluator: ONE progress signal (self.gains) for every judgement of play: B layers, the best controller,
-# the checker's REPLACE, a variant's trial, the stuck signal. Its events: a stage of the analyst's milestone list
+# the checker's REPLACE, the stuck signal. Its events: a stage of the analyst's milestone list
 # reached, the number read rising or falling, a death where no number is read.
 STAGES_MAX = 5             # milestones the analyst may list; frozen once written (InterEvolve 2610.02196: the
                            # evaluator stays fixed, so nothing it judges can ease its own grade)
@@ -115,13 +112,8 @@ CONSTRAINTS = True         # D: a resource two lessons name as run out becomes a
 UNSTICK_S = 6              # E: a screen frozen this long despite inputs gets click, Enter, Space, Escape (0: off)
 UNSTICK_EVERY_S = 30       # ... at most this often
 REPLAY_GAP_S = 0.6         # between replayed restart actions
-EDIT_FAILS = 2             # improvements of one controller that did worse in a row before one is written anew
 REPAIRS = 2                # a controller that crashes is fixed this often, then given up
-VARY_AFTER_S = 20          # a controller running this long gets a variant tried
-VARIANTS = False           # F50, v23+v24: 10 in-play variants, 7 trials, 0 better; a REPLACE goes to the writer.
-                           # shortcut: the trial code stays, idle; delete it if variants stay off
 SETTLE_S = 3               # after a controller starts, what shows is still the last one's doing: not its own
-TRIAL_S = 25               # how long a variant plays before it is compared with its parent (3 checker readings)
 BEST_MIN_S = 5             # a controller must have played this long to be restarted as the best
 PLAY_S = 20                # a screen the agent stays on this long is a play screen, not a menu
 TICKING = 8                # a display that changed in this many of the last 10 seconds is a clock
@@ -161,7 +153,6 @@ STEER = {'arrowleft': (-1, 0), 'a': (-1, 0), 'keya': (-1, 0), 'arrowright': (1, 
 DIRECTIONS = {'left': (-1, 0), 'right': (1, 0), 'up': (0, -1), 'down': (0, 1)}
 HIT_GAP = 10               # threats()/best_move(): boxes closer than this many grid units count as touching
 LOOK_STEP = 0.1            # ... predicted every this many seconds
-DANGER_KINDS = ('enemy', 'hazard', 'shot')
 OWN_S = 0.5                # O2: a thing that appears this soon after a non-steering key, next to self, is self's own shot
 OWN_GAP = 3 * HIT_GAP      # ... this close to self (grid units)
 OWN_BIN = 3                # ... a color seen spawning so this often: all things of that color are own shots
@@ -198,7 +189,7 @@ def _gap(a, ax, ay, b, bx, by):
 def _danger(o, mem):
     """Dangerous: enemy, hazard, shot; E2 fallback: also a tracked unknown thing while the note names dangers and no
     kind is known yet (v9, dodge_that_shit: no kinds at all, so threats() and best_move() saw nothing)."""
-    return o.get('kind') in DANGER_KINDS or bool(mem.get('unknown_danger') and o.get('kind') == 'unknown'
+    return o.get('kind') in DANGER or bool(mem.get('unknown_danger') and o.get('kind') == 'unknown'
                                                 and o.get('age', 0) >= 3)   # O3: "static" and "own" never count
 
 
@@ -345,7 +336,7 @@ def objects(frame, mem):
     """The things that move on the screen, for controllers: a list of {"x", "y", "w", "h", "vx", "vy", "color",
     "age", "kind"} on the 0-999 grid, velocity in grid units per second, color [r, g, b], age = calls tracked.
     kind: "self" (moved with the steering keys, mem["_track"]["keys"]), else what the brief names its color (mem["brief_kinds"])
-    (enemy, hazard, pickup, shot, other), else "unknown". Things are what differs from a background that follows
+    (hazard, pickup), else "unknown". Things are what differs from a background that follows
     the screen slowly (one standing still fades into it in a few seconds); a scrolling screen is followed first.
     Also sets mem["self"] (the last self seen, with "blocked": steered directions it did not move in) and
     mem["area"] (x0, y0, x1, y1 where things moved so far). State lives in mem["_track"]; time from mem["now"].
@@ -548,10 +539,11 @@ class Agent:
     playbook = None   # learning runs: the developer's text for a game that waits for input (D2; None in real play)
     templates = ()    # phase C: the train games' best phase-B attempts; the agent picks one in the run (none in real play)
     principles = False   # phase C: genre principles for strategy and puzzle notes (qwen.PRINCIPLES), until measured
+    stages = ()       # learning runs: the milestones of the game's first attempt with any, kept for later attempts (F54 B4)
 
     def __init__(self):
         self.pool = ThreadPoolExecutor(1)                        # the player
-        self.background = ThreadPoolExecutor(MAX_BACKGROUND)     # writer, variant, checker, analyst
+        self.background = ThreadPoolExecutor(MAX_BACKGROUND)     # writer, checker, analyst
         self.jeff_pool = ThreadPoolExecutor(1)                   # Jeff, so a slow yes/no never holds up the player
         self.last_t = float('inf')
         self._reset()
@@ -580,10 +572,6 @@ class Agent:
         back, for `goal`. frame is the screen scaled to GRID x GRID, RGB numpy. Or None."""
         return None
 
-    def vary(self, obs, entry, view):
-        """The variant writer: code of a variant of `entry` (id, desc, code) that should do better, or None."""
-        return None
-
     def repair(self, obs, entry, view):
         """The repairer: `entry` (id, desc, code, error) with only the cause of its crash fixed, or None."""
         return None
@@ -598,27 +586,15 @@ class Agent:
         """Phase C: the one of self.templates that plays most like this game, or None."""
         return None
 
-    def plan(self, obs, view):
-        """The planner: {"plan": [{"goal": str, "check": str}, ...]} (3-5 subgoals), or None."""
-        return None
-
-    def check_plan(self, obs, view):
-        """The checker on the plan: {"done": [subgoal numbers from 1 reached on the screen]}, or None."""
-        return None
-
     @staticmethod
     def wants_plan(note):
         """A plan helps where the next move needs thought more than speed."""
         return bool(re.search(r'Type:.*(strateg|puzzle|turn|board|card|tactic)', note or '', re.I))
 
-    def _thinking(self):
-        """A game where each move counts: it waits for input, or the note calls it a strategy or puzzle game (v16:
-        glitched_15 read as real-time from its glitch effects, so its moves were neither capped nor kept from the self test)."""
-        return bool(self.locked)   # F44: one switch, set once; F50: real-time until then, no guess
-
     def slow(self):
         """D1: a game that waits for input, where thinking beats speed: as locked (F44); real-time until the lock
-        (F50, v23/v24: the screen's guess on rainbow's menu read turn-based at 9.4 s and started the planner)."""
+        (F50, v23/v24: the screen's guess on rainbow's menu read turn-based at 9.4 s). It also caps a sequence's moves
+        and refuses repeated moves (v16 glitched_15: read as real-time from its glitch effects, moves went uncapped)."""
         return bool(self.locked)
 
     def _careful(self):
@@ -645,7 +621,7 @@ class Agent:
     def _reset(self):
         self.future = None                  # shortcut: calls still running from the last game delay this one
         self.jobs = []                      # background calls: {key, role, scene, future, ...}
-        self.memory = {'note': None, 'fixes': [], 'probes': [], 'lessons': [], 'progress': [], 'log': [],
+        self.memory = {'note': None, 'fixes': [], 'probes': [], 'lessons': [], 'log': [],
                        'display_box': None, 'signals': 'nothing yet', 'board': None, 'clicks': [],
                        'world': None,   # A: the slow player's world model, carried from move to move
                        'stages': []}    # F52: the analyst's milestones [{text, t reached or None}], frozen once set
@@ -653,7 +629,7 @@ class Agent:
         self.last_frames = deque(maxlen=12)   # (game time, jpeg), one a second
         self.attempts = []                    # durations of ended attempts
         self.deaths = []                      # ... of those that ended in a death, not a round's end
-        self.controller = self.entry = self.trial = None
+        self.controller = self.entry = None
         self.probes, self.queue, self.queue_t = [], [], 0
         self.wake = 'new game'
         self.writing = None                   # the writer's current goal
@@ -684,10 +660,9 @@ class Agent:
         self.over_times = []                  # when attempts ended
         self.stops = []                       # (game time, status, reason) whenever a controller stopped
         self.resume_t = None                  # a game over waiting for play to resume, to time the restart
-        self.variants, self.verdicts, self.stats = Counter(), Counter(), Counter()
+        self.verdicts, self.stats = Counter(), Counter()
         self.first_scene_t = self.first_play_delay = None
         self.epoch = self.hard_epoch = 0      # the decision counter; its last rise not caused by a game over
-        self.memory['plan'], self.plan_t = [], 0.0
         self.probe_keys, self.used_keys = [], Counter()   # keys the control check tried / keys played outside it
         self.pending_probes, self.probe_t0 = [], 0.0
         self.probe_results = {}               # control label -> [(situation, screen share, share round the pointer)]
@@ -697,7 +672,7 @@ class Agent:
         self.idle_moves = deque(maxlen=MODE_WINDOW)   # per idle second: did the screen change on its own?
         self.seen_real_time = False                   # once real-time, turn-based again only after a whole still window
         # F44: thinking game or not, locked at the first note revision (its Waits line, else the screen's mode then);
-        # before that slow() and _thinking() read mode and note. v19-v21: mode flips swung captain 3100 <-> 100
+        # before that slow() reads mode and note. v19-v21: mode flips swung captain 3100 <-> 100
         self.locked, self.lock_retry, self.menu_checks = None, False, 0
         self.prev_small = self.start_small = None     # last second's preview; the very first screen's
         self.left_start = self.on_start = self.restart_pending = False
@@ -705,7 +680,7 @@ class Agent:
         self.helper_exit, self.helper_last = False, None   # the start exit is the helper's guess; its last input
         self.help_until, self.help_back, self.left_at, self.help_prev = HELP_S, None, None, None   # A
         self.layers, self.prefer, self.att_steps = {'controller': [], 'player': []}, None, Counter()   # B
-        self.play_numbers = []                # (time, number) read while the state was playing
+        self.read_in_play = False             # F52: a number was read in play this game: a death then shows in it
         self.memory['constraints'], self.resources = [], Counter()   # D
         self.still_small, self.still_t, self.unstick_t, self.unstick_pending = None, 0.0, -UNSTICK_EVERY_S, False   # E
         self.start_actions, self.start_exit = [], []   # actions taken on the first screen / the ones that left it
@@ -722,18 +697,22 @@ class Agent:
         self.stage_yes, self.stage_first = {}, {}   # per stage index: yes in a row, the time of the first of them
         self.progress_t = 0.0                 # the latest progress event, for the stuck signal
         self.window_t = 0.0                   # B: the current window of play began
+        if self.stages:   # F54 B4: later attempts of a learning run are judged by the same milestones (InterEvolve)
+            self.memory['stages'] = [{'text': s, 't': None} for s in self.stages]
+            self.stats['stages carried'] = 1
+            self.events.append((0.0, 'evaluator stages carried over (frozen): ' + ' ; '.join(self.stages)))
 
     def _view(self, t, **extra):
         """A snapshot for a model role: copies, so threads never see memory change under them."""
         m = self.memory
         e = self.entry
         return {'note': m['note'], 'fixes': list(m['fixes']), 'probes': list(m['probes']),
-                'lessons': list(m['lessons']), 'progress': list(m['progress']), 'log': list(m['log']),
+                'lessons': list(m['lessons']), 'numbers': list(m['numbers'][-10:]), 'log': list(m['log']),
                 'signals': m['signals'], 'library': self.library_text(t), 'writing': self.writing,
                 'playing': e and {'id': e['id'], 'desc': e['desc'], 'code': e['code'],
                                   'seconds': t - self.controller_start, 'readings': list(e['readings'])},
                 'frames': [jpeg for _, jpeg in self.last_frames],
-                'plan': [dict(g) for g in m['plan']], 'mode': m['mode'],
+                'mode': m['mode'],
                 'metric': self.metric(), 'constraints': list(m['constraints']), 'prefer': self.prefer,
                 'stages': [dict(s) for s in m['stages']],
                 'board': m['board'], 'clicks': list(m['clicks']), 'world': m['world'],
@@ -815,8 +794,6 @@ class Agent:
             except Exception as e:   # bad model reply: tell the player on its next call
                 self._wake(t, f'your last reply failed: {e!r}')
         self._collect(obs, t)
-        if action is None and self.trial and t >= self.trial['end']:
-            action = self._end_trial(t, image)
         if action is None and not self.left_start and t < self.help_until and not self.controller and not self.queue:
             action = self._help_start(t, obs, image)
         if self.pending_probes and not self.controller and not self.queue and not self.probes:
@@ -968,8 +945,7 @@ class Agent:
             m['log'] = (m['log'] + [updates['log']])[-20:]
         if updates.get('progress'):
             text, number = updates['progress']
-            m['progress'].append((seen, text))
-            if number is not None:
+            if number is not None:   # F54 B2: every role's numbers go to memory['numbers'], which all roles see
                 self._read(seen, number, updates.get('state'), self.entry if current else None)
         self._state(t, updates.get('state'), 'player')
         if updates.get('board'):
@@ -1008,21 +984,12 @@ class Agent:
             self.notes_due.pop(0)
         e = self.entry
         if e and t - self.controller_t >= CHECK_S and self._job('checker', 'checker', self.check, obs, entry=e['id']):
-            self.controller_t = t   # also during a trial: its readings feed the progress that decides it
-        tries = e and sum(x['parent'] == e['id'] for x in self.library)
-        if (VARIANTS and e and not self.trial and self.runtime(e, t) >= VARY_AFTER_S
-                and t >= e.get('vary_t', 0)
-                and self._job('variant', 'variant', self.vary, obs,
-                              {'id': e['id'], 'desc': e['desc'], 'code': e['code'], 'tries': tries}, entry=e['id'])):
-            e['vary_t'] = t + 30
+            self.controller_t = t
         if self.verify_t is not None and t >= self.verify_t and self.metric() and self._job(
                 'analyst:verify', 'analyst', self.analyse, obs, 'verify', metric_i=m['metric_i']):
             self.verify_t = None
-        plan = m['plan']
-        if plan and all(g['done'] for g in plan):
-            self._job('planner', 'planner', self.plan, obs)   # all reached: plan the next steps
-        elif plan and t - self.plan_t >= CHECK_S and self._job('checker:plan', 'checker', self.check_plan, obs):
-            self.plan_t = t
+            self.stats['verify calls'] += 1                                  # F54 B1: the numbers it sees
+            self.stats['verify numbers given'] += len(m['numbers'][-8:])
 
     def _collect(self, obs, t):
         for job in [j for j in self.jobs if j['future'].done()]:
@@ -1049,21 +1016,12 @@ class Agent:
         except Exception as e:
             self._wake(t, f'the controller written for "{goal}" failed to load: {e!r}')
             return
-        if here and not self.trial:
+        if here:
             self._start(entry, t)
             self.events.append((t, f"writer's #{entry['id']} for \"{goal}\" started"))
-        else:   # meant for another screen, or a trial runs: keep it for later
+        else:   # meant for another screen: keep it for later
             entry['status'] = 'stored'
             self.events.append((t, f"writer's #{entry['id']} stored (written for screen #{job['scene']})"))
-
-    def _got_variant(self, job, code, here, obs, t):
-        if not code:
-            return
-        if here and self.entry and self.entry['id'] == job['entry'] and not self.trial:
-            self._start_trial(code, t)
-        else:
-            entry = self._new_entry(code, t, scene=job['scene'], parent=job['entry'])
-            entry['status'] = 'stored'
 
     def _got_checker(self, job, verdict, here, obs, t):
         if not verdict:
@@ -1094,28 +1052,9 @@ class Agent:
             self._stop(t, 'menu', 'stood on a menu', wake=f"controller #{entry['id']} stood on a menu for "
                        f"{MENU_CHECKS} checks and was stopped: start the game yourself")
             return
-        if (verdict.get('dead') and verdict.get('state') != 'level_end' and self.trial and self.trial['entry'] is entry and self.entry is entry
-                and self._settled(entry, job['t'])   # a death right after the switch is the parent's
-                and self._early_death(job['t'] - self.attempt_t)):   # dying as usual says nothing about it
-            parent = self._fail_trial(t, 'it lost a life')
-            self._start(parent, t)
-            self.events.append((t, f"controller #{parent['id']} plays again"))
-            return
-        if kind == 'REPLACE' and self.entry is entry and self.writing is None and not self.trial:
-            reason = verdict.get('reason', '')
-            # improve the controller that plays rather than write a new one; anew only after EDIT_FAILS worse edits
-            if VARIANTS and self._edit_fails(entry) < EDIT_FAILS:
-                if self._job('variant', 'variant', self.vary, obs, {'id': entry['id'], 'desc': entry['desc'],
-                             'code': entry['code'], 'tries': 1, 'symptom': reason}, entry=entry['id']):
-                    self.events.append((t, f"improving #{entry['id']}: {reason[:80]}"))
-            else:
-                self.writing = f"replace #{job['entry']}: {reason}"
-                self._job('writer', 'writer', self.write, obs, self.writing)
-
-    def _edit_fails(self, entry):
-        """Edits of `entry` that played worse than it or crashed."""
-        return sum(x['parent'] == entry['id'] and (x['status'].startswith('worse') or x['status'] == 'crashed')
-                   for x in self.library)
+        if kind == 'REPLACE' and self.entry is entry and self.writing is None:   # F50: variants gone (0 of 7 better)
+            self.writing = f"replace #{job['entry']}: {verdict.get('reason', '')}"
+            self._job('writer', 'writer', self.write, obs, self.writing)
 
     def _got_repair(self, job, code, here, obs, t):
         old = self.library[job['entry'] - 1]
@@ -1127,7 +1066,7 @@ class Agent:
             self.events.append((t, f"repair of #{old['id']} failed to load: {e!r}"))
             return
         entry['repairs'] = old.get('repairs', 0) + 1
-        if here and not self.trial and self.controller is None:
+        if here and self.controller is None:
             self._start(entry, t)
             self.events.append((t, f"repaired #{old['id']} as #{entry['id']}, started"))
         else:
@@ -1143,9 +1082,14 @@ class Agent:
         if brief:   # B2: the brief's 'Score is ...' as one more guess, after the analyst's own
             result['metrics'] = [*(result.get('metrics') or []), brief][:3]
         if result.get('metrics'):   # the metric is an assumption: the analyst tests its prediction later
-            self.memory['metrics'], self.memory['metric_i'], self.verify_t = result['metrics'], 0, t + VERIFY_S
-            self.memory['numbers'], self.verify_fails = [], 0
-            self.record = self.last_read = None   # a new metric: a new frontier
+            old, new = (self.metric() or {}).get('metric'), result['metrics'][0]['metric']
+            self.memory['metrics'], self.memory['metric_i'] = result['metrics'], 0
+            if old is not None and old.strip().lower() == new.strip().lower():
+                self.stats['metric kept'] += 1   # F54 A4: the same metric again keeps its numbers, frontier and tests
+            else:
+                self.verify_t, self.memory['numbers'], self.verify_fails = t + VERIFY_S, [], 0
+                self.record = self.last_read = None   # a new metric: a new frontier
+                self.stats['metric reset'] += 1
         stages = [s for s in result.get('stages') or [] if not MOTION.search(s)][:STAGES_MAX]
         if stages and not self.memory['stages']:   # F52: frozen once written; no later note can change it
             self.memory['stages'] = [{'text': s, 't': None} for s in stages]
@@ -1166,25 +1110,10 @@ class Agent:
         if job['why'] != 'start' and not self.probed:   # the game itself runs now: plan the control check
             self.probed = True
             self._job('analyst:probe', 'analyst', self.analyse, obs, 'probe')
-        if job['why'] != 'start' and not self.memory['plan'] and self.locked:   # F50: only a locked thinking game
-            self._job('planner', 'planner', self.plan, obs)
 
     def _got_picker(self, job, result, here, obs, t):
         self.template = result
         self.events.append((t, f"template: {result['game'] if result else 'none fits'}"))
-
-    def _got_planner(self, job, result, here, obs, t):
-        if result and result.get('plan'):
-            self.memory['plan'] = [{'goal': g['goal'], 'check': g.get('check', ''), 'done': False} for g in result['plan']]
-            self.plan_t = t
-            self.events.append((t, f"planner: {len(self.memory['plan'])} subgoals"))
-
-    def _got_checker_plan(self, job, result, here, obs, t):
-        for number in (result or {}).get('done', []):
-            if 1 <= number <= len(self.memory['plan']) and not self.memory['plan'][number - 1]['done']:
-                self.memory['plan'][number - 1]['done'] = True
-                self.stats['subgoals reached'] += 1
-                self.events.append((t, f"subgoal {number} reached: {self.memory['plan'][number - 1]['goal'][:60]}"))
 
     def _got_analyst_probe(self, job, result, here, obs, t):
         """The control check never stops a controller: it waits until none plays (and is dropped if one starts)."""
@@ -1223,7 +1152,7 @@ class Agent:
             return
         self.verify_fails += 1
         recent = [(s, v) for s, v in m['numbers'] if s >= t - MOVING_S]
-        moving = (self.window_gain(recent, t - MOVING_S, t) or 0) > 0
+        moving = self.gain_between(t - MOVING_S, t, 'number') > 0   # F54 C4: the number's own progress events
         following = m['metrics'][m['metric_i'] + 1] if m['metric_i'] + 1 < len(m['metrics']) else None
         if self.verify_fails < VERIFY_FAILS or moving:
             self.verify_t = t + VERIFY_S
@@ -1332,9 +1261,9 @@ class Agent:
         self._stop(t, 'ok', 'replaced by an action')
         self.probes, self.queue = [], []
         action = Action(decision['tool'], decision.get('params') or {})
-        if action.tool == 'sequence' and self._thinking():
+        if action.tool == 'sequence' and self.slow():
             self._cap_moves(t, action)
-        if self._thinking() and self._repeat(decision, action, t, image):
+        if self.slow() and self._repeat(decision, action, t, image):
             return None
         if action.tool == 'sequence' and (self.facts or {}).get('step_gap'):
             steps = action.params.get('steps') or []
@@ -1500,11 +1429,14 @@ class Agent:
         seconds = sum(b - a for a, b in spans)
         return sum(self.gain_between(a, b) for a, b in spans) * 60 / seconds if seconds else 0.0
 
-    def gain_between(self, start, end):
+    def gain_between(self, start, end, what=''):
         """F52: the progress points of (start, end]. A number's change is spread over the time between its two
-        readings (EARN credits the stretch before a rise), so a window or controller gets only its own share."""
+        readings (EARN credits the stretch before a rise), so a window or controller gets only its own share.
+        what: only events whose name starts so ('number', 'stage', 'death')."""
         total = 0.0
-        for a, b, points, _ in self.gains:
+        for a, b, points, name in self.gains:
+            if not name.startswith(what):
+                continue
             if b <= a:
                 total += points if start < b <= end else 0.0
             else:
@@ -1524,7 +1456,7 @@ class Agent:
         self.memory['numbers'].append((seen, number))
         if state not in ('playing', 'paused', None):
             return   # a menu's number is no play
-        self.play_numbers.append((seen, number))
+        self.read_in_play = True
         if entry is not None and self._settled(entry, seen):
             entry['readings'].append((seen, number))   # shown to the checker; the ranking is by gain()
         attempt, value, last = bisect.bisect(self.over_times, seen), self.sign() * number, self.last_read
@@ -1576,19 +1508,6 @@ class Agent:
         self.stage_last = i
         self.stage_job = {'stage': stages[i], 't': t, 'future': self.jeff_pool.submit(self.trigger, obs, stages[i]['text'])}
         self.stats['stage checks'] += 1
-
-    def window_gain(self, readings, start, end):
-        """Per minute, how the number read improved between start and end; None without two readings there. Only the
-        metric's own test (verify) uses it: play is judged by gain_between (F52)."""
-        # per attempt: the number's reset at a game over is not a loss of whoever played then
-        attempts = {}
-        for s, v in readings:
-            if start <= s <= end:
-                attempts.setdefault(bisect.bisect(self.over_times, s), []).append((s, v))
-        runs = [(r[-1][1] - r[0][1], r[-1][0] - r[0][0]) for r in attempts.values() if len(r) > 1]
-        if not runs:
-            return None
-        return self.sign() * sum(d for d, _ in runs) * 60 / max(sum(s for _, s in runs), 1)
 
     def _best(self, scene, t):
         good = [e for e in self.library if e['scene'] == scene and e['status'] == 'ok'
@@ -1644,13 +1563,7 @@ class Agent:
                     and isinstance(v, list) else v for k, v in d.items()})
                 choice['params'] = to_pixels(choice.get('params') or {}, *image.size)
         except Exception as e:
-            crashed, trial = self.entry, self.trial
-            if trial and trial['entry'] is crashed:   # a crashing edit: its parent worked, so it plays on
-                self.trial = None
-                self._stop(t, 'crashed', repr(e))
-                self.events.append((t, f"variant #{crashed['id']} crashed ({e!r:.80}): back to #{trial['parent']['id']}"))
-                self._start(trial['parent'], t)
-                return self._run_controller(t, image)
+            crashed = self.entry
             self._stop(t, 'crashed', repr(e), wake=f'controller crashed: {e!r}')
             if crashed.get('repairs', 0) < REPAIRS:
                 self._job('repair', 'writer', self.repair, self._obs, {'id': crashed['id'], 'desc': crashed['desc'],
@@ -1667,61 +1580,9 @@ class Agent:
             return None
         return Action(choice['tool'], choice.get('params') or {})
 
-    def _start_trial(self, code, t):
-        parent = self.entry
-        entry = self._new_entry(code, t, parent=parent['id'])
-        self._start(entry, t)
-        parent['status'] = 'ok'   # paused, not failed
-        self.trial = {'entry': entry, 'parent': parent, 'start': t, 'end': t + SETTLE_S + TRIAL_S,
-                      'parent_since': parent.get('since', t)}
-        self.controller_t = t - CHECK_S + SETTLE_S   # the first reading once the switch has settled
-        self.events.append((t, f"trying variant #{entry['id']} of #{parent['id']}"))
-
     def _settled(self, entry, t):
         """Whether what shows at t is the doing of `entry`: SETTLE_S after its latest start."""
         return 'since' not in entry or t >= entry['since'] + SETTLE_S
-
-    def _early_death(self, alive):
-        """Whether an attempt that lasted `alive` s ended sooner than attempts usually do (median of 2 or more)."""
-        return len(self.deaths) < 2 or alive < statistics.median(self.deaths)
-
-    def _fail_trial(self, t, why, alive=None, judge=True):
-        """A variant on trial whose player died or whose run ended is worse than its parent, whatever it read,
-        if it died sooner than an attempt usually lasts (alive: how long this attempt had lasted)."""
-        trial, self.trial = self.trial, None
-        if not trial:
-            return None
-        variant = trial['entry']
-        if not judge or t < trial['start'] + SETTLE_S or (alive is not None and not self._early_death(alive)):
-            self.events.append((t, f"variant #{variant['id']} on trial: {why}, no sooner than usual; no verdict"))
-            return trial['parent']   # too soon to be its doing, or a death as usual: no verdict on it
-        if self.entry is variant:
-            self._stop(t, f"worse than #{trial['parent']['id']}", why)
-        elif variant['status'] in ('ok', 'running', 'no progress'):   # already stopped by the game over
-            variant['status'], variant['reason'] = f"worse than #{trial['parent']['id']}", why
-        self.variants['dropped'] += 1
-        self.events.append((t, f"variant #{variant['id']} on trial: {why}; back to #{trial['parent']['id']}"))
-        return trial['parent']
-
-    def _end_trial(self, t, image):
-        trial, self.trial = self.trial, None
-        variant, parent = trial['entry'], trial['parent']
-        if self.entry is not variant:   # it was stopped or replaced meanwhile
-            return None
-        # F52's progress per minute: the variant's TRIAL_S against the parent's last 30 s before it
-        start = trial['start']
-        ours = self.gain_between(start + SETTLE_S, t) * 60 / max(t - start - SETTLE_S, 1)
-        before = max(start - 30, trial['parent_since'] + SETTLE_S)
-        theirs = self.gain_between(before, start) * 60 / (start - before) if start > before else None
-        if ours > 0 and (theirs is None or ours > (1.2 * theirs if theirs > 0 else theirs)):
-            self.variants['kept'] += 1
-            self.events.append((t, f"variant #{variant['id']} beats #{parent['id']} ({ours:+.0f} vs {theirs}/min): kept"))
-            return None
-        self.variants['dropped'] += 1
-        self._stop(t, f"worse than #{parent['id']}", f'{ours} vs {theirs} per minute read')
-        self.events.append((t, f"variant #{variant['id']} is not better than #{parent['id']}: back to #{parent['id']}"))
-        self._start(parent, t)
-        return self._run_controller(t, image)
 
     # --- control check ---
 
@@ -2014,14 +1875,12 @@ class Agent:
             return
         ended = t - self.attempt_t        # measured before the next attempt's clock starts
         self.over_seen, self.was_playing = True, False   # P1: the start screen is a menu again until play is reported
-        self._fail_trial(t, 'the round ended' if source == 'round end' else 'the run ended', alive=ended,
-                         judge=source != 'round end')   # a round that simply ended judges no one
         self.attempts.append(ended)
         if source == 'round end':   # A: a new level may work otherwise (the ARC-AGI-3 winner clears it there too)
             self.memory['world'] = None   # shortcut: kept over a game over, since the same level starts again
         if source != 'round end':
             self.deaths.append(ended)
-            if not self.play_numbers:   # F52: with a number read, the death shows in it already
+            if not self.read_in_play:   # F52: with a number read, the death shows in it already
                 self._gain(t, t, DEATH_POINTS, 'death')
         if LAYERS:
             self._layer_window(t, ended=True)

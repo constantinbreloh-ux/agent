@@ -83,7 +83,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
             log.flush()
             print('Events:', [(round(t, 1), e[:100]) for t, e in agent.events])
             try:
-                writes = [r for r in replies if r[5] in ('writer', 'variant')]
+                writes = [r for r in replies if r[5] == 'writer']
                 # the main signal from now on: the best number read, scaled like the leaderboard (games.json reference;
                 # for a survival metric, the longest attempt)
                 sc = specs[name]['scoring']
@@ -98,7 +98,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 roles = {role: f"{sum(r[5] == role for r in replies)} calls, {median(r[3] for r in replies if r[5] == role)} s, "
                                f"{median(r[4] for r in replies if r[5] == role)} tok out, "
                                f"{median(r[7] for r in replies if r[5] == role and r[7])} tok in"
-                         for role in ('player', 'jeff', 'locate', 'writer', 'variant', 'checker', 'analyst', 'planner')}
+                         for role in ('player', 'jeff', 'locate', 'writer', 'checker', 'analyst')}
                 alone = median(r[3] for r in replies if r[5] == 'player' and r[6] == 1)
                 shared = median(r[3] for r in replies if r[5] == 'player' and r[6] > 1)
                 stuck = [(round(t), e[:60]) for t, e in agent.events if e.startswith('no progress')]
@@ -150,19 +150,13 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                     'state samples': agent.memory['states'][::max(1, len(agent.memory['states']) // 10)][:10],
                     'F52 stages (text, reached at s)': [(st['text'][:50], st['t'] and round(st['t'])) for st in agent.memory['stages']],
                     'F52 progress points, stage checks': (round(agent.gain_between(float('-inf'), float('inf')), 2), agent.stats['stage checks']),
-                    'plan (reached/total)': (sum(g['done'] for g in agent.memory['plan']), len(agent.memory['plan'])),
-                    'plan': [g['goal'][:60] for g in agent.memory['plan']],
-                    'variant patch / full (calls, median s, median tok)': [
-                        (len(c), median(r[3] for r in c), median(r[4] for r in c)) for c in (
-                            [r for r in replies if r[5] == 'variant' and r[1].startswith('variant: P of')],
-                            [r for r in replies if r[5] == 'variant' and not r[1].startswith('variant: P of')])],
                     'round ends (level_end, no death)': agent.stats['game over by round end'],
                     'game over per min': round(len(agent.attempts) / max(obs.elapsed_s / 60, 1e-9), 2),
                     'controller share': round(sum(v for k, v in tools_used.items() if k.startswith('controller')) / max(turns, 1), 2),
                     'controller stops per min': round(len(agent.stops) / max(obs.elapsed_s / 60, 1e-9), 2),
                     'stop reasons': dict(Counter(f"{status}: {re.sub(r'[#0-9.]+', '#', reason)[:40]}"
                                                  for _, status, reason in agent.stops).most_common(8)),
-                    'variants': dict(agent.variants), 'display box': agent.memory.get('display_box'),
+                    'display box': agent.memory.get('display_box'),
                     'display ticks like a clock': agent.ticking,
                     'probes': agent.memory.get('probes'), 'note': agent.memory.get('note'),
                     'lessons': agent.memory.get('lessons'), 'actions': dict(tools_used),

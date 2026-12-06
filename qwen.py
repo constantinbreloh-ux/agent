@@ -87,8 +87,8 @@ Progress: <just the number of the current metric (below) on this screen, e.g. 12
 {STATE_LINE}
 Note: <only if a line of the game note is wrong: the corrected line, e.g. "Progress display: 0,930,999,999">
 {action}
-With a plan, work through its current subgoal. If a menu or game-over screen shows, start the game the way the
-brief or the screen says. If something did not help, try something different. {SURVIVE}'''
+Work toward the next milestone not reached yet (listed above, if any). If a menu or game-over screen shows, start
+the game the way the brief or the screen says. If something did not help, try something different. {SURVIVE}'''
     examples = '\n'.join(f'                   WHEN: {condition} | {forms[1] if line else forms[0]}'
                          for condition, *forms in WHEN_EXAMPLES)
     # run 5: four waits at the start of a dodging game, hit after 1.7 s -> "never only wait"
@@ -114,7 +114,7 @@ Then exactly one of:
 - WRITE: <goal>    a writer writes a controller for this goal (what it should find on screen and what it
                    should do) in about 10 s while you keep playing; it starts by itself when ready.
                    Ask for one when the game needs fast reactions (dodging, aiming, steering, timing).
-With a plan, work through its current subgoal; a sequence can do several steps of it at once.
+Work toward the next milestone not reached yet (listed above, if any); a sequence can do several steps at once.
 Prefer a sequence for fixed routes and menu paths. If a menu or game-over screen shows, start the game the
 way the brief or the screen says. If something did not help, try something different. Never repeat what
 the library lists as failed. {SURVIVE} While the game plays, never only wait: move, dodge or act until a
@@ -153,7 +153,7 @@ Rules:
   (a wall). mem["area"] = [x0, y0, x1, y1]: where things moved so far. mem["now"] is the game time in s,
   mem["dt"] the s since the last call, mem["prev"] the last frame.
   Prediction, after objects() in the same call: ahead(thing, s) -> (x, y) where it will be in s seconds;
-  threats(mem, horizon=2.0) -> the dangerous things (brief kinds enemy, hazard, shot; unknown moving things too
+  threats(mem, horizon=2.0) -> the dangerous things (the brief's kind hazard; unknown moving things too
   while the note names dangers) that will touch you if you stay, soonest first, each with "t" (seconds) and "side"; best_move(mem, horizon=1.0) -> {"move": "left"/"right"/"up"/"down"/"stay",
   "keys": [the key that moved you that way], "room": {move: closest gap}}: the move that keeps the most room,
   from how fast your keys moved you so far. Dodge with best_move while threats() is not empty.
@@ -173,15 +173,8 @@ WRITER = f'''You write controllers for a real-time browser game, for a teammate 
 
 {CONTROLLER}'''
 
-VARY = '''Below is the controller playing now. Improve it step by step, do not rewrite it: keep everything that
-works and change only what should make it clearly better at what counts (e.g. add dodging, better aim, a control it
-ignores, or what is wrong below), at most about 10 lines. Reply with the whole edited controller.'''
-
 REPAIR = '''Below is the controller playing now; it crashed with the error shown. Fix only the cause of that error and
 change nothing else: keep control(frame, mem) as it is. Reply with the whole fixed controller.'''
-
-PATCH = '''Below is a controller that works. Tune it to do clearly better at what counts by changing only its P
-values (colors, thresholds, distances, keys). Reply with one line only: P = {...}'''
 
 CHECKER = '''You check a controller that plays a real-time browser game. The images show the last seconds, oldest
 first; the last image is now. Reply in exactly five lines:
@@ -192,13 +185,6 @@ Verdict: KEEP or REPLACE
 Reason: <one line: what the controller does well or wrong, and what a better one should do>
 REPLACE only when it clearly fails at what counts; while it works, KEEP. Restarting after a game over and
 clicking menus is not the controller's job: never REPLACE for that.'''
-
-PLANNER = '''You plan for a teammate who plays a strategy, puzzle or turn-based browser game in real time.
-Write 3 to 5 subgoals in order, each small enough to reach within a minute and checkable on the screen.
-One per line, exactly: <n>. <subgoal> | check: <what the screen shows once it is reached>'''
-
-PLAN_CHECK = '''Below is a plan of subgoals. The images show the last seconds of the game, the last one is now.
-Reply with one line: Done: <the numbers of the subgoals the screen shows as reached, e.g. 1, 2; or none>'''
 
 GENRES = '''What usually matters, by kind of game (a guide; the brief and the screen decide):
   shooter: dodge shots and enemies, then destroy enemies; aim where they will be
@@ -678,6 +664,17 @@ def to_jpeg(image):
     return out.getvalue()
 
 
+def trim_cut(reply):
+    """F54 A2: a player reply cut at max_tokens. Its ACTION line, if last, loses the unfinished command after its last
+    ';' (v25 rainbow: '...; wait 500; press' failed the whole line, the PLAY NOW click first in it included).
+    Returns (reply, whether a command was dropped)."""
+    lines = reply.rstrip().splitlines()
+    if lines and re.match(r'\s*ACTION:', lines[-1]) and ';' in lines[-1]:
+        lines[-1] = lines[-1][:lines[-1].rindex(';')]
+        return '\n'.join(lines), True
+    return reply, False
+
+
 def python_block(reply):
     code = re.search(r'```python\n(.*?)(```|$)', reply, re.S)
     return code and code.group(1)
@@ -717,6 +714,7 @@ def chat(messages, max_tokens, priority=0, think=False, top=0):
 
 
 class Agent(AutoPilot):
+    local = threading.local()   # per thread: .end of its last call
     replies = []   # every call: (game time, role: event, reply, seconds, tokens, role, calls at once, prompt tokens, end)
     in_flight = 0
     lock = threading.Lock()
@@ -751,6 +749,7 @@ class Agent(AutoPilot):
         finally:
             with Agent.lock:
                 Agent.in_flight -= 1
+        self.local.end = end   # how this thread's last call ended ('stop', 'length', ...): F54 A2
         p = yes_probability(top) if yes else None
         Agent.replies.append((obs.elapsed_s, f'{role}: {event}', reply + (f' (p {p:.2f})' if p is not None else ''),
                               time.time() - began, tokens, role, together, prompt_tokens, end))
@@ -776,9 +775,7 @@ class Agent(AutoPilot):
                    else 'Hint: the screen moves on its own: the game runs in real time.\n' if view['mode'] else '')
                 + ('Control check, what each control changed on screen:\n' + '\n'.join(view['probes']) + '\n'
                    if view['probes'] else '')
-                + ('Milestones that count as getting further (fixed for this game, checked on the screen): '
-                   + ' ; '.join(f"{i}. {st['text']}" + (f" [reached at {st['t']:.0f} s]" if st['t'] is not None else '')
-                                for i, st in enumerate(view['stages'], 1)) + '\n' if view.get('stages') else '')
+                + self.stages_text(view)
                 + ('Lessons from earlier runs: ' + ' | '.join(view['lessons'][-3:]) + '\n' if view['lessons'] else '')
                 + ''.join(c + '\n' for c in view.get('constraints') or [])
                 + ('Measured: you play this game better yourself than the controllers so far: play with actions and '
@@ -795,13 +792,14 @@ class Agent(AutoPilot):
                    f"{view['template']['playbook']}\n" if (view.get('template') or {}).get('playbook') else ''))
 
     @staticmethod
-    def plan_text(view):
-        if not view['plan']:
-            return ''
-        current = next((i for i, g in enumerate(view['plan']) if not g['done']), None)
-        return 'Plan:\n' + '\n'.join(
-            f"{i + 1}. [{'done' if g['done'] else 'NOW' if i == current else 'later'}] {g['goal']} (check: {g['check']})"
-            for i, g in enumerate(view['plan'])) + '\n'
+    def stages_text(view):
+        """F52's milestones for every role; F54 C5: they are also the plan, the first one not reached is NEXT."""
+        stages = view.get('stages') or []
+        nxt = next((i for i, st in enumerate(stages) if st['t'] is None), None)
+        return ('Milestones that count as getting further (fixed for this game, checked on the screen; your plan): '
+                + ' ; '.join(f"{i + 1}. {st['text']}" + (f" [reached at {st['t']:.0f} s]" if st['t'] is not None
+                                                         else ' [NEXT]' if i == nxt else '')
+                             for i, st in enumerate(stages)) + '\n') if stages else ''
 
     # --- the roles ---
 
@@ -811,13 +809,12 @@ class Agent(AutoPilot):
                 f"What just happened: {event}.\n"
                 f"Result of the last action: {obs.last_action}\n"
                 f"Measured on screen: {view['signals']}\n"
-                "Progress you read so far (game time: progress): "
-                + (', '.join(f'{pt:.0f} s: {p}' for pt, p in view['progress'][-10:]) or 'none') + '\n'
+                "Numbers read so far for the metric, by you and the checker (game time: number): "
+                + (', '.join(f'{pt:.0f} s: {v:g}' for pt, v in view['numbers']) or 'none') + '\n'
                 + (f"Playing now: controller #{playing['id']} ({playing['desc']}), for {playing['seconds']:.0f} s.\n"
                    if playing else 'No controller is playing.\n')
                 + f"Controller library:\n{view['library']}\n"
                 + (f"The writer is writing: {view['writing']}\n" if view['writing'] else '')
-                + self.plan_text(view)
                 + "Your recent replies, oldest first:\n"
                 + ('\n'.join(view['log'][-6:]) or 'none') + '\n')
         # 300, from run 31 (no cap): every reply outside long sequences fit (max 189 tokens); a sequence step costs
@@ -841,6 +838,10 @@ class Agent(AutoPilot):
         else:
             reply = self.ask(obs, 'player', event, player_prompt(), text + 'Your reply:', 300, (),
                              lead=self.context(obs, view))
+        if getattr(self.local, 'end', '').startswith('length'):   # F54 A2: cut at max_tokens: last command unfinished
+            reply, dropped = trim_cut(reply)
+            self.stats['player cut'] += 1
+            self.stats['player tail dropped'] += dropped
         progress = re.search(r'^\s*Progress:\s*(.+)$', reply, re.M)
         fix = re.search(r'^\s*Note:\s*(.+)$', reply, re.M)
         decision = parse(reply, obs.info['width'], obs.info['height'])
@@ -957,6 +958,12 @@ class Agent(AutoPilot):
                 reply = self.ask(types.SimpleNamespace(elapsed_s=t, image=image), 'judge', condition[:60], JUDGE,
                                  'Your reply:', 1200, lead=brief + f'Condition: {condition}\n', think=True)
                 said = re.search(r'Answer:\s*(yes|no)', reply, re.I)
+                if not said:   # F54 A3, v25: 15 of 50 thoughts cut at 1200 tokens before the Answer line: ask it plainly
+                    self.stats['judge retries'] += 1
+                    reply = self.ask(types.SimpleNamespace(elapsed_s=t, image=image), 'judge', condition[:60] + ' (no thinking)',
+                                     JUDGE, 'Reply with one line only: Answer: Yes or Answer: No', 10,
+                                     lead=brief + f'Condition: {condition}\n')
+                    said = re.search(r'Answer:\s*(yes|no)', reply, re.I)
                 if said:
                     n += 1
                     agree += (said.group(1).lower() == 'yes') == (p >= JEFF_YES)
@@ -973,16 +980,6 @@ class Agent(AutoPilot):
                 + f"Write a controller for this goal: {goal}")
         # one controller, improved step by step: in runs 20-22 module sets scored far below it
         return self.controller_code(obs, 'writer', goal[:60], text, self.context(obs, view))
-
-    def vary(self, obs, entry, view):
-        text, lead = f"Controller #{entry['id']} ({entry['desc']}):\n```python\n{entry['code']}```\n", self.context(obs, view)
-        if entry.get('symptom'):   # what the checker found wrong
-            text += f"What is wrong: {entry['symptom']}\n"
-        old = re.search(r'^P\s*=\s*\{.*\}\s*$', entry['code'], re.M)
-        if old and not (entry.get('tries') or entry.get('symptom')):   # first a patch of its values: a few tokens instead of a whole controller
-            new = re.search(r'^\s*P\s*=\s*\{.*\}', self.ask(obs, 'variant', f"P of #{entry['id']}", WRITER, text + PATCH, 150, lead=lead), re.M)
-            return new and entry['code'].replace(old.group(0), new.group(0).strip())
-        return self.controller_code(obs, 'variant', f"of #{entry['id']}", text + VARY, lead)
 
     def repair(self, obs, entry, view):
         text = f"Controller #{entry['id']} ({entry['desc']}):\n```python\n{entry['code']}```\nError: {entry['error']}\n"
@@ -1019,6 +1016,12 @@ class Agent(AutoPilot):
             else:
                 text += f"  controller it played: {a['code'].splitlines()[0]}\n"
             text += f"  watcher's yes answers per ASK question: {a['jeff']}\n" if a['jeff'] else ''
+            # F54 B3: the milestones and our own progress points, which judged the controllers during the attempt
+            text += f"  milestones: {a['stages']}\n" if a.get('stages') else ''
+            text += (f"  progress points (milestones reached + the number rising, our own measure): {a['points']}\n"
+                     if a.get('points') is not None else '')
+        if attempts[-1].get('note'):
+            text += f"Game note of the last attempt (the analyst's):\n{attempts[-1]['note']}\n"
         if self.slow():   # D2: a pixel controller for petty_kingdoms read the map by colour and never conquered
             text += f"Playbook of the best attempt:\n{attempts[best].get('playbook') or 'none'}\n" + DEVELOP_SLOW
             reply = self.ask(obs, 'developer', f'playbook after attempt {len(attempts)}', COACH, text,
@@ -1045,23 +1048,6 @@ class Agent(AutoPilot):
                 'reading': first_number(progress.group(1)) if progress else None,
                 'dead': bool(re.search(r'Dead:\s*yes', reply, re.I)), 'state': state_of(reply)}
 
-    def plan(self, obs, view):
-        done = [g['goal'] for g in view['plan'] if g['done']]
-        reply = self.ask(obs, 'planner', 'plan', PLANNER, ('Already reached: ' + '; '.join(done) + '\n' if done else '')
-                         + 'Your plan:', 300, lead=self.context(obs, view))
-        plan = []
-        for line in reply.splitlines():
-            found = re.match(r'\s*\d+[.)]\s*(.+?)\s*(?:\|\s*check:\s*(.+))?$', line)
-            if found:
-                plan.append({'goal': found.group(1).strip()[:150], 'check': (found.group(2) or '').strip()[:150]})
-        return {'plan': plan[:5]} if plan else None
-
-    def check_plan(self, obs, view):
-        reply = self.ask(obs, 'checker', 'plan', PLAN_CHECK, self.plan_text(view), 40, view['frames'][-4:-1],
-                         lead=self.brief(obs))
-        found = re.search(r'Done:\s*(.*)', reply)
-        return {'done': [int(n) for n in re.findall(r'\d+', found.group(1))] if found else []}
-
     def pick_template(self, obs, view):
         listed = '\n'.join(f"{i}. {t['game']} ({t['genre']}): {t['description'][:200]} Controls: {t['controls'][:120]}"
                            for i, t in enumerate(self.templates, 1))
@@ -1079,7 +1065,7 @@ class Agent(AutoPilot):
             # revised in play, from its last seconds: the metric is read from the running game (run 35: the
             # first note's guesses were copied unchanged), not derived from the brief and a menu
             reply = self.ask(obs, 'analyst', 'note revised' if revise else 'note', REVISE if revise else NOTE,
-                             'Your note so far:\n' + self.note_text(view) if revise else 'Your note:', 250,
+                             'Your note so far:\n' + self.note_text(view) if revise else 'Your note:', 400,   # F54 A1
                              view['frames'][-6:-1] if revise else (), lead=self.brief(obs))
             waits = re.search(r'^\s*Waits:\s*(yes|no)', reply, re.M | re.I)
             return {'note': reply.strip(), 'display_box': display_box(reply), 'metrics': metrics_of(reply),
@@ -1090,7 +1076,7 @@ class Agent(AutoPilot):
             return {'probe': parse_probe(reply, width, height)}
         if task == 'verify':
             metric = view['metric']
-            read = ', '.join(f'{t:.0f} s: {p}' for t, p in view['progress'][-8:]) or 'none'
+            read = ', '.join(f'{t:.0f} s: {v:g}' for t, v in view['numbers'][-8:]) or 'none'   # F54 B1: every role's
             reply = self.ask(obs, 'analyst', 'verify metric', VERIFY,
                              f"Assumed metric: {metric['metric']} (direction {metric['direction']})\n"
                              f"Prediction: {metric['prediction']}\nNumbers read so far: {read}", 30, view['frames'][-6:-1],

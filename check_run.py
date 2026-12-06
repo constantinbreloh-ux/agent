@@ -1,0 +1,82 @@
+"""F54: did each change of plan item 26 work in a learning run? Reads runs/<dir>/learn.json (row 'F54 checks') and
+log.txt, prints one verdict per change and the scores next to v25 (the run before the changes).
+
+python check_run.py runs/gga-learn-latest
+"""
+import json
+import re
+import sys
+from pathlib import Path
+
+V25 = {'rainbow_dash': (0, 0), 'boing_kat': (38, 38), 'captain_katamov': (3100, 3100), 'petty_kingdoms': (1, 1)}
+
+
+def verdict(ok):
+    return 'ok' if ok else 'NICHT ok'
+
+
+def main(folder):
+    rows = json.load(open(Path(folder) / 'learn.json'))
+    log = (Path(folder) / 'log.txt').read_text(errors='replace') if (Path(folder) / 'log.txt').exists() else ''
+    rows = [r for r in rows if 'F54 checks' in r]
+    if not rows:
+        sys.exit('no F54 checks in this run (made before F54?)')
+    c = [r['F54 checks'] for r in rows]
+    tag = [f"{r['game']}#{r.get('attempt', 1)}" for r in rows]
+    out = []
+
+    cut = [x['A1 note replies / cut at max_tokens'] for x in c]
+    stages = [x['stage checks / reached / total'] for x in c]
+    out.append(('A1 note not cut, Stages line kept', verdict(all(n == 0 for _, n in cut) and all(s[2] for s in stages)),
+                ', '.join(f'{t}: {n} cut, {s[2]} stages' for t, (_, n), s in zip(tag, cut, stages))))
+
+    a2 = [x['A2 player cut / tail dropped / not-a-command failures'] for x in c]
+    played = {r['game']: r['F54 checks']['A2 ever played'] for r in rows if r['game'] == 'rainbow_dash'}
+    out.append(('A2 cut replies keep their commands', verdict(sum(f for *_, f in a2) == 0),
+                f'cut {sum(a[0] for a in a2)}, tail dropped {sum(a[1] for a in a2)}, not-a-command failures '
+                f'{sum(a[2] for a in a2)} (v25: 10); rainbow ever played: {played or "not in run"}'))
+
+    judge = [r.get('Jeff check (judge agrees)') or {} for r in rows]
+    empty = [f'{t} {band}' for t, j in zip(tag, judge) for band, v in j.items() if str(v).endswith(' of 0')]
+    retried = sum(x['A3 judge calls / retried'][1] for x in c)
+    out.append(('A3 judge always answers', verdict(not empty), f'retried {retried}; bands "of 0": {empty or "none"}'))
+
+    a4 = [x['A4 metric kept / reset'] for x in c]
+    out.append(('A4 same metric keeps its numbers', 'info',
+                f'kept {sum(k for k, _ in a4)}, reset {sum(r for _, r in a4)} (a reset per attempt is the first note)'))
+
+    b1 = [x['B1 verify calls / numbers given'] for x in c]
+    calls, given = sum(b[0] for b in b1), sum(b[1] for b in b1)
+    out.append(('B1 verify sees every role\'s numbers', verdict(calls == 0 or given > 0),
+                f'{calls} verify calls, {given} numbers given ({given / max(calls, 1):.1f} a call)'))
+
+    out.append(('B2 player sees the checker\'s numbers', 'info', 'in code and tests only; not measured in a run'))
+
+    b3 = re.findall(r'F54 B3 given: note (\w+), stages (\w+), points (\S+)', log)
+    out.append(('B3 developer gets note, milestones, points', verdict(bool(b3) and all(n == 'True' for n, _, _ in b3)),
+                f'{len(b3)} developer calls; stages given in {sum(s == "True" for _, s, _ in b3)}'))
+
+    later = [(t, x['B4 stages carried']) for r, t, x in zip(rows, tag, c) if r.get('attempt', 1) > 1]
+    out.append(('B4 later attempts keep the first milestones', verdict(all(v for _, v in later)) if later else 'info',
+                ', '.join(f'{t}: {v}' for t, v in later) or 'no later attempts'))
+
+    c5 = sum(x['C5 planner or plan-check calls'] for x in c)
+    out.append(('C5 no planner / plan checks', verdict(c5 == 0), f'{c5} calls'))
+
+    reached, total = sum(s[1] for s in stages), sum(s[2] for s in stages)
+    out.append(('Stages (F53/F54 together)', 'info', f'reached {reached} of {total} (v25: 1 of 18), '
+                f'{sum(s[0] for s in stages)} stage checks'))
+
+    width = max(len(a) for a, _, _ in out)
+    print(f"{'Check'.ljust(width)}  Verdict    Details")
+    for name, v, detail in out:
+        print(f'{name.ljust(width)}  {v.ljust(9)}  {detail}')
+    print('\nScores (raw, per attempt) next to v25:')
+    games = dict.fromkeys(r['game'] for r in rows)
+    for g in games:
+        now = [r['raw best'] for r in rows if r['game'] == g]
+        print(f'  {g}: {now}  (v25: {list(V25.get(g, ()))})')
+
+
+if __name__ == '__main__':
+    main(sys.argv[1] if len(sys.argv) > 1 else 'runs/gga-learn-latest')

@@ -327,6 +327,17 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   B data is per attempt (_reset), att1 has no controllers (unseeded), att2 controllers take 80-96 % of steps;
   4 windows per 2-min attempt can never give 3 per layer. Rainbow: menu never left in either attempt (start problem;
   10 reply failures "not a command: press"; click at 798,378 changes nothing); item 22 menu stop worked (26.8 s).
+- F54 Review of the whole agent + v25 data (user: "does everything interlock?"). Truncation explains 3 of F53's puzzles:
+  (A1) REVISE note capped at 250 tokens: 3 of 8 revisions ended 'length' = exactly the attempts without stages
+  (rainbow att1, petty att1+2; the others 198-230 tokens). (A2) player capped at 300: 56 of 286 replies cut; rainbow's
+  '...; wait 500; press' failed the whole line, so 'click 499 378 PLAY NOW' first in it never played (10x 'not a
+  command: press'). (A3) judge thinking capped at 1200: 15 of 50 cut before 'Answer:' -> F53's "0 of 0".
+  Also: (A4) every note with metrics reset record/numbers/verify even for the same metric; (B1) verify saw only the
+  player's progress lines, not the checker's numbers (controllers play 80-96 % of att2); (B2) the player likewise;
+  (B3) the developer got only the brief: no note, stages, F52 points; (B4) stages rewritten each attempt.
+  Bloat: variant/trial code idle (VARIANTS off), _thinking() == slow(), two DANGER lists (enemy/shot never produced
+  since F44), four reading lists, plan + plan-check parallel to stages (F50: half the checker calls).
+  Checked, fine: Jeff is no bottleneck (1205 calls, median 0.2 s), so fast confirm takes ~0.4 s.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
@@ -498,6 +509,19 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    Known, not changed: a stage is dated at its first yes but booked at the second; if a B window or a checker
    check closes in between, that window/check misses the point (same as a number's spread-back share). With (2)
    the gap is one step + Jeff's latency. Not yet run on Kaggle.
+26. [built, user after F54: "baue alles, starte einen Testlauf, baue Prüfungsprozesse ein"] Backup branch
+   claude/backup-pre-f54 (b7b5a02). A1 note max_tokens 250 -> 400. A2 trim_cut: a player reply that ended 'length'
+   drops the unfinished command after the ACTION line's last ';'. A3 audit_jeff: no Answer line -> one plain
+   re-ask (no thinking, 10 tokens). A4 a note's metrics reset numbers/frontier/verify only if the metric's name
+   changes (stats metric kept / reset). B1 verify reads memory['numbers'] (all roles). B2 the player's "numbers
+   read so far" = memory['numbers']; memory['progress'] (text) is gone. B3 develop() gets per attempt the
+   milestones with reach times and F52 points, and the last attempt's note. B4 Agent.stages: learn.py hands the
+   first attempt's milestones to later attempts (frozen, event "carried over"). C1 variant/trial path deleted
+   (vary, PATCH, VARY, trials, EDIT_FAILS, VARY_AFTER_S, TRIAL_S; REPLACE goes to the writer). C2 _thinking()
+   merged into slow(). C3 one DANGER = ('hazard',). C4 play_numbers -> read_in_play; window_gain -> gain_between(..,
+   'number'). C5 planner + check_plan deleted; the milestones are the plan ([NEXT] marks the first unreached).
+   Checks: learn.json row 'F54 checks' per attempt + log line 'F54 B3 given'; check_run.py prints a verdict per
+   change and the scores next to v25. Test run v26: same settings/games as v25.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

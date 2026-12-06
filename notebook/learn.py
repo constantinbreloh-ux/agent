@@ -19,7 +19,7 @@ from pathlib import Path
 PHASE = 'B'
 MINUTES = {'A': 2, 'B': 2, 'C': 2}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
 ATTEMPTS = 2
-GAMES = ['rainbow_dash', 'boing_kat', 'captain_katamov', 'petty_kingdoms']   # test v25: F52 evaluator (stages + one progress signal, B per window), same games as v23/v24; None = all train
+GAMES = ['rainbow_dash', 'boing_kat', 'captain_katamov', 'petty_kingdoms']   # test v26: F54 (A1-C5, check_run.py), same games and settings as v25; None = all train
 USE_PRINCIPLES = True   # phase B: qwen.PRINCIPLES on (strategy: end each turn after 1-3 actions); not named PRINCIPLES: one notebook namespace (v17)
 LONGER = {'far_from_ground_control': 2, 'dodge_that_shit': 2}   # F26: their score caps out within 1 min: x2 the time
 ARMS = ('none', 'templates', 'principles')   # phase C
@@ -65,10 +65,30 @@ def replies_text(first):
                    for r in Agent.replies[first:])
 
 
-def play(name, part, seed=None, playbook=None, templates=(), principles=False):
+def f54_checks(agent, mine):
+    """F54: per change, the numbers that tell whether it worked in this game (see check_run.py for the verdicts)."""
+    s = agent.stats
+    return {
+        'A1 note replies / cut at max_tokens': (sum(r[1].startswith('analyst: note') for r in mine),
+                                                sum(r[1].startswith('analyst: note') and r[8].startswith('length') for r in mine)),
+        'A2 player cut / tail dropped / not-a-command failures': (
+            s['player cut'], s['player tail dropped'],
+            sum(e.startswith('your last reply failed') and 'not a command' in e for _, e in agent.events)),
+        'A2 ever played': agent.ever_played,
+        'A3 judge calls / retried': (sum(r[5] == 'judge' for r in mine), s['judge retries']),
+        'A4 metric kept / reset': (s['metric kept'], s['metric reset']),
+        'B1 verify calls / numbers given': (s['verify calls'], s['verify numbers given']),
+        'B4 stages carried': bool(s['stages carried']),
+        'C5 planner or plan-check calls': sum(r[5] == 'planner' or r[1] == 'checker: plan' for r in mine),
+        'stage checks / reached / total': (s['stage checks'], s['stages reached'], len(agent.memory['stages'])),
+    }
+
+
+def play(name, part, seed=None, playbook=None, templates=(), principles=False, stages=()):
     """One game. Returns its result row, what the developer needs to know about it, and its last observation."""
     began, first = time.time(), len(Agent.replies)
     Agent.seed, Agent.playbook, Agent.templates, Agent.principles = seed, playbook, templates, principles
+    Agent.stages = tuple(stages or ())   # F54 B4: the game's first milestones, so its attempts are judged alike
     game = Game(name)
     game.initialize({'minutes': MINUTES * LONGER.get(name, 1)})
     tools, steps, refused, timeline, obs, shots, seen = game.tools(), 0, 0, [], None, [], []
@@ -91,7 +111,7 @@ def play(name, part, seed=None, playbook=None, templates=(), principles=False):
     except OSError as e:
         jeff_check = {'failed': repr(e)}
     Agent.seed = Agent.playbook = None
-    Agent.templates, Agent.principles = (), False
+    Agent.templates, Agent.principles, Agent.stages = (), False, ()
     log.write(f'##### {part} {name}\n' + replies_text(first)
               # run A: 283 failed player calls on captain_katamov left no reply; the events say why
               + '=== events\n' + '\n'.join(f'{t:.1f} s: {e}' for t, e in agent.events if e != 'ready') + '\n\n')
@@ -108,6 +128,8 @@ def play(name, part, seed=None, playbook=None, templates=(), principles=False):
            'F52 stages reached/total, checks, points, B layer': (agent.stats['stages reached'], len(agent.memory['stages']),
                                                                 agent.stats['stage checks'],
                                                                 round(agent.gain_between(float('-inf'), float('inf')), 2), agent.prefer),
+           # F54: one check per change of plan item 26; check_run.py reads them (what worked, what did not)
+           'F54 checks': f54_checks(agent, Agent.replies[first:]),
            'jeff armed / fired / sensor calls': (agent.stats['jeff armed'], agent.stats['jeff fired'],
                                                  agent.stats['jeff sensor calls']),
            'Jeff check (judge agrees)': jeff_check,
@@ -122,7 +144,12 @@ def play(name, part, seed=None, playbook=None, templates=(), principles=False):
                  'events': [f'{t:.0f} s: {e[:120]}' for t, e in agent.events
                             if e != 'ready' and not e.startswith('start helper')],
                  'code': played and played['code'], 'playbook': playbook,
-                 'jeff': played and {q: f"{played['jeff_yes'][q]} of {n}" for q, n in played.get('jeff_asked', {}).items()}}
+                 'jeff': played and {q: f"{played['jeff_yes'][q]} of {n}" for q, n in played.get('jeff_asked', {}).items()},
+                 # F54 B3: what judged play during the attempt, for the developer
+                 'note': agent.memory.get('note'), 'stage texts': [st['text'] for st in agent.memory['stages']],
+                 'stages': ' ; '.join(f"{st['text']} [{'reached at %.0f s' % st['t'] if st['t'] is not None else 'not reached'}]"
+                                      for st in agent.memory['stages']),
+                 'points': round(agent.gain_between(float('-inf'), float('inf')), 2)}
     return row, developer, obs
 
 
@@ -145,7 +172,8 @@ else:
     for name in GAMES or SPLIT['train']:
         attempts, seed, playbook = [], None, None
         for k in range(ATTEMPTS):
-            row, developer, last = play(name, 'train', seed, playbook, principles=USE_PRINCIPLES)
+            carry = next((a['stage texts'] for a in attempts if a['stage texts']), ())   # F54 B4
+            row, developer, last = play(name, 'train', seed, playbook, principles=USE_PRINCIPLES, stages=carry)
             results.append({**row, 'attempt': k + 1})
             attempts.append(developer)
             save('learn.json', results)
@@ -164,7 +192,9 @@ else:
                 log.write(f'##### developer {name} after attempt {k + 1}\n' + replies_text(first))   # run B logged none
                 log.flush()
                 print(f'developer for {name} after attempt {k + 1}: {time.time() - began:.0f} s, '
-                      f'{"playbook" if slow and playbook else "new controller" if seed else "no controller"}', flush=True)
+                      f'{"playbook" if slow and playbook else "new controller" if seed else "no controller"}; '
+                      f'F54 B3 given: note {bool(attempts[-1]["note"])}, stages {bool(attempts[-1]["stages"])}, '
+                      f'points {attempts[-1]["points"]}', flush=True)
         # a tie goes to the later attempt: attempt 1 has no developer code yet (v16: petty, sopwith got no template)
         best = max(range(ATTEMPTS), key=lambda i: (attempts[i]['raw'] is not None, attempts[i]['raw'] or 0, i))
         if attempts[best]['code'] or attempts[best]['playbook']:   # a template only from an attempt something played
