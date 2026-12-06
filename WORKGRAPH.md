@@ -338,6 +338,20 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   Bloat: variant/trial code idle (VARIANTS off), _thinking() == slow(), two DANGER lists (enemy/shot never produced
   since F44), four reading lists, plan + plan-check parallel to stages (F50: half the checker calls).
   Checked, fine: Jeff is no bottleneck (1205 calls, median 0.2 s), so fast confirm takes ~0.4 s.
+- F55 Run v26 (gga-learn 26, F54 = plan 26, same 4 games x 2 x 2 min as v25). check_run.py: A1 ok (0 notes cut,
+  every attempt 3 stages), A2 ok (11 cut replies, 11 tails dropped, 0 'not a command'), A3 ok (11 judge retries, no
+  "0 of 0"; judge agrees 2-3 of 3 per band), B1 ok (17 verify calls, 2.9 numbers each), B3 ok (4/4 developer calls
+  got note+stages+points), B4 ok (4/4 later attempts carried stages), C5 ok (0 planner calls). A4: kept 8, reset 9.
+  Stages reached 6 of 24 (v25 1 of 18): boing "end mark reached" (stage 3 before 1: order unblocked), boing att2
+  "Level 2 shows", katamov "1/2 users go offline" x3, petty "the map appears" (a game-start stage: free point; the
+  prompt bans it, the analyst wrote it anyway). Rainbow stages still events ("first unicorn is caught").
+  Scores raw: rainbow 0/0, boing 38/85 (v23/v24 38/85, v25 38/38), katamov 1200/1300 (att1 player alone; v25 3100,
+  v23/v24 1100-2300: v25 was the outlier), petty 1/0. No score change attributable to F54.
+  Start is the open problem: rainbow never left its menu in either attempt although the PLAY NOW click now plays
+  (~60 sequences 'click 499 378 PLAY NOW button; ...': nothing); petty att2 never left its menu (att1 left it at
+  ~35 s after repeated 'click 500 254 Start game'), the att2 playbook has no start line and the player armed
+  WHEN "the map ... is shown" instead. The menu-stuck helper clicks x 800 px at grid y 300/400/500..., never 378.
+  Unsicher: whether a click inside a sequence (button held for a step) registers on these menus at all.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
@@ -347,6 +361,8 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 - H4 E1 (active self test) is worth more as the ACD source of a predictor than as a self finder alone.
 - H5 [v8: supported, F18] C2 (click refinement) matters more now: thinking games are click-only and a wrong click there is silent.
       Check in v8 whether misclicks happen before building.
+- H7 (F55) A click played as a sequence step does not start rainbow's (canvas) menu while the click tool might;
+      and/or the start that worked in attempt 1 (start_exit) is lost in attempt 2. Test locally with Playwright.
 - H6 [v9: untested, kinds missing] Prediction (W1 helper predict/time-to-contact, W2 lookahead over candidate moves) helps reflex games;
       a per-game code world model from the developer (W3) later, in phase B.
 
