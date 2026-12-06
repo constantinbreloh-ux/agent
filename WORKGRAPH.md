@@ -397,6 +397,10 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    gap >= ACD_EFFECT; unflagged axes report 0. Offline check: noise sd 30 with no key effect -> 0 of 200 false
    effects (old mean difference: 116 of 200); a +6 unit key effect found 100/100 at noise sd <= 5, 42/100 at sd 10.
    ~0.5 ms per thing a call. Not yet run on Kaggle.
+21. [built, user after F48] Controller prompt (writer + developer share CONTROLLER): kinds listed as they are after item
+   19 (self, own, static, brief kinds from mem["brief_kinds"], else unknown; "nothing names enemies or pickups");
+   targets vs dangers by color and size in P (measured list where there is one), brief kinds, or ASK; threats()
+   described with unknown things counting while the note names dangers. Not yet run on Kaggle.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
