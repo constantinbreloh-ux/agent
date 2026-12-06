@@ -296,6 +296,22 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   lessons name a resource run out): 0 in v22-v24. Lessons: 2-15 a run, only into the context ("Lessons from earlier
   runs"). Variants/trials: 0 of 7 better (now off). So no in-play credit signal is acting at present.
 
+- F52 Research "improve during one run, faster evaluation than game overs" (user; read via alphaXiv, 2026-12-06).
+  2611.24590 (code as policy, GameWorld 170 tasks): developer revises a program between up to 8 x 60 s executions,
+  sees frames/inputs/errors but never the evaluator score; 47.80 % vs 30.90 % progress for a trained 2B controller;
+  single-game weight training only modest. 2610.02196 InterEvolve: LLM writes staged reward programs (stage reward +
+  completion condition + constants); verifier stays fixed "so the agent cannot ease a task by rewriting its
+  evaluator"; replace only if the gain beats run-to-run noise (3 re-evals); single stage 86.5 -> 44.7 % success.
+  2611.11565 EARN: score-increase events credit the action segment before them; progress at or below a repeated
+  "frontier" gets ~0.02 credit, new progress 1. 2611.03622 D&A: asking a VLM for progress directly is biased to
+  success; GPT-5.3 even wrote a reward that scores pixel motion; describe blind to the task, then assess against an
+  explicit success criterion (Kendall tau +0.16/+0.23 for Qwen3.6-Plus). 2610.41264 Freeciv: in-game score points
+  the wrong way in 8-68 % of position pairs across 8 strategy games, frontier LLM judges below chance on those.
+  2607.03441 aTTT: in-episode LoRA updates; same summary put in context scored below no-TTT (49.3 vs 50.7).
+  2611.08308 RM-VLM: LLM writes a stage machine from the task, VLM labels each stage condition, stage beats
+  whole-task VLM reward. For us: window_gain + entry['readings'] already give gain/min per controller window from
+  number reads; B LAYERS ignores them and waits for game overs (F51).
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
@@ -436,6 +452,11 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    the planner starts only once locked yes (no planner from "the game looks turn-based"); the lock's fallback without
    a Waits line is _screen_slow() (the old guess). Helpers that press keys on their own (S1 self test, unstick) stay
    careful before the lock: _careful() = lock, else the old guess (v16 glitched: arrows slid rows, Escape the help).
+
+24. [proposed, waiting on user after F52] (a) B LAYERS credit per play window (window_gain over ~30-60 s while
+   a layer plays) instead of per game over; same 1.2x and noise guard. (b) Per-game progress program written once by
+   the analyst: stages with completion conditions (code on objects()/numbers, Jeff where pixels cannot), frozen after
+   writing (writer/developer may not edit it), no motion-as-progress, only new stages count (EARN frontier).
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
