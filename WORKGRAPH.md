@@ -311,6 +311,22 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   2611.08308 RM-VLM: LLM writes a stage machine from the task, VLM labels each stage condition, stage beats
   whole-task VLM reward. For us: window_gain + entry['readings'] already give gain/min per controller window from
   number reads; B LAYERS ignores them and waits for game overs (F51).
+- F53 Run v25 (gga-learn 25, F52 evaluator, 4 games x 2 attempts x 2 min, B, principles on). Scores (raw, att1/att2):
+  rainbow 0/0 (v23 0/3800, v24 0/0), boing 38/38 (v23 38/85, v24 37/85), katamov 3100/3100 (v23 1300/1100,
+  v24 1200/2300), petty 1/1. Katamov att1 had no controller (player alone 3100): the jump is not F52's doing.
+  Stages: analyst writes them only in the 22 s "time" note (start note has none); 6 of 8 attempts got 3 stages,
+  rainbow att1 and petty none. Reached 1 of 18 (katamov att2 "1 users went offline", 58 s). Causes seen:
+  (1) strict order blocks: katamov att1 saw level_end at 32.6 s, but stage 1 "the first bomb is dropped" (an
+  action) never confirmed, so "the first level is cleared" was never asked. (2) transient screens: att2 level_end
+  at 100.0 s, "controller plays again" 102.4 s; 2 yes 5 s apart need the screen up >= 5 s. (3) momentary events
+  instead of lasting states ("first unicorn caught", "first dark bomb dodged") despite "confirmable on one screenshot".
+  Katamov att1 Jeff samples come only from stage questions (armed 0, sensor 0): bands no/unsure/yes all present, so
+  Jeff said yes at least once, never twice in a row. Judge agrees on "no" 3 of 3 everywhere; yes/unsure judge
+  replies mostly without an Answer line (0 of 0). Stage-check count is in play.py only, not in learn.json.
+  Number points worked: boing att1 +2.62, katamov -0.24 / +0.75. B: no decision anywhere, by design of this test:
+  B data is per attempt (_reset), att1 has no controllers (unseeded), att2 controllers take 80-96 % of steps;
+  4 windows per 2-min attempt can never give 3 per layer. Rainbow: menu never left in either attempt (start problem;
+  10 reply failures "not a command: press"; click at 798,378 changes nothing); item 22 menu stop worked (26.8 s).
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
