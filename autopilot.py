@@ -595,12 +595,16 @@ class Agent:
     def _thinking(self):
         """A game where each move counts: it waits for input, or the note calls it a strategy or puzzle game (v16:
         glitched_15 read as real-time from its glitch effects, so its moves were neither capped nor kept from the self test)."""
+        if self.locked is not None:   # F44: one switch, set once
+            return self.locked
         return self.slow() or self.wants_plan(self.memory['note'])
 
     def slow(self):
         """D1: a game that waits for input, where thinking beats speed. Turn-based by the screen, or a strategy or
         puzzle note until the screen shows it runs on its own (terraform: a 'puzzle' whose pieces fall)."""
         m = self.memory
+        if self.locked is not None:
+            return self.locked
         return m['mode'] == 'turn-based' or (m['mode'] != 'real-time' and self.wants_plan(m['note']))
 
     def analyse(self, obs, task, view):
@@ -669,6 +673,9 @@ class Agent:
         self.ever_played = False              # the game was seen playing at least once
         self.idle_moves = deque(maxlen=MODE_WINDOW)   # per idle second: did the screen change on its own?
         self.seen_real_time = False                   # once real-time, turn-based again only after a whole still window
+        # F44: thinking game or not, locked at the first note revision (its Waits line, else the screen's mode then);
+        # before that slow() and _thinking() read mode and note. v19-v21: mode flips swung captain 3100 <-> 100
+        self.locked = None
         self.prev_small = self.start_small = None     # last second's preview; the very first screen's
         self.left_start = self.on_start = self.restart_pending = False
         self.helper, self.helper_t, self.left_start_t = None, 0.0, None   # the start helper; when play first showed
@@ -1206,6 +1213,12 @@ class Agent:
         if self.templates and not self.picked:   # phase C: chosen from what this game is, not from a fixed list
             self.picked = True
             self._job('picker', 'analyst', self.pick_template, obs)
+        if job['why'] != 'start' and self.locked is None:
+            waits = result.get('waits')
+            self.locked = waits if waits is not None else self.slow()
+            self.stats['thinking locked'] = int(self.locked)
+            self.events.append((t, f"thinking game locked: {'yes' if self.locked else 'no'} "
+                                   f"({'Waits line' if waits is not None else 'no Waits line: the screen'})"))
         if job['why'] != 'start' and not self.probed:   # the game itself runs now: plan the control check
             self.probed = True
             self._job('analyst:probe', 'analyst', self.analyse, obs, 'probe')

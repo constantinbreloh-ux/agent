@@ -18,9 +18,9 @@ from collections import Counter
 from pathlib import Path
 
 PHASE = 'B'
-MINUTES = {'A': 2, 'B': 3, 'C': 2}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
-ATTEMPTS = 1
-GAMES = ['petty_kingdoms', 'glitched_15', 'terraform', 'captain_katamov']   # test of stages 1+2 (B: 3 min, was 1); None = all train
+MINUTES = {'A': 2, 'B': 2, 'C': 2}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
+ATTEMPTS = 2
+GAMES = ['captain_katamov', 'glitched_15', 'terraform', 'petty_kingdoms']   # test of the thinking lock (B: 2 min x 2, was 1 min); None = all train
 USE_PRINCIPLES = True   # phase B: qwen.PRINCIPLES on (strategy: end each turn after 1-3 actions); not named PRINCIPLES: one notebook namespace (v17)
 LONGER = {'far_from_ground_control': 2, 'dodge_that_shit': 2}   # F26: their score caps out within 1 min: x2 the time
 ARMS = ('none', 'templates', 'principles')   # phase C

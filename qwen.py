@@ -228,6 +228,9 @@ The game is running now: the images show its last seconds, oldest first, the las
 below; it was written before the game was seen playing, from the brief and the first screen. Decide every line
 again from what these screens show, above all Type, What counts and Metric: which number, bar or count on screen
 changes while the game is played, and which way when it goes well. Copy a line only if the screens confirm it.
+Then add a tenth line, read once and kept for the whole game:
+Waits: <yes if the game stands still until you put something in (a move, a turn, a click), even if decoration
+  flickers; no if things move, fall or count down on their own>
 
 ''' + GENRES
 
@@ -1037,7 +1040,9 @@ class Agent(AutoPilot):
             reply = self.ask(obs, 'analyst', 'note revised' if revise else 'note', REVISE if revise else NOTE,
                              'Your note so far:\n' + self.note_text(view) if revise else 'Your note:', 250,
                              view['frames'][-6:-1] if revise else (), lead=self.brief(obs))
-            return {'note': reply.strip(), 'display_box': display_box(reply), 'metrics': metrics_of(reply)}
+            waits = re.search(r'^\s*Waits:\s*(yes|no)', reply, re.M | re.I)
+            return {'note': reply.strip(), 'display_box': display_box(reply), 'metrics': metrics_of(reply),
+                    'waits': waits.group(1).lower() == 'yes' if waits else None}
         if task == 'probe':
             reply = self.ask(obs, 'analyst', 'control check', PROBE + '\n\n' + TOOLS,
                              'Game note:\n' + self.note_text(view), 300, lead=self.brief(obs))

@@ -348,6 +348,11 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    itself)] Jeff with probability: the request asks SGLang for the first token's top 5 logprobs; P(Yes)/(P(Yes)+P(No))
    >= JEFF_YES = 0.7 (a guess) is a yes; a Yes word below it counts as 'jeff unsure yes'; without logprobs the word
    decides. Replies log '(p 0.xx)' to tune the threshold. Whether the server returns logprobs: unverified.
+17. [built, test run v22 pushed, user's call after F44 (option a)] Thinking lock: the first note revision (20 s or the
+   first scene change, 5 frames) adds 'Waits: yes|no'; it locks slow() and _thinking() for the rest of the attempt (no
+   line: the screen's slow() at that moment); before it, the old reading. Event 'thinking game locked', stat 'thinking
+   locked'. Test run v22: captain_katamov (real-time), glitched_15, terraform, petty_kingdoms (only two Puzzle games exist
+   in the jam set), 2 min x 2 attempts, phase B, principles on. Also carries item 16 (Jeff P(Yes)).
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

@@ -981,7 +981,7 @@ content = FakeServer.body['messages'][1]['content']
 assert [c['type'] for c in content] == ['image_url', 'text'] + ['image_url'] * 5 + ['text', 'image_url'] \
     and FakeServer.body['priority'] == 1, content   # the current screen twice, the older ones once in between
 FakeServer.reply = 'Type: shooter\nProgress display: 380,0,420,40\nWhat counts: money'
-assert agent.analyse(o, 'note', agent._view(5.0)) == {'note': FakeServer.reply, 'display_box': (380, 0, 420, 40), 'metrics': []}
+assert agent.analyse(o, 'note', agent._view(5.0)) == {'note': FakeServer.reply, 'display_box': (380, 0, 420, 40), 'metrics': [], 'waits': None}
 FakeServer.reply = '```python\n# skill: aim\ndef control(frame, mem): return None\n```'
 assert agent.write(o, 'aim at ships', agent._view(5.0)).startswith('# skill: aim') and FakeServer.body['max_tokens'] == 1500
 assert 'breaks a rule' in FakeServer.body['messages'][1]['content'][-2]['text']   # no ASK: a second try names it
@@ -1101,6 +1101,22 @@ agent.memory['mode'] = 'real-time'   # terraform: a "puzzle" whose pieces fall
 assert not agent.slow()
 agent.memory['note'], agent.memory['mode'] = 'Type: shooter', 'turn-based'
 assert agent.slow()
+# F44: the first revision's Waits line locks it for the game; the screen's mode no longer flips it
+FakeServer.reply = 'Type: puzzle\nWaits: yes'
+agent.memory['note'] = 'Type: puzzle'
+revised = agent.analyse(o, 'note', agent._view(5.0))
+assert revised['waits'] is True and 'Waits:' in FakeServer.body['messages'][0]['content'], revised
+agent.memory['mode'] = 'real-time'
+assert not agent.slow()
+agent._got_analyst_note({'why': 'time'}, revised, True, o, 5.0)
+assert agent.locked is True and agent.slow() and agent._thinking() and 'thinking game locked: yes (Waits line)' in texts(agent)
+agent._got_analyst_note({'why': 'scene'}, {'note': 'Type: puzzle', 'waits': False}, True, o, 6.0)
+assert agent.locked is True   # read once
+agent.locked = None
+agent._got_analyst_note({'why': 'time'}, {'note': 'Type: shooter'}, True, o, 7.0)   # no Waits line: the screen decides
+assert agent.locked is False and not agent._thinking() and 'thinking game locked: no (no Waits line: the screen)' in texts(agent)
+agent.locked = None
+agent.memory['note'], agent.memory['mode'] = 'Type: shooter', 'turn-based'
 qwen.Agent.playbook = 'Recruit first, then attack the weakest neighbour.'
 FakeServer.reply = '{"tool":"click","params":{"x":0,"y":999}}'
 agent.think(o, 'ready', agent._view(5.0))
