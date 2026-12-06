@@ -280,7 +280,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   key effect in either attempt (v23 attempt 1 found space (6.9, -15.1)): with 5 quick samples eta is 0.87, stricter;
   boing's score is the same, its controller reads the ground from pixels. rainbow attempt 2 lost by the start: the
   seed controller started at 6.0 s on the PLAY NOW menu (a player click missed the button 3x), never started the
-  game; the checker said REPLACE 8x ("failed to start the game, remaining on the menu") but was overruled (no
+  game; the checker saw it in all 13 checks ("failed to start the game, remaining on the menu"), REPLACE overruled (no
   number trend on a menu); the Waits lock at 23 s read the menu and locked "yes" (thinking). Gap: nobody owns a menu
   while a controller runs (checker prompt: "clicking menus is not the controller's job").
 
