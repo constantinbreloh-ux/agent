@@ -259,6 +259,14 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   178 s, 13 cut at 1200 tokens without an Answer line. Too high to tell much: the model judging itself mostly repeats
   itself; it says JEFF_YES 0.7 is not too strict. p bands over all logged Jeff replies: no 995, unsure 157, yes 111.
   Waits lock right again (captain, rainbow, boing no; petty yes). Player format errors: 10 (WHEN/WRITE inside a chain).
+- F47 PlaySmith appendix read + Kaggle check. Needs per game 4 train + 2 dev episodes x 400 decisions before play,
+  ~507k input tokens, YOLOv8n training (30 epochs), GroundingDINO Swin-T + SAM ViT-B; total time incl. 10 eval episodes
+  983-5219 s per game (Table 11). Competition: one unseen game, 10 min, no internet, SGLang holds 94% of the 96 GB
+  (6.5 GB free). On Kaggle: SAM (metaresearch/segment-anything) and Ultralytics YOLO11 exist as Kaggle Models;
+  GroundingDINO only as user datasets; ultralytics/groundingdino wheels in our image: unsure. With Qwen3.8 Flash their
+  mean Z is 0.220, below random on 4 of 8 games. Verdict: the full pipeline does not fit 10 min; usable parts: the ACD
+  KS test (numpy, appendix C: KS >= max(0.25, eta), >= 20 samples per action, >= 1 px/step quantile gap) on our own
+  objects() tracks, and the infer_state/transition/render interface + replay check for the phase-B developer.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
