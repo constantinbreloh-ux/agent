@@ -59,14 +59,7 @@ STUCK_S = 15               # no progress signal this long: wake the player
 SAME_ACTIONS = 3           # the player's same input this often on a still menu: tell it
 MENU_STUCK_S = 10          # the same menu scene this long despite input: the conductor tries other inputs ...
 MENU_TRY_S = 1.5           # ... one every this many seconds
-KINDS_AT_ONCE = 1          # things the classifier names in one call (O4: batching questions lowers VLM answers, 2608.05949)
-KINDS_CALLS = 12           # ... at most this many calls a game
-KIND_VOTES = 3             # O4: a color is asked up to this often, on other sightings; two equal answers settle it
-KIND_REASK_S = 2.0         # ... a new sighting: at least this long after the last question about that color
-KIND_AGE = 5               # ... only things tracked this many calls
-KIND_AREA = 15 * 15        # ... at least this big on the grid
-KIND_UNLIKE = 90           # ... and this far from the background's color (sum over R, G, B)
-KIND_CROP_PX = 192         # ... crops enlarged to at least this many pixels a side
+KIND_AGE = 5               # a thing tracked this many calls without moving is static
 COLORS = {'black': (0, 0, 0), 'white': (255, 255, 255), 'gray': (128, 128, 128), 'red': (220, 40, 40),
           'orange': (250, 150, 30), 'yellow': (240, 220, 40), 'green': (60, 190, 60), 'cyan': (40, 200, 220),
           'blue': (40, 100, 230), 'purple': (140, 60, 200), 'pink': (240, 120, 190), 'brown': (130, 80, 40)}
@@ -151,7 +144,6 @@ DIRECTIONS = {'left': (-1, 0), 'right': (1, 0), 'up': (0, -1), 'down': (0, 1)}
 HIT_GAP = 10               # threats()/best_move(): boxes closer than this many grid units count as touching
 LOOK_STEP = 0.1            # ... predicted every this many seconds
 DANGER_KINDS = ('enemy', 'hazard', 'shot')
-CONTACT_S = 3.0            # E2: a death or a score change is blamed on what touched self this long before it was seen
 OWN_S = 0.5                # O2: a thing that appears this soon after a non-steering key, next to self, is self's own shot
 OWN_GAP = 3 * HIT_GAP      # ... this close to self (grid units)
 OWN_BIN = 3                # ... a color seen spawning so this often: all things of that color are own shots
@@ -162,10 +154,7 @@ SELF_TESTS = 2             # ... at most this often a game
 SELF_TEST_MS = 300         # ... each press this long; steering keys twice each, other moving keys 3 times
 SELF_TEST_KEYS = 6         # ... at most this many keys from the brief
 MOVE_WORDS = r'jump|jumps|fly|flap|move|moves|steer|walk|run|swim|hop|dash|climb|thrust|drive|turn|roll|step|go|navigate'
-CONTACT_SIZE = 4           # S2: only things at most this many times self's area touch it (not ground, terrain, walls)
-LEARN_MAX = 2              # ... and a death or display change teaches at most this many colors, the latest touches
-SELF_GONE_S = 1.0          # Q1: a reset is a death only if self was seen this recently and is gone now
-SELF_FRESH_S = 0.4         # ... next to a self seen at most this long ago (v12, cat_out: 36 colors "own" by a stale self)
+SELF_FRESH_S = 0.4         # O2: own shots only next to a self seen at most this long ago (v12, cat_out: 36 colors "own" by a stale self)
 ACD_MIN = 20               # O6: calls with a key held (and without it) before its effect on a thing counts (PlaySmith)
 ACD_QUICK = 5              # ... for a key S1 presses on purpose: this many calls held are enough
 ACD_EFFECT = 3             # ... mean move with the key minus without, grid units a call
@@ -317,7 +306,7 @@ def key_case(key):
 def objects(frame, mem):
     """The things that move on the screen, for controllers: a list of {"x", "y", "w", "h", "vx", "vy", "color",
     "age", "kind"} on the 0-999 grid, velocity in grid units per second, color [r, g, b], age = calls tracked.
-    kind: "self" (moved with the steering keys, mem["_track"]["keys"]), else what mem["kinds"] says for its color
+    kind: "self" (moved with the steering keys, mem["_track"]["keys"]), else what the brief names its color (mem["brief_kinds"])
     (enemy, hazard, pickup, shot, other), else "unknown". Things are what differs from a background that follows
     the screen slowly (one standing still fades into it in a few seconds); a scrolling screen is followed first.
     Also sets mem["self"] (the last self seen, with "blocked": steered directions it did not move in) and
@@ -403,8 +392,7 @@ def objects(frame, mem):
     if pressed:   # O2: a key that does not steer may fire: what appears at self soon after is its shot. P3, v12:
         tr['fire_t'], tr['fire_keys'] = now, sorted(pressed)   # only when pressed, not every call it is held
     me_last = tr.get('self') if now - tr.get('self_t', -9) <= SELF_FRESH_S else None   # P3: not a self seen long ago
-    kinds, own_bins = mem.get('kinds', {}), tr.setdefault('own_bins', Counter())
-    confirmed, brief = mem.get('confirmed', {}), mem.get('brief_kinds', {})
+    own_bins, brief = tr.setdefault('own_bins', Counter()), mem.get('brief_kinds', {})
     for o in found:
         moved = o['_moved'] = (o['x'] - o.pop('px', o['x']), o['y'] - o.pop('py', o['y']))
         b = tuple(v // KIND_BIN for v in o['color'])
@@ -424,9 +412,8 @@ def objects(frame, mem):
             o['own'] = True
             own_bins[b] += 1
         # O2/O3: own shots never count as dangers; a thing that never moved in KIND_AGE calls is static, not unknown
-        # B1: what the brief names by color beats the classifier; E2's consequences (confirmed) beat the brief
-        o['kind'] = ('own' if o.get('own') or own_bins[b] >= OWN_BIN else confirmed.get(b)
-                     or brief.get(color_name(o['color'])) or kinds.get(b)
+        # F44: kinds only from the brief (B1); the VLM classifier and E2 (kinds from touches) never got reliable
+        o['kind'] = ('own' if o.get('own') or own_bins[b] >= OWN_BIN else brief.get(color_name(o['color']))
                      or ('static' if o['age'] >= KIND_AGE and not o.get('roamed') else 'unknown'))
         area = tr.get('area') or [o['x'], o['y'], o['x'], o['y']]
         tr['area'] = [min(area[0], o['x']), min(area[1], o['y']), max(area[2], o['x']), max(area[3], o['y'])]
@@ -551,11 +538,6 @@ class Agent:
         """Jeff: True if the screen in obs shows `condition` now. One short call; it must answer quickly."""
         return False
 
-    def classify(self, obs, crops, names, view):
-        """Names what each crop (JPEG bytes around a thing that moves; names: its color in a word) is for the
-        player: a list of self, enemy, hazard, pickup, shot or other, in order. Or None."""
-        return None
-
     def write(self, obs, goal, view):
         """The writer: code defining control(frame, mem) -> action dict (grid coordinates) or None to hand
         back, for `goal`. frame is the screen scaled to GRID x GRID, RGB numpy. Or None."""
@@ -642,9 +624,7 @@ class Agent:
         self.recent = deque(maxlen=10)        # the player's last actions, as (tool, key) patterns
         self.same = (None, None, 0)           # the player's last input (rounded), its screen, how often in a row
         self.stuck_menu = None                # C1: since when this menu scene shows despite input
-        self.kinds, self.kinds_calls = {}, 0   # color bin -> what the classifier named it
-        self.kind_votes, self.kinds_asked = {}, {}   # O4: color bin -> the classifier's answers; -> when last asked
-        self.track_mem = {'_track': {}, 'kinds': self.kinds}   # objects() every step, shared with controllers
+        self.track_mem = {'_track': {}}       # objects() every step, shared with controllers
         self.facts = None                     # B1-B6: brief_facts() of this game, read at its first step
         self.template, self.picked = None, False   # phase C: the template the agent picked for this game
         self.last_move = None                 # Z4: the last player move in a thinking game, to measure and compare
@@ -653,8 +633,6 @@ class Agent:
         self.key_plan = []                    # P2: (from, to, keys) of the input playing, game time
         self.screen_size = None               # R1: the screenshot's size in pixels
         self.self_tests, self.self_test_t = 0, 0.0   # S1: steering wiggles done; when the last one began
-        self.contacts, self.confirmed = deque(maxlen=200), {}   # E2: (time, color bin) touching self; bin -> kind
-        self.track_mem['confirmed'] = self.confirmed
         self.c2_moves, self.c2_open = 0, None  # C2 check in qwen.refine: move count, (arm, preview) awaiting its answer
         self.cut_thoughts = 0                 # qwen.think: slow thoughts cut at max_tokens in a row (THINK_CUTS)
         self.restart_t, self.restart_delays = None, []
@@ -747,14 +725,12 @@ class Agent:
             self.track_mem['brief_kinds'] = self.facts['kinds']
             self.events.append((t, f"brief: kinds {self.facts['kinds']}, metric {(self.facts['metric'] or {}).get('metric')}, "
                                    f"step gap {self.facts['step_gap']}"))
-        self.track_mem['now'] = t   # what moves, every step: for the player's signals, the classifier, controllers
+        self.track_mem['now'] = t   # what moves, every step: for the player's signals and controllers
         self.moving = objects(np.asarray(image.resize((GRID, GRID), Image.NEAREST)), self.track_mem)
         if (t - self.scene_entered_t >= PLAY_S and not self.on_start) or self.was_playing:
             self.play_scenes.add(self.scene_id)   # v10/v11: without a controller the first play scene counted as a
                                                   # menu until it gave way, so the classifier never ran there
-        self._reset_death(t)
-        self._contacts(t)
-        self._classify(obs, t, image)
+        self._dangers(t)
         self._check_scene(t, np.asarray(image), image)
         self._signals(t, image, obs.image)
         if self.controller and obs.last_action.get('ok') is False:   # the game refused its last action
@@ -867,122 +843,19 @@ class Agent:
             self.key_plan = plan   # shortcut: assumes a new input replaces the one still playing, unverified
         return self.held | {k for a, b, ks in self.key_plan if a < t + 0.2 and b > t for k in ks if k}
 
-    def _classify(self, obs, t, image):
-        """E3, run 36: named from tiny crops, on menus and dozens of times a game, the classifier called the
-        background "self" and swapped orange and blue in off_line, and a controller then dodged the wrong things.
-        Now only in play, only things big enough, seen KIND_AGE calls and unlike the background, crops enlarged to
-        KIND_CROP_PX with their color named, at most KINDS_CALLS calls a game. "self" stays the steering test's."""
-        if self._menu_now() or self.kinds_calls >= KINDS_CALLS or self.slow():
-            return
-        bg = self.track_mem['_track'].get('bg')
-        if bg is None:
-            return
-        ground = np.median(bg.reshape(-1, 3), axis=0)
-        new = {}
-        for o in self.moving:
-            b = tuple(v // KIND_BIN for v in o['color'])
-            votes = self.kind_votes.get(b, [])
-            if (o['age'] >= KIND_AGE and o['kind'] not in ('self', 'own', 'static') and b not in self.confirmed
-                    and color_name(o['color']) not in (self.track_mem.get('brief_kinds') or {})   # B1: named already
-                    and len(votes) < KIND_VOTES and not (votes and Counter(votes).most_common(1)[0][1] >= 2)
-                    and t - self.kinds_asked.get(b, -KIND_REASK_S) >= KIND_REASK_S and len(new) < KINDS_AT_ONCE
-                    and o['w'] * o['h'] >= KIND_AREA and np.abs(np.array(o['color']) - ground).sum() > KIND_UNLIKE):
-                new.setdefault(b, o)
-        if not new:
-            return
-        crops = []
-        for o in new.values():
-            box = to_pixels({'x': o['x'] - o['w'], 'y': o['y'] - o['h'], 'x2': o['x'] + o['w'], 'y2': o['y'] + o['h']},
-                            *image.size)
-            crop = image.crop((max(box['x'], 0), max(box['y'], 0), box['x2'], box['y2']))
-            scale = max(1, -(-KIND_CROP_PX // max(min(crop.size), 1)))
-            out = io.BytesIO()
-            crop.resize((crop.width * scale, crop.height * scale), Image.NEAREST).save(out, 'JPEG', quality=90)
-            crops.append(out.getvalue())
-        names = [color_name(o['color']) for o in new.values()]
-        if self._job('kinds', 'classifier', self.classify, obs, crops, names, bins=list(new), names=names):
-            self.kinds_asked.update(dict.fromkeys(new, t))
-            self.kinds_calls += 1
-
-    def _got_kinds(self, job, kinds, here, obs, t):
-        kinds = kinds or []
-        for b, kind in zip(job['bins'], kinds):
-            self.stats[f'kind answers {kind}'] += 1
-            votes = self.kind_votes.setdefault(b, [])
-            votes.append(kind)
-            top = Counter(v for v in votes if v != 'self').most_common(1)   # O4: the majority, the first answer till then
-            if top and b not in self.confirmed:   # the keys decide "self", consequences (E2) the rest
-                self.kinds[b] = top[0][0]
-        named = ', '.join(f'{name} {k}' for name, k in zip(job['names'], kinds))
-        self.events.append((t, f'classifier: {named}'))
-        brief = ' '.join(str(v) for v in ((getattr(obs, 'info', None) or {}).get(k, '') for k in ('description', 'controls'))).lower()
-        sure = [n for n, k in zip(job['names'], kinds) if k in DANGER and n in brief]   # the brief names its color too
-        if sure and not self.controller and self.writing is None and not self.warned_danger:
-            self.warned_danger = True   # run 35, off_line: the player dodged itself, 1-2 s late, and was hit
-            self._wake(t, f'things that hurt move on the screen ({named}; the brief names {", ".join(sure)}): ask the '
-                          'writer for a controller that dodges them (WRITE); a player answering every second is too '
-                          'slow to dodge')
-
-    def _contacts(self, t):
-        """E2: which colors touch self now; and whether unknown things count as dangers (see _danger)."""
-        me = next((o for o in self.moving if o['kind'] == 'self'), None)
-        if not self._menu_now():   # O1: how often self is known in play, the first link of the E2 chain
-            self.stats['E2 play steps'] += 1
-            self.stats['E2 play steps with self'] += bool(me)
-            keys = self.track_mem['_track'].get('keys') or set()   # Q2, v13 dodge 2/3: self 0 under the seed controller
-            self.stats['E2 play steps with steering keys'] += bool(keys & set(STEER))
-            self.stats['E2 play steps with other keys'] += bool(keys - set(STEER))
-            best = max((o.get('steered', 0) for o in self.moving), default=0)
-            self.stats['E2 best steered'] = max(self.stats['E2 best steered'], best)   # SELF_AFTER makes self
-        if me:
-            mine = tuple(v // KIND_BIN for v in me['color'])
-            for o in self.moving:
-                b = tuple(v // KIND_BIN for v in o['color'])
-                if (o is not me and b != mine and o['age'] >= 2 and o['kind'] not in ('own', 'static')
-                        and o['w'] * o['h'] <= CONTACT_SIZE * me['w'] * me['h']   # S2, v14: sopwith's terrain
-                        and _gap(o, o['x'], o['y'], me, me['x'], me['y']) <= HIT_GAP):
-                    self.contacts.append((t, b))
-                    self.stats['E2 contacts'] += 1
+    def _dangers(self, t):
+        """B1: the player hears once when things the brief says hurt move on screen; and whether unknown things
+        count as dangers (the note names dangers and the brief names none)."""
         dangers = re.search(r'^\s*Dangers:\s*(.*)$', self.memory.get('note') or '', re.M | re.I)
         brief = self.track_mem.get('brief_kinds') or {}
         named = sorted({color_name(o['color']) for o in self.moving if o['age'] >= KIND_AGE
                         and brief.get(color_name(o['color'])) in DANGER})
         if named and not self.controller and self.writing is None and not self.warned_danger and not self._menu_now():
-            self.warned_danger = True   # B1: the brief's dangers are on screen: as after the classifier (run 35)
+            self.warned_danger = True   # run 35, off_line: the player dodged itself, 1-2 s late, and was hit
             self._wake(t, f'things the brief says hurt move on the screen ({", ".join(named)}): ask the writer for a '
                           'controller that dodges them (WRITE); a player answering every second is too slow to dodge')
-        known = [*self.kinds.values(), *brief.values()]
         self.track_mem['unknown_danger'] = bool(dangers and dangers.group(1).strip()[:4].lower() not in ('', 'none')
-                                                and not any(k in DANGER for k in known))
-
-    def _reset_death(self, t):
-        """O5/P4: dodge reloads the page on death (the tracker sees a reset). Q1, v13: boing (a scroller) gave 16-44
-        such signals an attempt, none with a contact: a reset counts only when self was seen just before and is gone."""
-        tr = self.track_mem['_track']
-        if (tr.get('reset_t') == t and self.ever_played and not self._menu_now()
-                and 0 < t - tr.get('self_t', -9) <= SELF_GONE_S):
-            self.learn_kinds(t, 'hazard', 'the tracked things vanished at once')
-
-    def learn_kinds(self, t, kind, why):
-        """E2, kinds from consequences: v9, dodge_that_shit had no kinds (0 classifier calls) and far/cat had them
-        wrong per color. The colors that touched self last within CONTACT_S before a death are hazards; before the
-        progress display changed, pickups. Such a kind is final and beats the classifier."""
-        recent = [(ct, b) for ct, b in self.contacts if t - CONTACT_S <= ct <= t]
-        self.stats[f'E2 {kind} signals'] += 1   # O1: deaths / display changes seen, and how many had a contact
-        self.stats[f'E2 {kind} signals with contact'] += bool(recent)
-        if kind == 'hazard':
-            self.events.append((t, f'E2: death signal ({why}), {len(recent)} contacts in the {CONTACT_S:g} s before'))
-        if not recent:
-            return
-        latest = {}
-        for ct, b in recent:
-            latest[b] = max(latest.get(b, ct), ct)
-        last = max(latest.values())
-        # S2, v14: boing learned 6 hazard colors from one death: only the LEARN_MAX latest touches count
-        for b in sorted((b for b in latest if latest[b] >= last - 0.5 and b not in self.confirmed),
-                        key=lambda b: -latest[b])[:LEARN_MAX]:
-            self.kinds[b] = self.confirmed[b] = kind
-            self.events.append((t, f'E2: color bin {b} is a {kind} (touched self {t - last:.1f} s before)'))
+                                                and not any(k in DANGER for k in brief.values()))
 
     def _wake(self, t, event):
         self.events.append((t, event))
@@ -1594,7 +1467,7 @@ class Agent:
         mem = self.controller_mem   # time for speeds: calls are about, not exactly, 200 ms apart
         mem['dt'] = round(t - mem['now'], 3) if 'now' in mem and t > mem['now'] else 0.2
         mem['now'] = t
-        mem['_track'], mem['kinds'] = self.track_mem['_track'], self.kinds   # this step's objects(), already found
+        mem['_track'] = self.track_mem['_track']   # this step's objects(), already found
         start = time.time()
         try:
             # shortcut: an endless loop in control() hangs step(); move it to a subprocess if models write those
@@ -1770,7 +1643,6 @@ class Agent:
             self.ticking = bool(sum(self.display_ticks) >= TICKING)   # a clock or timer, not progress
             if changed and not self.ticking:
                 self.display_t = t
-                self.learn_kinds(t, 'pickup', 'the progress display changed')
             self.box = crop
         pattern, count = Counter(self.recent).most_common(1)[0] if self.recent else (None, 0)
         unused = [label for label, keys in self.probe_keys if keys and not any(k in self.used_keys for k in keys)]
@@ -1980,8 +1852,6 @@ class Agent:
             self.memory['world'] = None   # shortcut: kept over a game over, since the same level starts again
         if source != 'round end':
             self.deaths.append(ended)
-            # v10/v11: E2 learned only on _bump(game_over), which the pixel path (a play screen giving way) skipped
-            self.learn_kinds(t, 'hazard', source)
         if LAYERS:
             self._judge_layers(t, ended)
         self.over_times.append(t)

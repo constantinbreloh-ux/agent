@@ -360,6 +360,14 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    line: the screen's slow() at that moment); before it, the old reading. Event 'thinking game locked', stat 'thinking
    locked'. Test run v22: captain_katamov (real-time), glitched_15, terraform, petty_kingdoms (only two Puzzle games exist
    in the jam set), 2 min x 2 attempts, phase B, principles on. Also carries item 16 (Jeff P(Yes)).
+18. [built, run in v23; user after F45] Jeff check: per p band (no < 0.3 <= unsure < JEFF_YES <= yes) up to JEFF_AUDIT = 3
+   of Jeff's questions are kept at random (image, condition, p); after each learning attempt the same model, thinking
+   (1200 tokens), answers them again (role 'judge'); row 'Jeff check (judge agrees)': agreement with Jeff's decision per
+   band. A proxy: the model judges itself at the same 768 px image size.
+19. [built, run in v23; user's option b after F44] Object classifier and E2 deleted: no VLM kind calls, no kinds from
+   touches/deaths/display changes, rows 'kinds learned' and 'E2 check' gone. Kinds only from the brief (B1), own shots,
+   static; unknown things still count as dangers while the note names dangers and the brief names none.
+   Test run v23: rainbow_dash, boing_kat (real-time), captain_katamov, petty_kingdoms (the two Strategy games), 2 min x 2.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

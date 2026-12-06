@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import math
+import random
 import re
 import threading
 import time
@@ -342,12 +343,6 @@ MISSING_ASK = '''
 Your controller below breaks a rule: every controller needs the ASK = {...} line (1 to 3 yes/no questions) and
 must read the answers from mem["jeff"] to decide. Reply with the whole controller again, fixed.'''
 
-KINDS = '''You name what moves in a real-time browser game. The first and the last image are the screen now; the
-images between are crops, in order, each around one thing that moves. For each crop write one line, exactly:
-<n>: self, enemy, hazard, pickup, shot or other
-self = what the player steers; enemy = an opponent to shoot or that attacks; hazard = something to avoid;
-pickup = something to collect; shot = a projectile; other = background, effects, text. Use the brief.'''
-
 ZOOM_LOCATE = '''The image is an enlarged part of a game screen. Find the named thing in it. Reply with its centre as
 x,y on a 0-999 grid over this image (x: left to right, y: top to bottom), e.g. 412,230, or none if it is not in the
 image, and nothing else.'''
@@ -359,6 +354,9 @@ answer with one word, Yes or No: does it show the condition below right now?'''
 # Jev-style yes/no (TypeSafe's Jev returns a probability, not a word): Jeff says yes only when P(Yes) among the first
 # token's top choices reaches this. shortcut: 0.7 is a guess, tune it from the 'p' in Jeff's logged replies after a test run
 JEFF_YES = 0.7
+JEFF_AUDIT = 3      # Jeff check (learning runs): questions kept per p band for a slower judge after the attempt
+JUDGE = '''You check a teammate's quick yes/no answer about a browser game. Look closely at the screenshot and decide
+whether it shows the condition below right now. Think briefly, then end with one line: Answer: Yes or Answer: No'''
 
 
 def parse(reply, width, height):
@@ -705,6 +703,10 @@ class Agent(AutoPilot):
     in_flight = 0
     lock = threading.Lock()
 
+    def _reset(self):
+        super()._reset()
+        self.jeff_samples, self.jeff_seen = {}, Counter()   # Jeff check: p band -> kept (t, image, brief, condition, p)
+
     def ask(self, obs, role, event, system, text, max_tokens, images=(), lead='', think=False, yes=False):
         """lead: text that changes seldom (brief, note, checks, lessons); text: this call's question; images: older
         screens, oldest first. The current screen goes both first and last, so the model reads everything with it in
@@ -912,7 +914,31 @@ class Agent(AutoPilot):
             return reply.strip().lower().startswith('yes')
         if reply.strip().lower().startswith('yes') and p < JEFF_YES:
             self.stats['jeff unsure yes'] += 1   # said Yes, but not sure enough: read as no
+        band = 'yes' if p >= JEFF_YES else 'unsure' if p >= 0.3 else 'no'
+        self.jeff_seen[band] += 1   # a random sample per band (reservoir), so the check sees the whole attempt
+        kept, sample = self.jeff_samples.setdefault(band, []), (obs.elapsed_s, obs.image, self.brief(obs), condition, p)
+        if len(kept) < JEFF_AUDIT:
+            kept.append(sample)
+        elif random.random() < JEFF_AUDIT / self.jeff_seen[band]:
+            kept[random.randrange(JEFF_AUDIT)] = sample
         return p >= JEFF_YES
+
+    def audit_jeff(self):
+        """Jeff check, learning runs, after an attempt: the same model, thinking, answers each kept question again.
+        Per p band (no < 0.3 <= unsure < JEFF_YES <= yes): 'judge agrees with Jeff n of m'. A proxy, not ground truth:
+        the model judges itself, at the same image size; replies without an Answer line are not counted."""
+        out = {}
+        for band, kept in sorted(self.jeff_samples.items()):
+            agree = n = 0
+            for t, image, brief, condition, p in kept:
+                reply = self.ask(types.SimpleNamespace(elapsed_s=t, image=image), 'judge', condition[:60], JUDGE,
+                                 'Your reply:', 1200, lead=brief + f'Condition: {condition}\n', think=True)
+                said = re.search(r'Answer:\s*(yes|no)', reply, re.I)
+                if said:
+                    n += 1
+                    agree += (said.group(1).lower() == 'yes') == (p >= JEFF_YES)
+            out[band] = f'{agree} of {n}'
+        return out
 
     def write(self, obs, goal, view):
         playing = view['playing']
@@ -978,14 +1004,6 @@ class Agent(AutoPilot):
         text += palette(frames) + attempts[-1].get('motion', '') + DEVELOP
         return self.controller_code(obs, 'developer', f'after attempt {len(attempts)}', text,
                                     self.brief(obs), think=True, images=frames)
-
-    def classify(self, obs, crops, names, view):
-        listed = '; '.join(f'crop {i}: the {n} thing' for i, n in enumerate(names, 1))
-        reply = self.ask(obs, 'classifier', f'{len(crops)} things', KINDS, f'{listed}. Your lines:',
-                         8 * len(crops) + 8, crops, lead=self.brief(obs))
-        named = {int(n): k.lower() for n, k in re.findall(r'(\d+)\s*[:.)]\s*(self|enemy|hazard|pickup|shot|other)',
-                                                          reply, re.I)}
-        return [named.get(i, 'other') for i in range(1, len(crops) + 1)]
 
     def check(self, obs, view):
         playing = view['playing']

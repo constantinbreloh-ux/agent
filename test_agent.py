@@ -1034,7 +1034,14 @@ assert agent.replies[-1][2] == 'Yes (p 0.60)', agent.replies[-1]
 FakeServer.top = [{'token': 'Yes', 'logprob': math.log(0.85)}, {'token': ' yes', 'logprob': math.log(0.05)}, {'token': 'No', 'logprob': math.log(0.1)}]
 assert agent.trigger(o, 'the gap is ahead') is True
 assert qwen.yes_probability([{'token': 'Maybe', 'logprob': 0.0}]) is None and qwen.yes_probability(None) is None
-FakeServer.top = None
+# Jeff check: each p band keeps up to JEFF_AUDIT questions; a thinking judge answers them again after the attempt
+assert sorted(agent.jeff_samples) == ['unsure', 'yes'] and agent.jeff_seen['unsure'] == 1, agent.jeff_samples.keys()
+for k in range(20):
+    agent.trigger(o, f'question {k}')
+assert len(agent.jeff_samples['yes']) == qwen.JEFF_AUDIT and agent.jeff_seen['yes'] == 21
+FakeServer.top, FakeServer.reply = None, 'The gap is there.\nAnswer: No'
+assert agent.audit_jeff() == {'unsure': '1 of 1', 'yes': '0 of 3'}, agent.audit_jeff()
+assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and agent.replies[-1][5] == 'judge'
 FakeServer.reply = 'Yes'
 agent.analyse(o, 'lesson', agent._view(5.0))
 assert 'logprobs' not in FakeServer.body   # only Jeff asks for them
@@ -1069,9 +1076,6 @@ assert agent.analyse(o, 'note', {'note': 'Type: puzzle', 'fixes': [], 'frames': 
 again = FakeServer.body['messages']
 assert [c['type'] for c in again[1]['content']].count('image_url') == 7 and 'grow resources and production' in again[0]['content']
 assert qwen.SURVIVE in again[0]['content'] and qwen.SURVIVE in first[0]['content']
-FakeServer.reply = '1: hazard\n2: Self'
-assert agent.classify(o, [o.image, o.image], ['orange', 'blue'], None) == ['hazard', 'self'] and FakeServer.body['max_tokens'] == 24
-assert 'crop 1: the orange thing; crop 2: the blue thing' in FakeServer.body['messages'][1]['content'][-2]['text']
 # the developer builds on the best attempt, learns what the score counts and gets the colors as control() sees them
 FakeServer.reply = '```python\n# skill: x\nASK = {"a": "b?"}\ndef control(frame, mem): return mem.get("jeff")\n```'
 worse = {**attempt, 'raw': 2.0, 'code': '# skill: run left\ndef control(f, m): pass\n'}
@@ -1116,6 +1120,9 @@ agent.locked = None
 agent._got_analyst_note({'why': 'time'}, {'note': 'Type: shooter'}, True, o, 7.0)   # no Waits line: the screen decides
 assert agent.locked is False and not agent._thinking() and 'thinking game locked: no (no Waits line: the screen)' in texts(agent)
 agent.locked = None
+for job in agent.jobs:   # the probe and planner those revisions started: done before the next request is read
+    job['future'].result()
+agent.jobs.clear()
 agent.memory['note'], agent.memory['mode'] = 'Type: shooter', 'turn-based'
 qwen.Agent.playbook = 'Recruit first, then attack the weakest neighbour.'
 FakeServer.reply = '{"tool":"click","params":{"x":0,"y":999}}'
@@ -1250,8 +1257,8 @@ plain._run_controller(1.0, Image.new('RGB', (64, 48)))
 plain._run_controller(1.3, Image.new('RGB', (64, 48)))
 assert plain.controller_mem['seen'] == ([], 1.3, 0.3, True, None), plain.controller_mem['seen']
 
-# objects(): the thing that moves with the steering keys is "self"; a wall shows as "blocked"; colors get kinds
-track = {'kinds': {(3, 2, 1): 'hazard'}}
+# objects(): the thing that moves with the steering keys is "self"; a wall shows as "blocked"; the brief's colors get kinds
+track = {'brief_kinds': {'brown': 'hazard'}}
 for k in range(12):
     f = np.zeros((1000, 1000, 3), np.uint8)
     f[:] = (20, 20, 40)
@@ -1297,36 +1304,6 @@ assert plain.controller_mem['seen'] == ([], None, (1, 2)), plain.controller_mem[
 # E2 fallback: while the note names dangers and no kind is known, tracked unknown things count as dangers
 rock['kind'] = 'unknown'
 assert autopilot.threats(mem) == [] and len(autopilot.threats({**mem, 'unknown_danger': True})) == 1
-# E2: the color that touched self last before a death is a hazard for good (the classifier cannot undo it);
-# one that touched it before the progress display changed is a pickup
-blob = {'x': 500, 'y': 790, 'w': 40, 'h': 40, 'color': [250, 10, 10], 'age': 4, 'kind': 'unknown'}
-coin = {'x': 100, 'y': 100, 'w': 20, 'h': 20, 'color': [10, 250, 10], 'age': 4, 'kind': 'unknown'}
-plain.moving, plain.memory['note'] = [{**me, 'color': [10, 10, 250], 'age': 9}, blob, coin], 'Dangers: red blobs fall'
-plain._contacts(10.0)
-assert plain.track_mem['unknown_danger'] and list(plain.contacts) == [(10.0, (7, 0, 0))], plain.contacts
-plain._obs = types.SimpleNamespace(elapsed_s=11.0)
-plain._end_attempt(11.0, 'play screen gave way', 'pixels')   # v10/v11: the pixel path never reached E2
-assert plain.stats['E2 hazard signals with contact'] == 1 and plain.stats['E2 contacts'] == 1, plain.stats
-assert plain.kinds[(7, 0, 0)] == 'hazard' == plain.confirmed[(7, 0, 0)] and (0, 7, 0) not in plain.kinds
-plain._got_kinds({'bins': [(7, 0, 0)], 'names': ['red']}, ['pickup'], None, None, 12.0)
-plain._contacts(12.0)
-assert plain.kinds[(7, 0, 0)] == 'hazard' and not plain.track_mem['unknown_danger']
-coin.update(x=500, y=770)
-plain._contacts(20.0)
-plain.learn_kinds(20.5, 'pickup', 'test')
-assert plain.confirmed == {(7, 0, 0): 'hazard', (0, 7, 0): 'pickup'}, plain.confirmed
-assert any(e.startswith('E2: color bin (0, 7, 0) is a pickup') for e in texts(plain)), texts(plain)
-# O4: a color's kind is the majority of up to KIND_VOTES answers; the first answer holds until then
-plain._got_kinds({'bins': [(1, 1, 1)], 'names': ['gray']}, ['enemy'], None, None, 21.0)
-plain._got_kinds({'bins': [(1, 1, 1)], 'names': ['gray']}, ['other'], None, None, 23.0)
-assert plain.kinds[(1, 1, 1)] == 'enemy'
-plain._got_kinds({'bins': [(1, 1, 1)], 'names': ['gray']}, ['other'], None, None, 25.0)
-assert plain.kinds[(1, 1, 1)] == 'other' and plain.stats['kind answers other'] == 2
-# O2: a shot that appears next to self right after a key that does not steer is self's own: not a danger, no contact
-plain.moving = [{**me, 'color': [10, 10, 250], 'age': 9}, {**coin, 'x': 500, 'y': 780, 'kind': 'own', 'color': [250, 250, 10]}]
-n = plain.stats['E2 contacts']
-plain._contacts(30.0)
-assert plain.stats['E2 contacts'] == n and not autopilot._danger({'kind': 'own', 'age': 9}, {'unknown_danger': True})
 plain.moving, plain.memory['note'], rock['kind'] = [], None, 'hazard'
 
 track = {}
@@ -1380,17 +1357,6 @@ for k in range(6):
     track['now'] = 0.2 * k
     autopilot.objects(f, track)
 assert track['_track']['reset_t'] == 1.0, track['_track'].get('reset_t')
-# Q1: a reset is a death only when self was seen just before and is gone now (boing: dozens of resets, no self)
-plain.ever_played, plain._menu_now = True, lambda: False
-plain.track_mem = {'_track': {'reset_t': 40.0}}
-n = plain.stats['E2 hazard signals']
-plain._reset_death(40.0)
-assert plain.stats['E2 hazard signals'] == n
-plain.track_mem['_track']['self_t'] = 39.8
-plain._reset_death(40.0)
-assert plain.stats['E2 hazard signals'] == n + 1
-del plain._menu_now
-plain.track_mem = mem
 # S1: in play with self unknown and arrows in the brief, the conductor steers left and right once, twice a game
 plain._menu_now, plain.queue, plain.probes = (lambda: False), [], []
 plain._obs = types.SimpleNamespace(elapsed_s=6.0, info={'controls': 'Use the left and right arrow keys to move.'})
@@ -1434,19 +1400,14 @@ facts = autopilot.brief_facts('Score is the current floor number times the nutri
                               "animating are ignored). Press 'R' to restart!")
 assert facts['step_gap'] and facts['metric']['direction'] == 'higher' and facts['kinds'] == {}, facts
 assert autopilot.start_candidates("Press 'R' to restart!", 100, 100)[0].params['key'] == 'r'
-track = {'brief_kinds': {'orange': 'hazard'}, 'confirmed': {}, 'kinds': {(7, 4, 0): 'pickup'}}
-for k in range(7):   # an orange thing: the brief beats the classifier's "pickup"
+track = {'brief_kinds': {'orange': 'hazard'}}
+for k in range(7):   # an orange thing: the brief names its kind
     f = np.full((1000, 1000, 3), (20, 20, 40), np.uint8)
     if k:
         f[100 + 30 * k:140 + 30 * k, 500:540] = (250, 150, 30)
     track['now'] = 0.2 * k
     found = autopilot.objects(f, track)
 assert [o['kind'] for o in found if o['color'] == [250, 150, 30]] == ['hazard'], found
-track['confirmed'][(7, 4, 0)] = 'pickup'   # what E2 saw happen beats the brief
-f[:] = (20, 20, 40)
-f[300:340, 500:540] = (250, 150, 30)
-track['now'] = 1.4
-assert [o['kind'] for o in autopilot.objects(f, track) if o['color'] == [250, 150, 30]] == ['pickup']
 gap = FakeModel(lambda a, event: {'tool': 'wait', 'params': {}})
 gap.facts = {'step_gap': True, 'metric': {'metric': 'floor', 'direction': 'higher', 'prediction': 'p', 'from': 'brief'}, 'kinds': {}}
 out = gap._apply({'tool': 'sequence', 'params': {'steps': [{'keys': ['ArrowUp'], 'duration_ms': 100}, {'keys': [], 'duration_ms': 50},
@@ -1458,16 +1419,6 @@ assert [m['metric'] for m in gap.memory['metrics']] == ['score', 'floor']   # B2
 # a key pressed on purpose needs only ACD_QUICK calls to show its effect
 o = {'acd': {'': [40, 0, 0], 'space': [5, 0, -100]}}
 assert autopilot.key_effects(o) == {} and autopilot.key_effects(o, {'space'})['space'][1] < -20
-# S2: a big thing (ground, terrain) touching self is no contact; a death teaches only the LEARN_MAX latest colors
-plain.contacts.clear()
-me2 = {'x': 500, 'y': 500, 'w': 20, 'h': 20, 'kind': 'self', 'color': [10, 10, 250], 'age': 9}
-ground = {'x': 500, 'y': 560, 'w': 900, 'h': 100, 'kind': 'unknown', 'color': [10, 250, 10], 'age': 9}
-plain.moving = [me2, ground]
-plain._contacts(50.0)
-assert not plain.contacts
-plain.contacts.extend([(50.0, (1, 2, 3)), (50.2, (2, 2, 3)), (50.3, (3, 2, 3))])
-plain.learn_kinds(51.0, 'hazard', 'test')
-assert (1, 2, 3) not in plain.confirmed and plain.confirmed[(2, 2, 3)] == plain.confirmed[(3, 2, 3)] == 'hazard'
 plain.moving, plain.track_mem = [], mem
 # P1: a play screen that matches the start screen is no menu once the player reported play
 plain.on_start, plain.was_playing, plain.scene_id = True, False, 0
@@ -1505,13 +1456,9 @@ play(other_agent, 2.0)
 assert any('changed nothing' in e for e in texts(other_agent)), texts(other_agent)
 autopilot.MENU_STUCK_S = 10
 
-# things that move get named once per color; dangerous ones make the player ask for a dodging controller
-class Classifier(FakeModel):
-    def classify(self, obs, crops, names, view):
-        self.crops, self.names = crops, names
-        return ['hazard'] * len(crops)
-other_agent = Classifier(lambda a, event: {'tool': 'wait', 'params': {'duration_ms': 100}})
-other_agent._menu_now = lambda: False   # in play: on menus nothing is named
+# B1: the brief names orange as a danger: the player hears at once when orange things move
+other_agent = FakeModel(lambda a, event: {'tool': 'wait', 'params': {'duration_ms': 100}})
+other_agent._menu_now = lambda: False
 for k in range(12):
     img = Image.new('RGB', (64, 48), (20, 20, 40))
     img.paste((250, 150, 50), (5 + 4 * k, 20, 13 + 4 * k, 28))
@@ -1520,30 +1467,9 @@ for k in range(12):
     other_agent.step(types.SimpleNamespace(elapsed_s=0.2 * k, image=out.getvalue(), program_left_s=0.0, last_action={},
                                            info={'description': 'Avoid the orange squares. Watch the orange.', 'controls': 'arrows'}), [])
     time.sleep(0.05)
-# B1: the brief names orange as a danger: no classifier call for it, and the player hears at once
-assert other_agent.kinds_calls == 0 and any(e.startswith('things the brief says hurt') for e in texts(other_agent)), texts(other_agent)
-other_agent = Classifier(lambda a, event: {'tool': 'wait', 'params': {'duration_ms': 100}})
-other_agent._menu_now = lambda: False
-for k in range(12):   # a brief that names the color without a role: the classifier names it
-    img = Image.new('RGB', (64, 48), (20, 20, 40))
-    img.paste((250, 150, 50), (5 + 4 * k, 20, 13 + 4 * k, 28))
-    out = io.BytesIO()
-    img.save(out, 'JPEG', quality=95)
-    other_agent.step(types.SimpleNamespace(elapsed_s=0.2 * k, image=out.getvalue(), program_left_s=0.0, last_action={},
-                                           info={'description': 'The orange squares fall.', 'controls': 'arrows'}), [])
-    time.sleep(0.05)
-assert any(e.startswith('classifier:') and 'hazard' in e for e in texts(other_agent)), texts(other_agent)
-assert any(e.startswith('things that hurt move') for e in texts(other_agent)) and 'hazard' in other_agent.kinds.values(), texts(other_agent)
-assert 'moving now:' in other_agent.memory['signals'] and min(Image.open(io.BytesIO(other_agent.crops[0])).size) >= 128
-assert other_agent.names == ['orange'] and other_agent.kinds_calls == 1, other_agent.names
+assert any(e.startswith('things the brief says hurt') for e in texts(other_agent)), texts(other_agent)
+assert 'moving now:' in other_agent.memory['signals'] and 'hazard' in other_agent.memory['signals'], other_agent.memory['signals']
 assert autopilot.color_name([20, 20, 40]) == 'black' and autopilot.color_name([110, 70, 40]) == 'brown'
-other_agent = Classifier(lambda a, event: {'tool': 'wait', 'params': {'duration_ms': 100}})
-play(other_agent, 1.0)   # the first screen is a menu: nothing is named there
-assert other_agent.kinds_calls == 0 and not any(e.startswith('classifier') for e in texts(other_agent))
-other_agent.memory['note'], other_agent.memory['mode'] = 'Type: puzzle', None   # 4: a game that waits: no names
-other_agent._menu_now = lambda: False
-other_agent._classify(None, 5.0, None)
-assert other_agent.kinds_calls == 0
 
 # Reply forms: the command line (the submission's) and JSON; WRITE written as a JSON tool.
 qwen.VARIANT.update(proto='line')

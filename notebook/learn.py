@@ -14,13 +14,12 @@ import importlib.util
 import json
 import re
 import time
-from collections import Counter
 from pathlib import Path
 
 PHASE = 'B'
 MINUTES = {'A': 2, 'B': 2, 'C': 2}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
 ATTEMPTS = 2
-GAMES = ['captain_katamov', 'glitched_15', 'terraform', 'petty_kingdoms']   # test of the thinking lock (B: 2 min x 2, was 1 min); None = all train
+GAMES = ['rainbow_dash', 'boing_kat', 'captain_katamov', 'petty_kingdoms']   # test: Jeff check, no classifier (B: 2 min x 2, was 1 min); None = all train
 USE_PRINCIPLES = True   # phase B: qwen.PRINCIPLES on (strategy: end each turn after 1-3 actions); not named PRINCIPLES: one notebook namespace (v17)
 LONGER = {'far_from_ground_control': 2, 'dodge_that_shit': 2}   # F26: their score caps out within 1 min: x2 the time
 ARMS = ('none', 'templates', 'principles')   # phase C
@@ -87,6 +86,10 @@ def play(name, part, seed=None, playbook=None, templates=(), principles=False):
         if steps % 150 == 0:
             print(f'memory: {name} step {steps}, notebook RSS {rss_mb()} MB', flush=True)
     game.stop()
+    try:   # the judge thinks over a sample of Jeff's answers (~10 calls), after the attempt, not in its time
+        jeff_check = agent.audit_jeff()
+    except OSError as e:
+        jeff_check = {'failed': repr(e)}
     Agent.seed = Agent.playbook = None
     Agent.templates, Agent.principles = (), False
     log.write(f'##### {part} {name}\n' + replies_text(first)
@@ -104,10 +107,8 @@ def play(name, part, seed=None, playbook=None, templates=(), principles=False):
            'controllers': len(agent.library), 'controller steps': agent.att_steps['controller'],
            'jeff armed / fired / sensor calls': (agent.stats['jeff armed'], agent.stats['jeff fired'],
                                                  agent.stats['jeff sensor calls']),
+           'Jeff check (judge agrees)': jeff_check,
            'C2 check': {k: v for k, v in agent.stats.items() if k.startswith(('C2', 'clicks', 'jeff ring'))},
-           'kinds learned': dict(Counter(agent.confirmed.values())),
-           # O1: where the E2 chain breaks: self known in play? contacts? deaths seen, with a contact? classifier votes
-           'E2 check': {k: v for k, v in agent.stats.items() if k.startswith(('E2', 'kind answers'))},
            # R1/R4: screenshot px and where things moved (grid 0-999); the analyst's game type next to the genre
            'screen px, play area': (agent.screen_size, agent.track_mem['_track'].get('area')),
            'note type': (re.findall(r'^\s*Type:\s*(.*)$', agent.memory.get('note') or '', re.M) or [None])[0],
