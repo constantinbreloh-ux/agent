@@ -244,6 +244,13 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   Pattern over F1-F43: interface fixes helped (parser/keys, play-scene P1, self test S1, THINK_CUTS); helpers acting on
   their own hurt (unstick, C1, D, developer controller takeover, mode flips); model judgement layered on perception
   (classifier, E2) never became reliable. Proposal to the user: lock the game-type decision once; drop the VLM classifier.
+- F45 v22 = item 17 (thinking lock) + item 16 (Jeff P(Yes)); 4 games x 2 min x 2 attempts (v18-v21: 3 min x 1). Raw:
+  captain 1100/1300, glitched 2/0, terraform 62/60, petty 1/0. Waits line right in 8 of 8 attempts (captain no, glitched
+  yes, terraform no, petty yes), locked at 20.0 s each; glitched thinks again (33-34 player calls; v21 153 read it
+  real-time), captain stays real-time. Jeff: logprobs arrive (1144 of 1144 calls with p); p < 0.3: 524, 0.3-0.7: 313,
+  >= 0.7: 307; 132 Yes words read as no (unsure); C2 ring checks are bimodal (spot ~0.99, decoy ~0.05). Attempt 2 of
+  captain and terraform played developer controllers (player 1-2 calls, Jeff 417-444 sensor calls). Scores within the
+  noise of earlier runs; the lock removes the flips, not yet a score gain.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
