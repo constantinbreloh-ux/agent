@@ -401,6 +401,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    19 (self, own, static, brief kinds from mem["brief_kinds"], else unknown; "nothing names enemies or pickups");
    targets vs dangers by color and size in P (measured list where there is one), brief kinds, or ASK; threats()
    described with unknown things counting while the note names dangers. Not yet run on Kaggle.
+   Test run v24 (user): items 20 + 21, same four games as v23, 2 min x 2.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

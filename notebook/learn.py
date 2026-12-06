@@ -19,7 +19,7 @@ from pathlib import Path
 PHASE = 'B'
 MINUTES = {'A': 2, 'B': 2, 'C': 2}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
 ATTEMPTS = 2
-GAMES = ['rainbow_dash', 'boing_kat', 'captain_katamov', 'petty_kingdoms']   # test: Jeff check, no classifier (B: 2 min x 2, was 1 min); None = all train
+GAMES = ['rainbow_dash', 'boing_kat', 'captain_katamov', 'petty_kingdoms']   # test v24: KS test, controller prompt kinds (same as v23); None = all train
 USE_PRINCIPLES = True   # phase B: qwen.PRINCIPLES on (strategy: end each turn after 1-3 actions); not named PRINCIPLES: one notebook namespace (v17)
 LONGER = {'far_from_ground_control': 2, 'dodge_that_shit': 2}   # F26: their score caps out within 1 min: x2 the time
 ARMS = ('none', 'templates', 'principles')   # phase C
