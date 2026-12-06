@@ -251,6 +251,14 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   >= 0.7: 307; 132 Yes words read as no (unsure); C2 ring checks are bimodal (spot ~0.99, decoy ~0.05). Attempt 2 of
   captain and terraform played developer controllers (player 1-2 calls, Jeff 417-444 sensor calls). Scores within the
   noise of earlier runs; the lock removes the flips, not yet a score gain.
+- F46 v23 = item 18 (Jeff check) + item 19 (no classifier/E2); rainbow, boing, captain, petty, 2 min x 2. Raw: rainbow
+  0/3800 (1-min runs: v16 0/4300/13500/14200, v8 4200 max), boing 38/85 (1 min: 37-38, best 79-124 after controllers),
+  captain 1300/1100 (v22 1100/1300), petty 1/1. No crash or error from the deleted classifier. Brief kinds {} in all 8
+  attempts: B1 gives no kinds on these games, so no object has a kind except own/static. Judge agrees with Jeff 32 of
+  33 counted (no 15/15, unsure 7/7 = judge also says no, yes 10/11; the one miss: captain yes 2 of 3); 46 judge calls,
+  178 s, 13 cut at 1200 tokens without an Answer line. Too high to tell much: the model judging itself mostly repeats
+  itself; it says JEFF_YES 0.7 is not too strict. p bands over all logged Jeff replies: no 995, unsure 157, yes 111.
+  Waits lock right again (captain, rainbow, boing no; petty yes). Player format errors: 10 (WHEN/WRITE inside a chain).
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
@@ -368,6 +376,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    touches/deaths/display changes, rows 'kinds learned' and 'E2 check' gone. Kinds only from the brief (B1), own shots,
    static; unknown things still count as dangers while the note names dangers and the brief names none.
    Test run v23: rainbow_dash, boing_kat (real-time), captain_katamov, petty_kingdoms (the two Strategy games), 2 min x 2.
+   v23 done -> F46: scores within noise, no breakage; judge agrees 32/33 (weak signal).
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
