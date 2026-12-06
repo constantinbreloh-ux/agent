@@ -412,6 +412,13 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    described with unknown things counting while the note names dangers. Not yet run on Kaggle.
    Test run v24 (user): items 20 + 21, same four games as v23, 2 min x 2.
    v24 done -> F49.
+22. [built, user after F49] Three fixes. (a) A controller the checker sees on a menu MENU_CHECKS = 2 times in a row is
+   stopped (status 'menu'), the player is woken to start the game (the old "two menus after play" end needs play
+   first; rainbow never played). (b) The Waits lock is put off while the last named state is menu (_said_menu: a
+   role's State line, not the scene guess); the note is revised again ('lock') once another state is named.
+   (c) S1 presses non-steering keys ACD_QUICK = 5 times a test (was 3); their KS floor is ACD_KS_QUICK = 0.8 without
+   eta (eta at 5 samples is 0.87 = all 5 outside). Offline: noise sd 30, 5 held: false effects 0.5 -> 140/500,
+   0.7 -> 14, 0.8 -> 1, 0.9 -> 0; a jump (held -15, free mix 0/+-12) found 0.8: 85% clean, 40% spread 5, 20% spread 8.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

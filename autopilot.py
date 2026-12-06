@@ -152,7 +152,7 @@ TELEPORT_MIN = 3           # P4: this many moving things tracked 3+ calls lost a
 TELEPORT_SHARE = 0.7       # ... this share of them: the scene was reset (a death that reloads the page), not things moving
 SELF_TEST_S = 5.0          # S1: in play with self unknown this long, the conductor steers left and right once
 SELF_TESTS = 2             # ... at most this often a game
-SELF_TEST_MS = 300         # ... each press this long; steering keys twice each, other moving keys 3 times
+SELF_TEST_MS = 300         # ... each press this long; steering keys twice each, other moving keys ACD_QUICK times
 SELF_TEST_KEYS = 6         # ... at most this many keys from the brief
 MOVE_WORDS = r'jump|jumps|fly|flap|move|moves|steer|walk|run|swim|hop|dash|climb|thrust|drive|turn|roll|step|go|navigate'
 SELF_FRESH_S = 0.4         # O2: own shots only next to a self seen at most this long ago (v12, cat_out: 36 colors "own" by a stale self)
@@ -161,6 +161,10 @@ ACD_QUICK = 5              # ... for a key S1 presses on purpose: this many call
 ACD_EFFECT = 3             # ... mean move with the key minus without, grid units a call; also the mean quantile gap (KS test)
 ACD_KEEP = 120             # ... the last this many calls' moves a thing keeps for the KS test
 ACD_KS = 0.25              # ... KS distance floor (PlaySmith appendix C), at family level 0.01
+ACD_KS_QUICK = 0.8         # ... for a key S1 presses on purpose: this floor, no eta (v24: 5 presses need 0.87, so all 5
+                           #     outside, boing's Space never found). Offline: 0.8 gives 1/500 false effects on noise
+                           #     (0.5: 140/500), finds a clean jump 85%, a noisy one 40%
+MENU_CHECKS = 2            # v24, rainbow: a controller the checker sees on a menu this often in a row is stopped
 
 
 def ahead(o, s):
@@ -233,15 +237,16 @@ def best_move(mem, horizon=1.0):
     return {'move': move, 'keys': [key_case(key)] if key else [], 'room': room}
 
 
-def ks_moved(held, free):
+def ks_moved(held, free, quick=False):
     """PlaySmith appendix C: does an axis move differently with a key held? Two-sample KS distance at least
-    max(ACD_KS, eta) (eta: the DKW bound at level 0.01, one pair) and a mean gap over 19 quantiles of ACD_EFFECT."""
+    max(ACD_KS, eta) (eta: the DKW bound at level 0.01, one pair; ACD_KS_QUICK for a key pressed on purpose) and a
+    mean gap over 19 quantiles of ACD_EFFECT."""
     both = np.concatenate([held, free])
     d = np.max(np.abs(np.searchsorted(np.sort(held), both, 'right') / len(held)
                       - np.searchsorted(np.sort(free), both, 'right') / len(free)))
     eta = math.sqrt(math.log(4 / 0.01) / 2 * (1 / len(held) + 1 / len(free)))
     q = np.linspace(0.05, 0.95, 19)
-    return d >= max(ACD_KS, eta) and np.mean(np.abs(np.quantile(held, q) - np.quantile(free, q))) >= ACD_EFFECT
+    return d >= (ACD_KS_QUICK if quick else max(ACD_KS, eta)) and np.mean(np.abs(np.quantile(held, q) - np.quantile(free, q))) >= ACD_EFFECT
 
 
 def key_effects(o, quick=()):
@@ -254,7 +259,7 @@ def key_effects(o, quick=()):
         held = np.array([(x, y) for x, y, keys in moves if k in keys], float)
         free = np.array([(x, y) for x, y, keys in moves if k not in keys], float)
         if len(held) >= (ACD_QUICK if k in quick else ACD_MIN) and len(free) >= ACD_MIN:
-            d = [round(held[:, a].mean() - free[:, a].mean(), 1) if ks_moved(held[:, a], free[:, a]) else 0.0
+            d = [round(held[:, a].mean() - free[:, a].mean(), 1) if ks_moved(held[:, a], free[:, a], k in quick) else 0.0
                  for a in (0, 1)]
             if any(d):
                 out[k] = tuple(d)
@@ -668,7 +673,7 @@ class Agent:
         self.seen_real_time = False                   # once real-time, turn-based again only after a whole still window
         # F44: thinking game or not, locked at the first note revision (its Waits line, else the screen's mode then);
         # before that slow() and _thinking() read mode and note. v19-v21: mode flips swung captain 3100 <-> 100
-        self.locked = None
+        self.locked, self.lock_retry, self.menu_checks = None, False, 0
         self.prev_small = self.start_small = None     # last second's preview; the very first screen's
         self.left_start = self.on_start = self.restart_pending = False
         self.helper, self.helper_t, self.left_start_t = None, 0.0, None   # the start helper; when play first showed
@@ -834,7 +839,7 @@ class Agent:
         self.stats['S1 self tests'] += 1
         tr['quick_keys'] = {k.lower() for k in keys if k.lower() not in STEER}
         self.queue = [Action('press_key', {'key': k, 'hold_ms': SELF_TEST_MS})
-                      for k in keys * 2 + [k for k in keys if k.lower() not in STEER]]
+                      for k in keys * 2 + [k for k in keys if k.lower() not in STEER] * (ACD_QUICK - 2)]
         self.queue_t = t
         self.events.append((t, f'self unknown: pressing {"/".join(keys)} to find it'))
 
@@ -960,6 +965,9 @@ class Agent:
         if t >= NOTE_RECHECK_S and 'time' not in self.notes_done:
             self.notes_done.add('time')
             self.notes_due.append('time')
+        if self.lock_retry and m['note'] is not None and not self._said_menu():
+            self.lock_retry = False
+            self.notes_due.append('lock')
         if self.notes_due and m['note'] is not None and self._job('analyst:note', 'analyst', self.analyse, obs, 'note',
                                                                     why=self.notes_due[0]):
             self.notes_due.pop(0)
@@ -1046,6 +1054,13 @@ class Agent:
             self.verdicts['REPLACE overruled'] += 1
         self.verdicts[f'{kind} when {trend}'] += 1
         self.events.append((t, f"checker on #{job['entry']}: {kind} ({verdict.get('reason', '')[:80]})"))
+        # v24, rainbow: a seed controller started on the menu stood there 2 min; menus are the player's job
+        self.menu_checks = self.menu_checks + 1 if self.entry is entry and verdict.get('state') == 'menu' else 0
+        if self.menu_checks >= MENU_CHECKS:
+            self.menu_checks = 0
+            self._stop(t, 'menu', 'stood on a menu', wake=f"controller #{entry['id']} stood on a menu for "
+                       f"{MENU_CHECKS} checks and was stopped: start the game yourself")
+            return
         if (verdict.get('dead') and verdict.get('state') != 'level_end' and self.trial and self.trial['entry'] is entry and self.entry is entry
                 and self._settled(entry, job['t'])   # a death right after the switch is the parent's
                 and self._early_death(job['t'] - self.attempt_t)):   # dying as usual says nothing about it
@@ -1101,7 +1116,10 @@ class Agent:
         if self.templates and not self.picked:   # phase C: chosen from what this game is, not from a fixed list
             self.picked = True
             self._job('picker', 'analyst', self.pick_template, obs)
-        if job['why'] != 'start' and self.locked is None:
+        if job['why'] != 'start' and self.locked is None and self._said_menu():
+            self.lock_retry = True   # v24, rainbow: a menu always waits; lock from the note revised once play shows
+            self.events.append((t, 'thinking lock put off: a menu shows'))
+        elif job['why'] != 'start' and self.locked is None:
             waits = result.get('waits')
             self.locked = waits if waits is not None else self.slow()
             self.stats['thinking locked'] = int(self.locked)
@@ -1323,6 +1341,11 @@ class Agent:
     def _menu_now(self):
         states = self.memory['states']
         return self._on_menu() or bool(states and states[-1][1] in ('menu', 'game_over', 'level_end'))
+
+    def _said_menu(self):
+        """The last state a role named is a menu (not the scene guess of _on_menu: a new play scene reads as one)."""
+        states = self.memory['states']
+        return bool(states) and states[-1][1] == 'menu'
 
     def _menu_stuck(self, t, action, image):
         """C1, run 36: in cavebots' credits the player varied its clicks (y 197, 215, 332, 557) for 2 min, all off

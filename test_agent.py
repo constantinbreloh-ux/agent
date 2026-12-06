@@ -276,6 +276,18 @@ agent.attempt_t = 17.0
 agent._got_checker({'entry': 2, 't': 22.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 4, 'dead': True}, True, None, 23.0)
 assert agent.trial is None and agent.library[1]['status'] == 'worse than #1', texts(agent)   # died after 5 s: sooner
 
+# v24: a controller the checker sees on a menu MENU_CHECKS times in a row (no play before: rainbow) is stopped; the
+#      player starts the game
+agent = FakeModel([])
+agent._obs = obs(1.0)
+agent._start(agent._new_entry(MOVE, 1.0), 2.0)
+agent._got_checker({'entry': 1, 't': 5.0}, {'verdict': 'REPLACE', 'reason': 'on the menu', 'state': 'menu'}, True, None, 6.0)
+agent._got_checker({'entry': 1, 't': 8.0}, {'verdict': 'KEEP', 'reason': '', 'state': 'loading'}, True, None, 9.0)
+agent._got_checker({'entry': 1, 't': 11.0}, {'verdict': 'REPLACE', 'reason': 'on the menu', 'state': 'menu'}, True, None, 12.0)
+assert agent.entry is agent.library[0], texts(agent)   # not in a row
+agent._got_checker({'entry': 1, 't': 14.0}, {'verdict': 'REPLACE', 'reason': 'on the menu', 'state': 'menu'}, True, None, 15.0)
+assert agent.entry is None and agent.library[0]['status'] == 'menu', texts(agent)
+
 # 7j. A round that simply ends (level_end) ends the attempt but is no death: a trial gets no verdict.
 agent = FakeModel([])
 agent._obs = obs(1.0)
@@ -1120,6 +1132,23 @@ agent.locked = None
 agent._got_analyst_note({'why': 'time'}, {'note': 'Type: shooter'}, True, o, 7.0)   # no Waits line: the screen decides
 assert agent.locked is False and not agent._thinking() and 'thinking game locked: no (no Waits line: the screen)' in texts(agent)
 agent.locked = None
+# v24: on a menu the lock waits (a menu always waits); once play shows, the note is revised again and locks
+agent._state(7.5, 'menu', 'checker')
+agent._got_analyst_note({'why': 'time'}, revised, True, o, 8.0)
+assert agent.locked is None and agent.lock_retry and 'thinking lock put off: a menu shows' in texts(agent)
+agent.controller = agent.entry = agent.verify_t = None   # _schedule here: only the note revisions
+agent._schedule(o, 9.0)
+assert 'lock' not in agent.notes_due and agent.lock_retry   # still the menu
+agent._state(9.5, 'playing', 'checker')
+agent.notes_done.add('time')
+for job in agent.jobs:
+    job['future'].result()
+agent.jobs.clear()
+agent._schedule(o, 10.0)
+assert not agent.lock_retry and not agent.notes_due and agent.jobs[-1]['why'] == 'lock', agent.jobs
+agent._got_analyst_note({'why': 'lock'}, revised, True, o, 11.0)
+assert agent.locked is True
+agent.locked = None
 for job in agent.jobs:   # the probe and planner those revisions started: done before the next request is read
     job['future'].result()
 agent.jobs.clear()
@@ -1370,10 +1399,10 @@ plain._self_test(12.0)
 plain.queue = []
 plain._self_test(30.0)   # SELF_TESTS reached
 assert not plain.queue and plain.stats['S1 self tests'] == 2
-plain._obs.info = {'controls': 'Space jumps.'}   # a key that is not a steering key: three presses, a quick ACD
+plain._obs.info = {'controls': 'Space jumps.'}   # a key that is not a steering key: ACD_QUICK presses, a quick ACD
 plain.self_tests = 0
 plain._self_test(40.0)
-assert [a.params['key'] for a in plain.queue] == ['Space'] * 3 and plain.track_mem['_track']['quick_keys'] == {'space'}
+assert [a.params['key'] for a in plain.queue] == ['Space'] * autopilot.ACD_QUICK and plain.track_mem['_track']['quick_keys'] == {'space'}
 plain.queue = []
 plain._obs.info = {'controls': 'Hover a spot and press Q, W, E or R to build. Arrow keys scroll.'}
 plain._self_test(50.0)
@@ -1421,8 +1450,13 @@ rng = np.random.default_rng(0)
 o = {'acd': [(rng.normal(0, 1), rng.normal(0, 1), frozenset()) for _ in range(40)]
      + [(rng.normal(0, 1), -20 + rng.normal(0, 1), frozenset({'space'})) for _ in range(5)]}
 quick = autopilot.key_effects(o, {'space'})['space']
+# v24: a jump pressed on purpose 5 times is found though the free moves are a mix (the jump goes on after the key)
+o = {'acd': [(rng.normal(0, 1), rng.choice([0, -12, 12]) + rng.normal(0, 2), frozenset()) for _ in range(40)]
+     + [(rng.normal(0, 1), -15 + rng.normal(0, 2), frozenset({'space'})) for _ in range(5)]}
+assert autopilot.key_effects(o, {'space'})['space'][1] < -5 and not autopilot.key_effects(o), autopilot.key_effects(o, {'space'})
 assert autopilot.key_effects(o) == {} and quick[0] == 0.0 and quick[1] < -15, quick
 # KS test: a thing that moves on its own (big random steps) gets no key effect, though its held/free means differ
+rng = np.random.default_rng(0)   # a draw whose held/free means differ by 11 units
 o = {'acd': [(rng.normal(0, 30), 0.0, frozenset({'arrowup'} if k % 3 == 0 else ())) for k in range(120)]}
 held = [x for x, _, keys in o['acd'] if keys]
 free = [x for x, _, keys in o['acd'] if not keys]
