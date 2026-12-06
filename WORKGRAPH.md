@@ -271,9 +271,9 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   targets by kind 'pickup'/'enemy', which no longer exist after item 19 -> it only dodges on Jeff's word and recenters),
   boing (46 lines, own pixel gap/spike scan; Jeff ASK prompt + stuck only as fallbacks), petty (playbook, no code).
   captain's developer controller crashed (UnboundLocalError 'threats'), its repair was too slow (0.13 s a call) and
-  stopped. Jeff's 1263 calls: controller sensors 703 (yes 15: boing prompt 1/196, stuck 0/196, rainbow bomb 8/140,
-  golden 5/135), player WHEN triggers 412 (boing "just before a gap or spikes" 20/321, captain 3/61), C2 click rings
-  148 in petty (exactly half yes: spot + decoy). Most sensor calls ask every call for rare events and answer no.
+  stopped. Jeff's 1263 calls: controller sensors 734 (yes 15: boing prompt 1/196, stuck 0/196, writer's danger/jump
+  0/56, rainbow bomb 8/140, golden 5/135, menu/over 1/9), player WHEN triggers 382 (boing gap/spikes 21/321, captain
+  3/61), C2 click rings 147 in petty (73 yes: spot + decoy). Most sensor calls ask every call for rare events, say no.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
