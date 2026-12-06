@@ -31,6 +31,7 @@ them and the conductor replays them; a play screen that shows again restarts its
 import bisect
 import io
 import json
+import math
 import re
 import statistics
 import time
@@ -157,7 +158,9 @@ MOVE_WORDS = r'jump|jumps|fly|flap|move|moves|steer|walk|run|swim|hop|dash|climb
 SELF_FRESH_S = 0.4         # O2: own shots only next to a self seen at most this long ago (v12, cat_out: 36 colors "own" by a stale self)
 ACD_MIN = 20               # O6: calls with a key held (and without it) before its effect on a thing counts (PlaySmith)
 ACD_QUICK = 5              # ... for a key S1 presses on purpose: this many calls held are enough
-ACD_EFFECT = 3             # ... mean move with the key minus without, grid units a call
+ACD_EFFECT = 3             # ... mean move with the key minus without, grid units a call; also the mean quantile gap (KS test)
+ACD_KEEP = 120             # ... the last this many calls' moves a thing keeps for the KS test
+ACD_KS = 0.25              # ... KS distance floor (PlaySmith appendix C), at family level 0.01
 
 
 def ahead(o, s):
@@ -230,18 +233,31 @@ def best_move(mem, horizon=1.0):
     return {'move': move, 'keys': [key_case(key)] if key else [], 'room': room}
 
 
+def ks_moved(held, free):
+    """PlaySmith appendix C: does an axis move differently with a key held? Two-sample KS distance at least
+    max(ACD_KS, eta) (eta: the DKW bound at level 0.01, one pair) and a mean gap over 19 quantiles of ACD_EFFECT."""
+    both = np.concatenate([held, free])
+    d = np.max(np.abs(np.searchsorted(np.sort(held), both, 'right') / len(held)
+                      - np.searchsorted(np.sort(free), both, 'right') / len(free)))
+    eta = math.sqrt(math.log(4 / 0.01) / 2 * (1 / len(held) + 1 / len(free)))
+    q = np.linspace(0.05, 0.95, 19)
+    return d >= max(ACD_KS, eta) and np.mean(np.abs(np.quantile(held, q) - np.quantile(free, q))) >= ACD_EFFECT
+
+
 def key_effects(o, quick=()):
     """O6 (PlaySmith's action-conditioned displacement): {key: (dx, dy)}, how far thing o moves a call more with
-    that key held than without, for keys held and not held at least ACD_MIN calls each with an effect of at least
-    ACD_EFFECT grid units; keys in quick (S1 tests them on purpose) need only ACD_QUICK calls held.
-    shortcut: a mean difference, no significance test; a thing that chases self also gets one"""
-    acd, out = o.get('acd') or {}, {}
-    n, sx, sy = acd.get('', (0, 0, 0))
-    for k, (nk, kx, ky) in acd.items():
-        if k and nk >= (ACD_QUICK if k in quick else ACD_MIN) and n - nk >= ACD_MIN:
-            dx, dy = kx / nk - (sx - kx) / (n - nk), ky / nk - (sy - ky) / (n - nk)
-            if max(abs(dx), abs(dy)) >= ACD_EFFECT:
-                out[k] = (round(dx, 1), round(dy, 1))
+    that key held than without, on the axes the KS test (ks_moved) flags, else 0; keys held and not held at least
+    ACD_MIN calls each of o's last ACD_KEEP, keys in quick (S1 tests them on purpose) need only ACD_QUICK held.
+    shortcut: a thing that chases self also gets one (its moves follow the keys too)"""
+    moves, out = o.get('acd') or [], {}
+    for k in {k for _, _, keys in moves for k in keys}:
+        held = np.array([(x, y) for x, y, keys in moves if k in keys], float)
+        free = np.array([(x, y) for x, y, keys in moves if k not in keys], float)
+        if len(held) >= (ACD_QUICK if k in quick else ACD_MIN) and len(free) >= ACD_MIN:
+            d = [round(held[:, a].mean() - free[:, a].mean(), 1) if ks_moved(held[:, a], free[:, a]) else 0.0
+                 for a in (0, 1)]
+            if any(d):
+                out[k] = tuple(d)
     return out
 
 
@@ -398,10 +414,9 @@ def objects(frame, mem):
         b = tuple(v // KIND_BIN for v in o['color'])
         if o['age'] > 1:
             o['roamed'] = o.get('roamed') or abs(moved[0]) + abs(moved[1]) > 2
-            acd = o.setdefault('acd', {})   # O6: key -> [calls held, summed move x, y]; '' = every call
-            for k in keys | {''}:
-                n = acd.setdefault(k, [0, 0, 0])
-                n[0], n[1], n[2] = n[0] + 1, n[1] + moved[0], n[2] + moved[1]
+            acd = o.setdefault('acd', [])   # O6: (move x, y, keys held) a call, the last ACD_KEEP
+            acd.append((moved[0], moved[1], frozenset(keys)))
+            del acd[:-ACD_KEEP]
             if ex or ey:   # with the keys or against them, on the steered axes
                 agree = [np.sign(m) == np.sign(e) and abs(m) > 2 for m, e in zip(moved, (ex, ey)) if e]
                 against = any(np.sign(m) == -np.sign(e) and abs(m) > 2 for m, e in zip(moved, (ex, ey)) if e)
@@ -420,9 +435,9 @@ def objects(frame, mem):
     quick = tr.get('quick_keys', ())
     # self: steered with the keys (or self before and not steered against: permanence), else the thing a key moves
     # (O6, any key, not only arrows/WASD); one self only (uniqueness), the strongest evidence wins
+    effects = {id(o): key_effects(o, quick) for o in found if o['kind'] != 'own'}
     rank = {id(o): ((2, o.get('steered', 0)) if o.get('steered', 0) >= SELF_AFTER or (o.get('was_self') and o.get('steered', 0) > 0)
-                    else (1, max((abs(dx) + abs(dy) for dx, dy in key_effects(o, quick).values()), default=0))
-                    if key_effects(o, quick)
+                    else (1, max(abs(dx) + abs(dy) for dx, dy in effects[id(o)].values())) if effects[id(o)]
                     else None) for o in found if o['kind'] != 'own'}
     me = max((o for o in found if rank.get(id(o))), key=lambda o: rank[id(o)], default=None)
     if me:
@@ -430,7 +445,7 @@ def objects(frame, mem):
         me['kind'], me['was_self'] = 'self', True
         me['blocked'] = [name for name, (dx, dy) in DIRECTIONS.items()
                          if (dx and np.sign(ex) == dx and abs(moved[0]) <= 2) or (dy and np.sign(ey) == dy and abs(moved[1]) <= 2)]
-        tr['self'], tr['self_t'], tr['effects'] = me, now, key_effects(me, quick)
+        tr['self'], tr['self_t'], tr['effects'] = me, now, effects[id(me)]
         for name, (dx, dy) in DIRECTIONS.items():
             if (dx and np.sign(ex) == dx) or (dy and np.sign(ey) == dy):
                 speed = abs(moved[0] if dx else moved[1]) / dt

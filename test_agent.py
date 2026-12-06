@@ -1417,8 +1417,20 @@ gap._got_analyst_note({'why': 'start'}, {'note': 'Type: x', 'metrics': [{'metric
                       True, None, 2.0)
 assert [m['metric'] for m in gap.memory['metrics']] == ['score', 'floor']   # B2: the brief's guess comes after the analyst's
 # a key pressed on purpose needs only ACD_QUICK calls to show its effect
-o = {'acd': {'': [40, 0, 0], 'space': [5, 0, -100]}}
-assert autopilot.key_effects(o) == {} and autopilot.key_effects(o, {'space'})['space'][1] < -20
+rng = np.random.default_rng(0)
+o = {'acd': [(rng.normal(0, 1), rng.normal(0, 1), frozenset()) for _ in range(40)]
+     + [(rng.normal(0, 1), -20 + rng.normal(0, 1), frozenset({'space'})) for _ in range(5)]}
+quick = autopilot.key_effects(o, {'space'})['space']
+assert autopilot.key_effects(o) == {} and quick[0] == 0.0 and quick[1] < -15, quick
+# KS test: a thing that moves on its own (big random steps) gets no key effect, though its held/free means differ
+o = {'acd': [(rng.normal(0, 30), 0.0, frozenset({'arrowup'} if k % 3 == 0 else ())) for k in range(120)]}
+held = [x for x, _, keys in o['acd'] if keys]
+free = [x for x, _, keys in o['acd'] if not keys]
+assert abs(np.mean(held) - np.mean(free)) >= autopilot.ACD_EFFECT and autopilot.key_effects(o) == {}, (np.mean(held), np.mean(free))
+# ... and one that moves 4 units more right with the key on top of the same noise only on x
+o = {'acd': [(rng.normal(0, 1) + (4 if k % 3 == 0 else 0), rng.normal(0, 1), frozenset({'arrowright'} if k % 3 == 0 else ()))
+             for k in range(120)]}
+assert autopilot.key_effects(o)['arrowright'][1] == 0.0 and autopilot.key_effects(o)['arrowright'][0] > 3, autopilot.key_effects(o)
 plain.moving, plain.track_mem = [], mem
 # P1: a play screen that matches the start screen is no menu once the player reported play
 plain.on_start, plain.was_playing, plain.scene_id = True, False, 0

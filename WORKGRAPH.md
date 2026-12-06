@@ -385,6 +385,11 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    static; unknown things still count as dangers while the note names dangers and the brief names none.
    Test run v23: rainbow_dash, boing_kat (real-time), captain_katamov, petty_kingdoms (the two Strategy games), 2 min x 2.
    v23 done -> F46: scores within noise, no breakage; judge agrees 32/33 (weak signal).
+20. [built, user after F47] KS test in key_effects (PlaySmith appendix C): a thing keeps its last ACD_KEEP = 120 moves
+   with the keys held; per key and axis a two-sample KS distance >= max(0.25, DKW eta at 0.01) and a mean 19-quantile
+   gap >= ACD_EFFECT; unflagged axes report 0. Offline check: noise sd 30 with no key effect -> 0 of 200 false
+   effects (old mean difference: 116 of 200); a +6 unit key effect found 100/100 at noise sd <= 5, 42/100 at sd 10.
+   ~0.5 ms per thing a call. Not yet run on Kaggle.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
