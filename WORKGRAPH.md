@@ -283,6 +283,12 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   game; the checker saw it in all 13 checks ("failed to start the game, remaining on the menu"), REPLACE overruled (no
   number trend on a menu); the Waits lock at 23 s read the menu and locked "yes" (thinking). Gap: nobody owns a menu
   while a controller runs (checker prompt: "clicking menus is not the controller's job").
+- F50 Downscaling inventory over v23 + v24 (16 attempts, user). In-play variants: 10 written, 7 trials, 0 better.
+  Checker: 175 calls, half of them plan checks (48 + 49); controller verdicts REPLACE 16, acted on 3. Planner: 13 plans,
+  also in real-time games (captain every attempt; rainbow attempt 1 on its menu after "the game looks turn-based" at
+  9.4 s, before the lock); petty stays 1 region. Start: rainbow attempt 1 never started in either run (77 start-helper /
+  menu-stuck inputs to 119 s; PLAY NOW click at 499,378 measured "nothing changed"). Jeff controller sensors (v23) 734
+  calls, 15 yes. Judge 42-46 calls a run, ~3 min, agreement 32/33. Metric checks: 15 failed, 12 held.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
