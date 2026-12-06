@@ -289,6 +289,12 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   9.4 s, before the lock); petty stays 1 region. Start: rainbow attempt 1 never started in either run (77 start-helper /
   menu-stuck inputs to 119 s; PLAY NOW click at 499,378 measured "nothing changed"). Jeff controller sensors (v23) 734
   calls, 15 yes. Judge 42-46 calls a run, ~3 min, agreement 32/33. Metric checks: 15 failed, 12 held.
+- F51 In-play learning systems (user asked "credit during play"). B LAYERS (package A-E, commit 91ecd96): each attempt
+  (one life/run) is filed under the layer that played most of it with its gain/min; after LAYER_MIN = 2 attempts per
+  layer the clearly better one (1.2x) gets priority. It decided once ever (v6), 0 times in v22-v24: 2-min attempts
+  rarely hold 2 game overs per layer (v24: game overs only in captain, 7, nearly all player). D CONSTRAINTS (two
+  lessons name a resource run out): 0 in v22-v24. Lessons: 2-15 a run, only into the context ("Lessons from earlier
+  runs"). Variants/trials: 0 of 7 better (now off). So no in-play credit signal is acting at present.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
@@ -425,6 +431,11 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    (c) S1 presses non-steering keys ACD_QUICK = 5 times a test (was 3); their KS floor is ACD_KS_QUICK = 0.8 without
    eta (eta at 5 samples is 0.87 = all 5 outside). Offline: noise sd 30, 5 held: false effects 0.5 -> 140/500,
    0.7 -> 14, 0.8 -> 1, 0.9 -> 0; a jump (held -15, free mix 0/+-12) found 0.8: 85% clean, 40% spread 5, 20% spread 8.
+23. [built, user after F50] (1) VARIANTS = False: no timed variants, a checker REPLACE goes straight to the writer;
+   trial code kept idle. (2) slow() and _thinking() are the lock only: real-time until it (no screen/note guess);
+   the planner starts only once locked yes (no planner from "the game looks turn-based"); the lock's fallback without
+   a Waits line is _screen_slow() (the old guess). Helpers that press keys on their own (S1 self test, unstick) stay
+   careful before the lock: _careful() = lock, else the old guess (v16 glitched: arrows slid rows, Escape the help).
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

@@ -103,6 +103,8 @@ REPLAY_GAP_S = 0.6         # between replayed restart actions
 EDIT_FAILS = 2             # improvements of one controller that did worse in a row before one is written anew
 REPAIRS = 2                # a controller that crashes is fixed this often, then given up
 VARY_AFTER_S = 20          # a controller running this long gets a variant tried
+VARIANTS = False           # F50, v23+v24: 10 in-play variants, 7 trials, 0 better; a REPLACE goes to the writer.
+                           # shortcut: the trial code stays, idle; delete it if variants stay off
 SETTLE_S = 3               # after a controller starts, what shows is still the last one's doing: not its own
 TRIAL_S = 25               # how long a variant plays before it is compared with its parent (3 checker readings)
 BEST_MIN_S = 5             # a controller must have played this long to be restarted as the best
@@ -597,16 +599,22 @@ class Agent:
     def _thinking(self):
         """A game where each move counts: it waits for input, or the note calls it a strategy or puzzle game (v16:
         glitched_15 read as real-time from its glitch effects, so its moves were neither capped nor kept from the self test)."""
-        if self.locked is not None:   # F44: one switch, set once
-            return self.locked
-        return self.slow() or self.wants_plan(self.memory['note'])
+        return bool(self.locked)   # F44: one switch, set once; F50: real-time until then, no guess
 
     def slow(self):
-        """D1: a game that waits for input, where thinking beats speed. Turn-based by the screen, or a strategy or
-        puzzle note until the screen shows it runs on its own (terraform: a 'puzzle' whose pieces fall)."""
+        """D1: a game that waits for input, where thinking beats speed: as locked (F44); real-time until the lock
+        (F50, v23/v24: the screen's guess on rainbow's menu read turn-based at 9.4 s and started the planner)."""
+        return bool(self.locked)
+
+    def _careful(self):
+        """For helpers that press keys on their own (self test, unstick): as locked, before the lock by the screen
+        and the note (v16 glitched: arrows slid rows; Escape opened the help)."""
+        return self.locked if self.locked is not None else self._screen_slow()
+
+    def _screen_slow(self):
+        """The lock's fallback when the note has no Waits line: turn-based by the screen, or a strategy or puzzle
+        note until the screen shows it runs on its own (terraform: a 'puzzle' whose pieces fall)."""
         m = self.memory
-        if self.locked is not None:
-            return self.locked
         return m['mode'] == 'turn-based' or (m['mode'] != 'real-time' and self.wants_plan(m['note']))
 
     def analyse(self, obs, task, view):
@@ -828,7 +836,7 @@ class Agent:
         the note's Controls line (move_keys), each a few times; objects() then sees which thing followed: steering
         keys by the steering test, others (Space to jump) by key_effects with ACD_QUICK calls."""
         tr = self.track_mem['_track']
-        if (self.self_tests >= SELF_TESTS or self.queue or self.probes or self._menu_now() or self._thinking()
+        if (self.self_tests >= SELF_TESTS or self.queue or self.probes or self._menu_now() or self._careful()
                 or t - max(tr.get('self_t', -1e9), self.self_test_t) < SELF_TEST_S):
             return
         note = re.findall(r'^\s*Controls:\s*(.*)$', self.memory.get('note') or '', re.M)
@@ -975,7 +983,7 @@ class Agent:
         if e and t - self.controller_t >= CHECK_S and self._job('checker', 'checker', self.check, obs, entry=e['id']):
             self.controller_t = t   # also during a trial: its readings decide it
         tries = e and sum(x['parent'] == e['id'] for x in self.library)
-        if (e and not self.trial and self.runtime(e, t) >= VARY_AFTER_S
+        if (VARIANTS and e and not self.trial and self.runtime(e, t) >= VARY_AFTER_S
                 and t >= e.get('vary_t', 0)
                 and self._job('variant', 'variant', self.vary, obs,
                               {'id': e['id'], 'desc': e['desc'], 'code': e['code'], 'tries': tries}, entry=e['id'])):
@@ -1071,7 +1079,7 @@ class Agent:
         if kind == 'REPLACE' and self.entry is entry and self.writing is None and not self.trial:
             reason = verdict.get('reason', '')
             # improve the controller that plays rather than write a new one; anew only after EDIT_FAILS worse edits
-            if self._edit_fails(entry) < EDIT_FAILS:
+            if VARIANTS and self._edit_fails(entry) < EDIT_FAILS:
                 if self._job('variant', 'variant', self.vary, obs, {'id': entry['id'], 'desc': entry['desc'],
                              'code': entry['code'], 'tries': 1, 'symptom': reason}, entry=entry['id']):
                     self.events.append((t, f"improving #{entry['id']}: {reason[:80]}"))
@@ -1121,15 +1129,14 @@ class Agent:
             self.events.append((t, 'thinking lock put off: a menu shows'))
         elif job['why'] != 'start' and self.locked is None:
             waits = result.get('waits')
-            self.locked = waits if waits is not None else self.slow()
+            self.locked = waits if waits is not None else self._screen_slow()
             self.stats['thinking locked'] = int(self.locked)
             self.events.append((t, f"thinking game locked: {'yes' if self.locked else 'no'} "
                                    f"({'Waits line' if waits is not None else 'no Waits line: the screen'})"))
         if job['why'] != 'start' and not self.probed:   # the game itself runs now: plan the control check
             self.probed = True
             self._job('analyst:probe', 'analyst', self.analyse, obs, 'probe')
-        if job['why'] != 'start' and not self.memory['plan'] and (self.wants_plan(result['note'])
-                                                                   or self.memory['mode'] == 'turn-based'):
+        if job['why'] != 'start' and not self.memory['plan'] and self.locked:   # F50: only a locked thinking game
             self._job('planner', 'planner', self.plan, obs)
 
     def _got_picker(self, job, result, here, obs, t):
@@ -1718,7 +1725,8 @@ class Agent:
             return
         self.stats['frozen s'] += 1
         # U1: not in a game that waits for input: v8, glitched_15: its Escape opened the help, and Space resets that puzzle
-        if (t - self.still_t >= UNSTICK_S and self.last_input_t > self.still_t and not self.controller and not self.slow()
+        if (t - self.still_t >= UNSTICK_S and self.last_input_t > self.still_t and not self.controller
+                and not self._careful()
                 and not self.program_left and not self.queue and not self._helping(t)
                 and t - self.unstick_t >= UNSTICK_EVERY_S):
             self.unstick_t, self.unstick_pending = t, True
@@ -1742,8 +1750,6 @@ class Agent:
                 if mode != self.memory['mode']:
                     self.memory['mode'] = mode
                     self.events.append((t, f'the game looks {mode}'))
-                    if mode == 'turn-based' and not self.memory['plan']:
-                        self._job('planner', 'planner', self.plan, self._obs)
         self.prev_small = small
 
     def _helping(self, t):

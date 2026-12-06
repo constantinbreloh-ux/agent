@@ -24,6 +24,7 @@ import autopilot  # noqa: E402
 from autopilot import Agent  # noqa: E402
 autopilot.SETTLE_S = 0   # the tests play seconds, not minutes; 7g tests the settling time itself
 autopilot.HELP_S = 0     # no start helper in the tests that check what the player does; 7k tests it
+autopilot.VARIANTS = True   # F50: off in play; the idle trial code stays tested, the off switch is tested in 7k2
 autopilot.JEFF_REQUIRED = False   # the tests' controllers ask Jeff nothing; 12b tests the rule
 
 CONTROLLER = '''
@@ -498,14 +499,15 @@ move, pause = {'keys': ['ArrowRight'], 'duration_ms': 100}, {'keys': [], 'durati
 gray, white = Image.new('RGB', (64, 48), (90, 90, 90)), Image.new('RGB', (64, 48), (250, 250, 250))
 agent = Agent()
 agent.step(obs(0.0), [])
-agent.memory['mode'] = 'turn-based'
+agent.locked = True   # F50: only the lock makes a thinking game
 long = {'tool': 'sequence', 'params': {'steps': [move, pause] * 8}}
 cut = agent._apply(long, 1.0, gray)
 assert len(cut.params['steps']) == 6 and cut.params['steps'][-1] == pause, cut.params['steps']
 assert 'sequence cut to 3 moves: the game waits for input' in texts(agent), texts(agent)
-agent.memory['mode'], agent.last_move = 'real-time', None
+agent.locked, agent.last_move = None, None
+agent.memory['note'] = 'Type: puzzle'   # before the lock a puzzle note plays real-time (F50)
 assert len(agent._apply({'tool': 'sequence', 'params': {'steps': [move, pause] * 8}}, 2.0, gray).params['steps']) == 16
-agent.memory['note'] = 'Type: puzzle'
+agent.locked = True
 assert len(agent._apply({'tool': 'sequence', 'params': {'steps': [move, pause] * 8}}, 3.0, gray).params['steps']) == 6
 # the same move again on an unchanged screen is refused, the player hears it without the move; after a change it runs
 click = {'tool': 'sequence', 'params': {'steps': [{'buttons': ['left'], 'x': 300, 'y': 200, 'duration_ms': 100}, pause]},
@@ -735,12 +737,13 @@ assert stuck and 'these controls you have not used yet: Q (build)' in stuck[-1],
 assert 'q' not in agent.used_keys, agent.used_keys   # the control check's own press does not count
 autopilot.STUCK_S = 15
 
-# 10e. The planner: a strategy note brings 3-5 subgoals; the checker marks them reached; all reached -> a new plan.
+# 10e. The planner: a locked thinking game (F50) brings 3-5 subgoals; the checker marks them reached; all reached -> a new plan.
 autopilot.CHECK_S = 0.6
 agent = FakeModel(lambda agent, event: {'tool': 'wait', 'params': {'duration_ms': 100}})
 agent.note = 'Type: strategy\nProgress display: none'
 agent.planned = [{'goal': 'dig to the open ground', 'check': 'a tunnel reaches the green'}, {'goal': 'build a generator', 'check': 'a generator stands'}]
 play(agent, 1.4)
+agent.locked = True   # after the first step: a new game resets it
 play(agent, 1.6, start=1.4, color=(200, 200, 200))
 assert agent.memory['plan'] and 'planner: 2 subgoals' in texts(agent), texts(agent)
 agent.reached = [1]
@@ -768,6 +771,17 @@ assert any('variant #2 beats #1' in e for e in texts(agent)) and agent.variants[
 assert agent.library[2]['parent'] == 2, agent.library   # the kept variant is the one varied next
 autopilot.CHECK_S, autopilot.VARY_AFTER_S, autopilot.TRIAL_S = 10, 20, 25
 print('variant ok')
+# F50: variants off in play: a REPLACE goes straight to the writer, no variant job, no timed variant
+autopilot.VARIANTS = False
+agent = FakeModel([])
+agent._obs = obs(1.0)
+agent._start(agent._new_entry(MOVE, 1.0), 2.0)
+agent._got_checker({'entry': 1, 't': 5.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 4}, True, obs(5.0), 6.0)
+agent._got_checker({'entry': 1, 't': 8.0}, {'verdict': 'REPLACE', 'reason': 'stands still', 'reading': 4}, True, obs(8.0), 9.0)
+assert agent.writing == 'replace #1: stands still' and not any(j['key'] == 'variant' for j in agent.jobs), (agent.writing, agent.jobs)
+agent._schedule(obs(40.0), 40.0)
+assert not any(j['key'] == 'variant' for j in agent.jobs), agent.jobs
+autopilot.VARIANTS = True
 
 # 12. step() never raises.
 agent = Agent()
@@ -1112,11 +1126,11 @@ assert player and float(player[0].split(':')[1].split('%')[0]) > 0.2, colors   #
 
 # D1: a strategy or puzzle game, or one whose screen waits, is slow: the player thinks there and sees the playbook
 agent.memory['note'], agent.memory['mode'] = 'Type: strategy', None
-assert agent.slow()
+assert agent._screen_slow() and not agent.slow() and not agent._thinking()   # F50: real-time until the lock
 agent.memory['mode'] = 'real-time'   # terraform: a "puzzle" whose pieces fall
-assert not agent.slow()
+assert not agent._screen_slow()
 agent.memory['note'], agent.memory['mode'] = 'Type: shooter', 'turn-based'
-assert agent.slow()
+assert agent._screen_slow()
 # F44: the first revision's Waits line locks it for the game; the screen's mode no longer flips it
 FakeServer.reply = 'Type: puzzle\nWaits: yes'
 agent.memory['note'] = 'Type: puzzle'
@@ -1152,7 +1166,7 @@ agent.locked = None
 for job in agent.jobs:   # the probe and planner those revisions started: done before the next request is read
     job['future'].result()
 agent.jobs.clear()
-agent.memory['note'], agent.memory['mode'] = 'Type: shooter', 'turn-based'
+agent.memory['note'], agent.memory['mode'], agent.locked = 'Type: shooter', 'turn-based', True
 qwen.Agent.playbook = 'Recruit first, then attack the weakest neighbour.'
 FakeServer.reply = '{"tool":"click","params":{"x":0,"y":999}}'
 agent.think(o, 'ready', agent._view(5.0))
@@ -1191,7 +1205,7 @@ agent.c2_open = ('control', np.zeros((autopilot.NOVEL_SIZE, autopilot.NOVEL_SIZE
 agent.c2_outcome(o)
 assert agent.stats['C2 control answered'] == 1 and agent.c2_open is None
 qwen.VARIANT.update(proto='json')
-qwen.Agent.playbook, agent.memory['note'], agent.memory['mode'] = None, None, None
+qwen.Agent.playbook, agent.memory['note'], agent.memory['mode'], agent.locked = None, None, None, None
 FakeServer.reply = '{"tool":"click","params":{"x":0,"y":999}}'
 agent.think(o, 'ready', agent._view(5.0))
 # phase C: genre principles by the note's Type (off unless switched on), and a similar game's template for the writer
@@ -1225,7 +1239,7 @@ agent.memory['board'], agent.memory['clicks'] = None, []
 # A: a slow player writes a world model; it comes back next move, stays out of the reply log, a round end clears it
 assert qwen.world_of('World model: tiles slide\nGoal: sort 1-15\nPlan: click 8\nACTION: click 1 1') == \
     'World model: tiles slide\nGoal: sort 1-15\nPlan: click 8' and qwen.world_of('ACTION: click 1 1') is None
-agent.memory['mode'], agent.memory['world'] = 'turn-based', 'World model: tiles slide'
+agent.memory['mode'], agent.memory['world'], agent.locked = 'turn-based', 'World model: tiles slide', True
 FakeServer.reply = ('World model: a 4x4 sliding puzzle\nAction model: a click on a tile next to the hole slides it\n'
                     'Progress: 1\nState: playing\n{"tool":"click","params":{"x":0,"y":999}}')
 decision = agent.think(o, 'ready', agent._view(5.0))
@@ -1246,7 +1260,7 @@ assert any('no more thinking this game' in e for e in texts(agent)), texts(agent
 agent.think(o, 'ready', agent._view(5.0))
 assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': False}   # thinking not even tried
 FakeServer.cut, agent.cut_thoughts = False, 0
-agent.memory['world'], agent.memory['mode'] = None, None
+agent.memory['world'], agent.memory['mode'], agent.locked = None, None, None
 # the agent picks the template in the run, from the brief and its note
 qwen.Agent.templates = [{'game': 'boing_kat', 'genre': 'Platformer', 'description': 'Jump.', 'controls': 'Space'},
                         {'game': 'rainbow_dash', 'genre': 'Racing', 'description': 'Race.', 'controls': 'arrows'}]
