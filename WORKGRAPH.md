@@ -233,6 +233,17 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   is real-time but its note says strategy, so _thinking measures it). petty: 16 reply failures, all "no ACTION line":
   the reply ended after the five world-model lines (223 tokens, the same reply again at temperature 0). Fixed: the
   world model now comes after the ACTION line.
+- F44 Inventory for downscaling (user, after v21). Calls per role, v21 (4 games x 3 min): player 408, jeff 231, checker
+  62 (all plan checks, no controller played), analyst 37, classifier 36, locate 28, planner 5; writer/variant/developer 0.
+  Classifier answers in v16 (52 attempts): other 266, self 76, hazard 65, pickup 28, enemy 16, shot 2; v21 glitched 12 of
+  12 'other'. Research: Sarbloh (arXiv 2611.06793, ARC-AGI-3, Qwen3.8-Flash-Next): code perception (connected components,
+  5-pass identity matching, edge HUD as telemetry, computed relations); roles are stated only as guesses with a one-action
+  test (Measured-Guessed Rule); a correct object list without roles scored 3/28 on their rubric, role guesses + tests 20/28,
+  + computed relations 25/28 at ~370 tokens. AtariBench (2611.08755): VLMs are weak at motion (47-74% vs perception
+  61-100%); older frames in the prompt hurt present-frame grounding (spatial errors 39% vs 11% current frame only).
+  Pattern over F1-F43: interface fixes helped (parser/keys, play-scene P1, self test S1, THINK_CUTS); helpers acting on
+  their own hurt (unstick, C1, D, developer controller takeover, mode flips); model judgement layered on perception
+  (classifier, E2) never became reliable. Proposal to the user: lock the game-type decision once; drop the VLM classifier.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
