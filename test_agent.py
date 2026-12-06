@@ -843,7 +843,7 @@ autopilot.JEFF_REQUIRED = False
 print('jeff ok')
 
 # 13. Qwen: parsing.
-import http.server, json, threading  # noqa: E401,E402
+import http.server, json, math, threading  # noqa: E401,E402
 import qwen  # noqa: E402
 assert qwen.VARIANT == {'proto': 'line'}   # the submission's default
 qwen.VARIANT.update(proto='json')   # most tests below speak JSON; the line form is tested with the variants
@@ -941,10 +941,12 @@ print('parse ok')
 class FakeServer(http.server.BaseHTTPRequestHandler):
     reply = '{"tool":"click","params":{"x":0,"y":999}}'
     cut = False
+    top = None   # the first token's top logprobs to send when asked for, or None (a server without logprobs)
     def do_POST(self):
         FakeServer.body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         cut = FakeServer.cut and FakeServer.body.get('chat_template_kwargs', {}).get('enable_thinking')   # thought until max_tokens
-        out = json.dumps({'choices': [{'message': {'content': '' if cut else FakeServer.reply}}], 'usage': {'completion_tokens': 20, 'prompt_tokens': 700}}).encode()
+        lp = {'logprobs': {'content': [{'top_logprobs': FakeServer.top}]}} if FakeServer.top and FakeServer.body.get('top_logprobs') else {}
+        out = json.dumps({'choices': [{'message': {'content': '' if cut else FakeServer.reply}, **lp}], 'usage': {'completion_tokens': 20, 'prompt_tokens': 700}}).encode()
         self.send_response(200), self.end_headers(), self.wfile.write(out)
     def log_message(self, *args): pass
 
@@ -1023,6 +1025,19 @@ jeff = FakeServer.body['messages'][1]['content']
 assert 'Condition: the gap is ahead' in jeff[1]['text'] and jeff[0] == jeff[-1], jeff
 FakeServer.reply = 'No.'
 assert agent.trigger(o, 'the gap is ahead') is False
+# Jev-style: with logprobs, P(Yes) against JEFF_YES decides, not the word
+assert FakeServer.body['logprobs'] is True and FakeServer.body['top_logprobs'] == 5, FakeServer.body
+FakeServer.reply, FakeServer.top = 'Yes', [{'token': 'Yes', 'logprob': math.log(0.6)}, {'token': 'No', 'logprob': math.log(0.4)}]
+agent.stats['jeff unsure yes'] = 0
+assert agent.trigger(o, 'the gap is ahead') is False and agent.stats['jeff unsure yes'] == 1, agent.stats
+assert agent.replies[-1][2] == 'Yes (p 0.60)', agent.replies[-1]
+FakeServer.top = [{'token': 'Yes', 'logprob': math.log(0.85)}, {'token': ' yes', 'logprob': math.log(0.05)}, {'token': 'No', 'logprob': math.log(0.1)}]
+assert agent.trigger(o, 'the gap is ahead') is True
+assert qwen.yes_probability([{'token': 'Maybe', 'logprob': 0.0}]) is None and qwen.yes_probability(None) is None
+FakeServer.top = None
+FakeServer.reply = 'Yes'
+agent.analyse(o, 'lesson', agent._view(5.0))
+assert 'logprobs' not in FakeServer.body   # only Jeff asks for them
 # the developer of learning runs: thinks, sees each attempt's real score, its controller and Jeff's yes rates
 FakeServer.reply = ('```python\n# skill: aim\nASK = {"near": "is a ship near?"}\n'
                     'def control(frame, mem): return None if mem.get("jeff") else None\n```')

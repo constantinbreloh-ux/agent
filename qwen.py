@@ -3,6 +3,7 @@
 import base64
 import io
 import json
+import math
 import re
 import threading
 import time
@@ -352,6 +353,9 @@ ZOOM_CLICKS = 5     # ... at most this many clicks of one reply are looked up (t
 
 JEFF = '''You watch a real-time browser game for a teammate who holds an action ready. Look at the screenshot and
 answer with one word, Yes or No: does it show the condition below right now?'''
+# Jev-style yes/no (TypeSafe's Jev returns a probability, not a word): Jeff says yes only when P(Yes) among the first
+# token's top choices reaches this. shortcut: 0.7 is a guess, tune it from the 'p' in Jeff's logged replies after a test run
+JEFF_YES = 0.7
 
 
 def parse(reply, width, height):
@@ -660,14 +664,27 @@ def python_block(reply):
     return code and code.group(1)
 
 
-def chat(messages, max_tokens, priority=0, think=False):
+def yes_probability(top):
+    """P(Yes) / (P(Yes) + P(No)) from the first token's top logprobs [{token, logprob}], or None if neither is there."""
+    p = {'yes': 0.0, 'no': 0.0}
+    for t in top or []:
+        word = t['token'].strip().lower()
+        for k in p:
+            if word and (word.startswith(k) or k.startswith(word)):   # 'Yes', ' yes', 'Y' all count
+                p[k] += math.exp(t['logprob'])
+    return p['yes'] / (p['yes'] + p['no']) if p['yes'] + p['no'] else None
+
+
+def chat(messages, max_tokens, priority=0, think=False, top=0):
     """One reply from the SGLang server: (text, tokens generated, prompt tokens, how it ended). The end is the
     finish reason ('stop', or 'length' at max_tokens) and, with thinking, the length of the thinking in characters,
     which the server's reasoning parser keeps out of the text. Lower priority is served first
     (the server runs with --schedule-low-priority-values-first). Thinking is off for every role in play; only the
-    developer of learning runs thinks, between attempts, and the player in a game that waits for input (D1)."""
+    developer of learning runs thinks, between attempts, and the player in a game that waits for input (D1).
+    top > 0: also the first token's top logprobs, as a fifth value (None if the server sends none)."""
     body = json.dumps({'model': 'qwen', 'messages': messages, 'max_tokens': max_tokens, 'temperature': 0,
-                       'priority': priority, 'chat_template_kwargs': {'enable_thinking': think}}).encode()
+                       'priority': priority, 'chat_template_kwargs': {'enable_thinking': think},
+                       **({'logprobs': True, 'top_logprobs': top} if top else {})}).encode()
     request = urllib.request.Request(SERVER, body, {'Content-Type': 'application/json'})
     # thinking runs between attempts, where no 90 s decision limit applies: 12000 tokens take about 75 s at 160/s
     with urllib.request.urlopen(request, timeout=300 if think else 85) as response:
@@ -676,7 +693,8 @@ def chat(messages, max_tokens, priority=0, think=False):
     end = choice.get('finish_reason') or '?'
     if think:
         end += f", thought {len(choice['message'].get('reasoning_content') or '')} chars"
-    return choice['message']['content'] or '', out['usage']['completion_tokens'], out['usage'].get('prompt_tokens'), end
+    first = ((choice.get('logprobs') or {}).get('content') or [{}])[0].get('top_logprobs')
+    return choice['message']['content'] or '', out['usage']['completion_tokens'], out['usage'].get('prompt_tokens'), end, first
 
 
 class Agent(AutoPilot):
@@ -684,11 +702,11 @@ class Agent(AutoPilot):
     in_flight = 0
     lock = threading.Lock()
 
-    def ask(self, obs, role, event, system, text, max_tokens, images=(), lead='', think=False):
+    def ask(self, obs, role, event, system, text, max_tokens, images=(), lead='', think=False, yes=False):
         """lead: text that changes seldom (brief, note, checks, lessons); text: this call's question; images: older
         screens, oldest first. The current screen goes both first and last, so the model reads everything with it in
         view and answers right after seeing it again. Cost: its image tokens twice, and the prefix cache ends at the
-        system prompt, since the screen changes every call."""
+        system prompt, since the screen changes every call. yes=True: returns (reply, P(Yes) or None)."""
         pictures = []
         for jpeg in [*images, obs.image]:
             frame = Image.open(io.BytesIO(jpeg)).convert('RGB')
@@ -704,15 +722,16 @@ class Agent(AutoPilot):
             together = Agent.in_flight
         began = time.time()
         try:
-            reply, tokens, prompt_tokens, end = chat([{'role': 'system', 'content': system}, {'role': 'user', 'content': content}],
+            reply, tokens, prompt_tokens, end, top = chat([{'role': 'system', 'content': system}, {'role': 'user', 'content': content}],
                                  max_tokens, priority=0 if role in ('player', 'jeff', 'locate') else 1,   # play goes first
-                                 think=think)
+                                 think=think, top=5 if yes else 0)
         finally:
             with Agent.lock:
                 Agent.in_flight -= 1
-        Agent.replies.append((obs.elapsed_s, f'{role}: {event}', reply, time.time() - began, tokens, role, together,
-                              prompt_tokens, end))
-        return reply
+        p = yes_probability(top) if yes else None
+        Agent.replies.append((obs.elapsed_s, f'{role}: {event}', reply + (f' (p {p:.2f})' if p is not None else ''),
+                              time.time() - began, tokens, role, together, prompt_tokens, end))
+        return (reply, p) if yes else reply
 
     @staticmethod
     def brief(obs):
@@ -884,10 +903,13 @@ class Agent(AutoPilot):
         return x0 + gx * (cw - 1) // (GRID - 1), y0 + gy * (ch - 1) // (GRID - 1)
 
     def trigger(self, obs, condition):
-        # shortcut: a plain Yes/No token; read logprobs for a tunable threshold once replays show false yeses
-        reply = self.ask(obs, 'jeff', condition[:60], JEFF, 'Answer:', 1,
-                         lead=self.brief(obs) + f'Condition: {condition}\n')
-        return reply.strip().lower().startswith('yes')
+        reply, p = self.ask(obs, 'jeff', condition[:60], JEFF, 'Answer:', 1,
+                            lead=self.brief(obs) + f'Condition: {condition}\n', yes=True)
+        if p is None:   # the server sent no logprobs: the word decides
+            return reply.strip().lower().startswith('yes')
+        if reply.strip().lower().startswith('yes') and p < JEFF_YES:
+            self.stats['jeff unsure yes'] += 1   # said Yes, but not sure enough: read as no
+        return p >= JEFF_YES
 
     def write(self, obs, goal, view):
         playing = view['playing']

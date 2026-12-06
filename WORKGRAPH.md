@@ -344,6 +344,10 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    Item 14's next-move and wait-round sentences removed again (no effect in v20), with the wait exemption; THINK_CUTS
    kept. Mode: once real-time was seen, turn-based again only after a whole MODE_WINDOW (30 s) without any movement.
    D for puzzles not chosen (it blocked movable tiles in v20 glitched).
+16. [built, not run; user after F44, idea from TypeSafe's Jev (API only, no weights, no internet on Kaggle: not usable
+   itself)] Jeff with probability: the request asks SGLang for the first token's top 5 logprobs; P(Yes)/(P(Yes)+P(No))
+   >= JEFF_YES = 0.7 (a guess) is a yes; a Yes word below it counts as 'jeff unsure yes'; without logprobs the word
+   decides. Replies log '(p 0.xx)' to tune the threshold. Whether the server returns logprobs: unverified.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
