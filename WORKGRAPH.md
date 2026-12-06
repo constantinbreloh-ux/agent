@@ -453,10 +453,23 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    a Waits line is _screen_slow() (the old guess). Helpers that press keys on their own (S1 self test, unstick) stay
    careful before the lock: _careful() = lock, else the old guess (v16 glitched: arrows slid rows, Escape the help).
 
-24. [proposed, waiting on user after F52] (a) B LAYERS credit per play window (window_gain over ~30-60 s while
-   a layer plays) instead of per game over; same 1.2x and noise guard. (b) Per-game progress program written once by
-   the analyst: stages with completion conditions (code on objects()/numbers, Jeff where pixels cannot), frozen after
-   writing (writer/developer may not edit it), no motion-as-progress, only new stages count (EARN frontier).
+24. [built, user after F52: "beide bauen", one system, used wherever it should be] F52 evaluator = ONE progress
+   signal self.gains [(from, to, points, what)], read by gain_between(start, end). Events: (1) stage of the analyst's
+   milestone list reached: REVISE asks "Stages:" (3-5, in order; not start, motion or score), the first list a note
+   brings is FROZEN for the game (InterEvolve), MOTION regex drops motion stages (D&A); Jeff asks only the next stage
+   every STAGE_CHECK_S = 5 s, STAGE_CONFIRM = 2 yes in a row reach it (D&A bias), once per game (EARN), 1 point.
+   (2) the number read, all roles through one _read(): change since the last play reading of the attempt, up to the
+   game's best x REPEAT_W = 0.25, past it x 1 (EARN frontier), / max(best, new) (unit-free), spread over the time
+   between the readings (EARN segment credit); a new attempt's first number no loss, a menu's no play. (3) a death
+   -1 only where no number is read. Consumers switched: B LAYERS per LAYER_WINDOW_S = 30 s window of off-menu play
+   (LAYER_MIN = 3 windows, beats by 20 % of the larger magnitude), gain(entry) over its play spans -> _best,
+   library text, play.py; checker REPLACE gate = no points since this controller's last check; variant trial; stuck
+   signal (progress_t) and "last progress" in signals; context() shows the milestones to every role and B's verdict
+   both ways (controller preferred was unused before). Kept apart on purpose: window_gain only for the metric's own
+   test (verify = the fixed verifier); planner subgoals stay player guidance (re-planned, so no evaluator).
+   REPEAT_W, DEATH_POINTS, window length: chosen, not measured. Not yet run on Kaggle.
+   Side fix: the 1000x1000 frame is built once per step (was twice: objects + controller), median step 9 -> 6 ms;
+   the test's step-block check tolerates one spike > 50 ms per play() (old code spiked to 55 ms too).
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

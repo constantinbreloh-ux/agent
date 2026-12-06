@@ -10,8 +10,9 @@ library. Model roles run in threads and only return results, each tagged with th
            The conductor lets REPLACE through only if the number stayed or fell between the last two
            checks, or on a visible death; it then sends the writer a goal. With a plan, it also checks subgoals.
 - planner  (background, for strategy, puzzle and turn-based games): 3-5 checkable subgoals for the player
-Controllers are ranked only by the progress number the roles read per minute; image signals only tell
-whether play is stuck.
+Controllers, the player-vs-controller credit (B) and the checker's REPLACE all judge by one progress signal (F52):
+stages of the analyst's frozen milestone list that Jeff confirms, and the number the roles read; image signals
+only tell whether play is stuck.
 - analyst  (background): the game note and its revisions, the control check plan, the lesson after a game over
 - jeff     (one at a time, beside the player): the player may arm an action with a condition (WHEN); Jeff looks at
            the newest screen and says yes or no, and on yes the conductor plays it. It is dropped after JEFF_S or
@@ -92,9 +93,23 @@ HELP_S = 6                 # at game start the code tries likely start inputs th
 HELP_EVERY_S = 0.4         # ... one every this often, so each gets a moment to show its effect
 # Package A-E (brainstorming, run 29): one switch each, so each can be turned off alone
 HELP_VERIFY = True         # A: a start input counts only if play follows; a still menu after it is backed out of
-LAYERS = True              # B: measure controller vs player per attempt; the clearly better one gets priority
-LAYER_MIN = 2              # ... attempts per layer before choosing
+LAYERS = True              # B: credit controller vs player per window of play; the clearly better one gets priority
+LAYER_WINDOW_S = 30        # ... a window is filed under the layer that played most of it (F52; per attempt it decided
+                           #     0 times in v22-v24: 2-min runs rarely hold 2 game overs per layer)
+LAYER_MIN = 3              # ... windows per layer before choosing
 LAYER_EDGE = 1.2           # ... how much better counts as clearly
+# F52, the evaluator: ONE progress signal (self.gains) for every judgement of play: B layers, the best controller,
+# the checker's REPLACE, a variant's trial, the stuck signal. Its events: a stage of the analyst's milestone list
+# reached, the number read rising or falling, a death where no number is read.
+STAGES_MAX = 5             # milestones the analyst may list; frozen once written (InterEvolve 2610.02196: the
+                           # evaluator stays fixed, so nothing it judges can ease its own grade)
+STAGE_CHECK_S = 5          # Jeff asks about the next unreached stage this often; only the next one, in order (RM-VLM)
+STAGE_CONFIRM = 2          # yes answers in a row before a stage counts (D&A 2611.03622: asked straight, models lean to yes)
+STAGE_POINTS = 1.0         # a stage reached; the number's first climb from 0 counts the same (see _read)
+REPEAT_W = 0.25            # a rise up to the game's best so far counts this much (EARN 2611.11565 discounts repeated
+                           # progress; 0.25 is chosen, not measured)
+DEATH_POINTS = -1.0        # a death where no number is read (EARN penalizes terminal failure; a number shows it itself)
+MOTION = re.compile(r'\b(mov\w*|motion|animat\w*)\b', re.I)   # D&A: models reward motion as progress; no such stage
 PREFETCH_S = 0.5           # C: wake the player when the sequence playing has this little left (0: when it ends)
 CONSTRAINTS = True         # D: a resource two lessons name as run out becomes a constraint in the note
 UNSTICK_S = 6              # E: a screen frozen this long despite inputs gets click, Enter, Space, Escape (0: off)
@@ -621,7 +636,8 @@ class Agent:
         """The analyst. task 'note' -> {"note": str, "display_box": (x0, y0, x1, y1) or None};
         'probe' -> {"probe": [(label, action or None, (x, y) target in pixels or None)]};
         'lesson' -> {"lesson": str}; 'verify' -> {"holds": bool} for the current metric's prediction. Or None.
-        The note result may carry "metrics": [{"metric", "direction" (higher|lower|survive), "prediction"}]."""
+        The note result may carry "metrics": [{"metric", "direction" (higher|lower|survive), "prediction"}] and
+        "stages": [str] (F52's milestones, in order; the first list a note brings is kept for the game)."""
         return None
 
     # --- state ---
@@ -631,7 +647,8 @@ class Agent:
         self.jobs = []                      # background calls: {key, role, scene, future, ...}
         self.memory = {'note': None, 'fixes': [], 'probes': [], 'lessons': [], 'progress': [], 'log': [],
                        'display_box': None, 'signals': 'nothing yet', 'board': None, 'clicks': [],
-                       'world': None}   # A: the slow player's world model, carried from move to move
+                       'world': None,   # A: the slow player's world model, carried from move to move
+                       'stages': []}    # F52: the analyst's milestones [{text, t reached or None}], frozen once set
         self.library = []
         self.last_frames = deque(maxlen=12)   # (game time, jpeg), one a second
         self.attempts = []                    # durations of ended attempts
@@ -698,6 +715,12 @@ class Agent:
         self.armed = None                     # {when, action, until, epoch, jeff: future}: an action Jeff watches for
         self.sense = None                     # {entry, name, t, future}: Jeff's current answer for a controller's ASK
         self.seeded = False                   # the seed controller was started this game
+        self.gains = []                       # F52: (from, to, points, what): the one progress signal, see gain_between
+        self.record = self.last_read = None   # the best sign-adjusted play number so far (EARN's frontier); the last
+                                              # play number read: (attempt, value, time)
+        self.stage_job, self.stage_yes, self.stage_first, self.stage_check_t = None, 0, None, -STAGE_CHECK_S
+        self.progress_t = 0.0                 # the latest progress event, for the stuck signal
+        self.window_t = 0.0                   # B: the current window of play began
 
     def _view(self, t, **extra):
         """A snapshot for a model role: copies, so threads never see memory change under them."""
@@ -711,6 +734,7 @@ class Agent:
                 'frames': [jpeg for _, jpeg in self.last_frames],
                 'plan': [dict(g) for g in m['plan']], 'mode': m['mode'],
                 'metric': self.metric(), 'constraints': list(m['constraints']), 'prefer': self.prefer,
+                'stages': [dict(s) for s in m['stages']],
                 'board': m['board'], 'clicks': list(m['clicks']), 'world': m['world'],
                 'slow': self.slow(), 'playbook': self.playbook, 'template': self.template,
                 'principles': self.principles, **extra}
@@ -723,9 +747,9 @@ class Agent:
             if e['status'] in ('ok', 'running', 'stored') or e['status'].startswith('worse'):
                 read = e['readings']
                 lines.append(f"#{e['id']} [screen {e['scene']}] {e['desc']}: played {self.runtime(e, t):.0f} s, "
-                             + (f"progress read {read[0][1]:g} -> {read[-1][1]:g} ({self.gain(e):+.0f}/min), "
-                                if len(read) > 1 else 'progress not read yet, ')
-                             + e['status'])
+                             f"progress {self.gain(e):+.2f} points/min"
+                             + (f" (number read {read[0][1]:g} -> {read[-1][1]:g})" if len(read) > 1 else '')
+                             + f", {e['status']}")
             else:
                 lines.append(f"#{e['id']} {e['desc']}: FAILED ({e['status']}: {e['reason'][:100]})")
         return '\n'.join(lines[-12:]) or 'empty'
@@ -754,7 +778,9 @@ class Agent:
             self.events.append((t, f"brief: kinds {self.facts['kinds']}, metric {(self.facts['metric'] or {}).get('metric')}, "
                                    f"step gap {self.facts['step_gap']}"))
         self.track_mem['now'] = t   # what moves, every step: for the player's signals and controllers
-        self.moving = objects(np.asarray(image.resize((GRID, GRID), Image.NEAREST)), self.track_mem)
+        # NEAREST: no blended colors at edges; once per step: the controller reads the same (read-only) frame
+        self.frame = (image, np.asarray(image.resize((GRID, GRID), Image.NEAREST)))
+        self.moving = objects(self.frame[1], self.track_mem)
         if (t - self.scene_entered_t >= PLAY_S and not self.on_start) or self.was_playing:
             self.play_scenes.add(self.scene_id)   # v10/v11: without a controller the first play scene counted as a
                                                   # menu until it gave way, so the classifier never ran there
@@ -811,6 +837,8 @@ class Agent:
                 self.events.append((t, f'seed controller failed to load: {e!r}'))
         if self.controller and self.entry.get('ask'):
             self._sense(obs, t)
+        if self.memory['stages']:
+            self._check_stage(obs, t)
         if action is None and self.controller:
             action = self._run_controller(t, image)
         if action is None and self.armed:
@@ -826,6 +854,8 @@ class Agent:
             self.future_epoch, self.future_screen, self.future_t, self.wake = self.epoch, self._screen(), t, None
         self._schedule(obs, t)
         self._measure(t, action, obs, probing)
+        if LAYERS:
+            self._layer_window(t)
         self.track_mem['_track']['keys'] = self._steering(action, t)
         return action or Action('skip')   # skip lets running inputs play on
 
@@ -910,12 +940,13 @@ class Agent:
 
     def _measure(self, t, action, obs, probing):
         self.stats['steps'] += 1
+        play = not self._on_menu()   # B: a menu is nobody's play; an idle player in play is the player's doing
         if self.controller:
-            self.att_steps['controller'] += 1
+            self.stats['controller steps'] += 1
+            self.att_steps['controller'] += play
         else:
             self.stats['steps without controller'] += 1
-            if (action is not None and action.tool != 'skip') or obs.program_left_s:
-                self.att_steps['player'] += 1
+            self.att_steps['player'] += play
         if action is not None:
             self.last_input_t = t
         if not probing:
@@ -938,12 +969,7 @@ class Agent:
             text, number = updates['progress']
             m['progress'].append((seen, text))
             if number is not None:
-                m['numbers'].append((seen, number))
-                if updates.get('state') in ('playing', 'paused', None):
-                    self.play_numbers.append((seen, number))
-            if (number is not None and self.entry and current and self._settled(self.entry, seen)
-                    and updates.get('state') in (None, 'playing', 'paused')):   # a menu's number is no play
-                self.entry['readings'].append((seen, number))   # read under this controller: compare by it
+                self._read(seen, number, updates.get('state'), self.entry if current else None)
         self._state(t, updates.get('state'), 'player')
         if updates.get('board'):
             m['board'] = updates['board']
@@ -981,7 +1007,7 @@ class Agent:
             self.notes_due.pop(0)
         e = self.entry
         if e and t - self.controller_t >= CHECK_S and self._job('checker', 'checker', self.check, obs, entry=e['id']):
-            self.controller_t = t   # also during a trial: its readings decide it
+            self.controller_t = t   # also during a trial: its readings feed the progress that decides it
         tries = e and sum(x['parent'] == e['id'] for x in self.library)
         if (VARIANTS and e and not self.trial and self.runtime(e, t) >= VARY_AFTER_S
                 and t >= e.get('vary_t', 0)
@@ -1045,15 +1071,13 @@ class Agent:
         trend = 'unknown'
         if entry is not None:
             if verdict.get('reading') is not None:
-                if self._settled(entry, job['t']) and verdict.get('state') in (None, 'playing', 'paused'):
-                    entry['readings'].append((job['t'], verdict['reading']))
-                self.memory['numbers'].append((job['t'], verdict['reading']))
-                if verdict.get('state') in ('playing', 'paused', None):
-                    self.play_numbers.append((job['t'], verdict['reading']))
-            read = [v for _, v in entry['readings']]
-            trend = 'unknown' if len(read) < 2 else 'rising' if self.sign() * (read[-1] - read[-2]) > 0 else 'flat or falling'
-        # REPLACE only if the number stayed or fell between the last two checks, or on a visible death
-        flat = entry is not None and len(read) >= 2 and self.sign() * (read[-1] - read[-2]) <= 0
+                self._read(job['t'], verdict['reading'], verdict.get('state'), entry)
+            # F52: progress since this controller's last check: stages reached and the number's change
+            since, entry['check_t'] = entry.get('check_t'), job['t']
+            if since is not None and (self.memory['numbers'] or self.memory['stages']):
+                trend = 'rising' if self.gain_between(since, job['t']) > 0 else 'flat or falling'
+        # REPLACE only if no progress came since the last check, or on a visible death
+        flat = trend == 'flat or falling'
         self._state(t, verdict.get('state'), 'checker')
         # a death counts only when the state confirms the run ended; a rising number is never replaced otherwise
         dead = verdict.get('dead') and verdict.get('state') in ('game_over', 'menu')
@@ -1120,6 +1144,11 @@ class Agent:
         if result.get('metrics'):   # the metric is an assumption: the analyst tests its prediction later
             self.memory['metrics'], self.memory['metric_i'], self.verify_t = result['metrics'], 0, t + VERIFY_S
             self.memory['numbers'], self.verify_fails = [], 0
+            self.record = self.last_read = None   # a new metric: a new frontier
+        stages = [s for s in result.get('stages') or [] if not MOTION.search(s)][:STAGES_MAX]
+        if stages and not self.memory['stages']:   # F52: frozen once written; no later note can change it
+            self.memory['stages'] = [{'text': s, 't': None} for s in stages]
+            self.events.append((t, 'evaluator stages (frozen): ' + ' ; '.join(stages)))
         self.events.append((t, f"analyst wrote the note ({job['why']})"))
         if self.templates and not self.picked:   # phase C: chosen from what this game is, not from a fixed list
             self.picked = True
@@ -1206,6 +1235,7 @@ class Agent:
         else:   # the next assumption takes over
             m['metric_i'] += 1
             m['numbers'], self.verify_fails, self.verify_t = [], 0, t + VERIFY_S
+            self.record = self.last_read = None
             self.stats['metric switches'] += 1
             self.events.append((t, f"metric prediction failed {VERIFY_FAILS}x: now {self.metric()['metric']}"))
 
@@ -1461,11 +1491,83 @@ class Agent:
         return -1 if (self.metric() or {}).get('direction') == 'lower' else 1   # lower is better: falling is gain
 
     def gain(self, entry):
-        """Per minute, how the progress number read improved while it played (0 without two readings)."""
-        return self.window_gain(entry['readings'], float('-inf'), float('inf')) or 0
+        """F52: progress points per minute while `entry` played, its first SETTLE_S after each start left out
+        (that is still the last one's doing); 0 if it never played."""
+        now = self.last_t if math.isfinite(self.last_t) else 0.0
+        spans = [(a + SETTLE_S, now if b is None else b) for a, b in entry.get('spans', ())]
+        spans = [(a, b) for a, b in spans if b > a]
+        seconds = sum(b - a for a, b in spans)
+        return sum(self.gain_between(a, b) for a, b in spans) * 60 / seconds if seconds else 0.0
+
+    def gain_between(self, start, end):
+        """F52: the progress points of (start, end]. A number's change is spread over the time between its two
+        readings (EARN credits the stretch before a rise), so a window or controller gets only its own share."""
+        total = 0.0
+        for a, b, points, _ in self.gains:
+            if b <= a:
+                total += points if start < b <= end else 0.0
+            else:
+                total += points * max(0.0, min(b, end) - max(a, start)) / (b - a)
+        return total
+
+    def _gain(self, a, b, points, what):
+        self.gains.append((a, b, points, what))
+        if points > 0:
+            self.progress_t = max(self.progress_t, b)
+
+    def _read(self, seen, number, state, entry=None):
+        """F52: every number a role read comes here: the metric's list, and in play the controller's readings and a
+        progress event for the change since the last play reading of this attempt. Up to the game's best so far
+        (EARN's frontier) a change counts REPEAT_W, past it fully; scaled by the larger of that best and the new
+        number, so units do not matter (a doubling past the best counts half a stage)."""
+        self.memory['numbers'].append((seen, number))
+        if state not in ('playing', 'paused', None):
+            return   # a menu's number is no play
+        self.play_numbers.append((seen, number))
+        if entry is not None and self._settled(entry, seen):
+            entry['readings'].append((seen, number))   # shown to the checker; the ranking is by gain()
+        attempt, value, last = bisect.bisect(self.over_times, seen), self.sign() * number, self.last_read
+        if last and (attempt, seen) < (last[0], last[2]):
+            return   # older than the last play reading (a slow role's screenshot): its change is already in
+        self.last_read = (attempt, value, seen)
+        best = value if self.record is None else self.record
+        if last and last[0] == attempt and seen > last[2]:   # a new attempt's first number: its reset is no loss
+            change = (max(value, best) - max(last[1], best)) + REPEAT_W * (min(value, best) - min(last[1], best))
+            if change:
+                self._gain(last[2], seen, STAGE_POINTS * change / max(abs(best), abs(value), 1), f'number {number:g}')
+        self.record = max(best, value)
+
+    def _check_stage(self, obs, t):
+        """F52: Jeff looks for the next unreached stage every STAGE_CHECK_S; STAGE_CONFIRM yes in a row reach it,
+        dated at the first yes's screen. A stage counts once per game: only new progress earns (EARN)."""
+        stages = self.memory['stages']
+        nxt = next((s for s in stages if s['t'] is None), None)
+        job = self.stage_job
+        if job and job['future'].done():
+            self.stage_job = None
+            try:
+                yes = bool(job['future'].result())
+            except Exception as e:
+                yes = False
+                self.events.append((t, f'jeff failed on a stage: {e!r}'))
+            if job['stage'] is nxt:
+                self.stage_yes = self.stage_yes + 1 if yes else 0
+                self.stage_first = job['t'] if self.stage_yes == 1 else self.stage_first
+                if self.stage_yes >= STAGE_CONFIRM:
+                    nxt['t'], self.stage_yes = self.stage_first, 0
+                    self._gain(nxt['t'], nxt['t'], STAGE_POINTS, f"stage {stages.index(nxt) + 1}")
+                    self.stats['stages reached'] += 1
+                    self.events.append((t, f"stage {stages.index(nxt) + 1} reached: {nxt['text'][:80]}"))
+                    nxt = next((s for s in stages if s['t'] is None), None)
+        if nxt is None or self.stage_job or t - self.stage_check_t < STAGE_CHECK_S:
+            return
+        self.stage_check_t = t
+        self.stage_job = {'stage': nxt, 't': t, 'future': self.jeff_pool.submit(self.trigger, obs, nxt['text'])}
+        self.stats['stage checks'] += 1
 
     def window_gain(self, readings, start, end):
-        """Per minute, how the number read improved between start and end; None without two readings there."""
+        """Per minute, how the number read improved between start and end; None without two readings there. Only the
+        metric's own test (verify) uses it: play is judged by gain_between (F52)."""
         # per attempt: the number's reset at a game over is not a loss of whoever played then
         attempts = {}
         for s, v in readings:
@@ -1478,7 +1580,7 @@ class Agent:
 
     def _best(self, scene, t):
         good = [e for e in self.library if e['scene'] == scene and e['status'] == 'ok'
-                and len(e['readings']) > 1 and self.gain(e) > 0 and self.runtime(e, t) >= BEST_MIN_S]
+                and self.gain(e) > 0 and self.runtime(e, t) >= BEST_MIN_S]
         return max(good, key=self.gain, default=None)
 
     def _start(self, entry, t):
@@ -1488,6 +1590,10 @@ class Agent:
             self.probes = []
             self._probe_summary(t)
         self.pending_probes = []
+        spans = entry.setdefault('spans', [])   # F52: when it played, for gain()
+        if spans and spans[-1][1] is None:
+            spans[-1][1] = t
+        spans.append([t, None])
         self.controller, self.entry, self.controller_mem = entry['fn'], entry, {}
         self.armed, self.sense = None, None   # a controller takes over from an armed action and starts sensing anew
         self._bump()
@@ -1500,6 +1606,8 @@ class Agent:
         if e:
             self.stops.append((round(t, 1), status, str(reason)[:50]))
             e['runtime'] = self.runtime(e, t)
+            if e.get('spans') and e['spans'][-1][1] is None:
+                e['spans'][-1][1] = t
             e['status'], e['reason'] = status, reason
             if status == 'ok' and e.get('stuck'):
                 e['status'] = 'no progress'
@@ -1508,7 +1616,8 @@ class Agent:
             self._wake(t, wake)
 
     def _run_controller(self, t, image):
-        frame = np.asarray(image.resize((GRID, GRID), Image.NEAREST))   # NEAREST: no blended colors at edges
+        frame = (self.frame[1] if getattr(self, 'frame', (None,))[0] is image   # this step's, see _step
+                 else np.asarray(image.resize((GRID, GRID), Image.NEAREST)))
         mem = self.controller_mem   # time for speeds: calls are about, not exactly, 200 ms apart
         mem['dt'] = round(t - mem['now'], 3) if 'now' in mem and t > mem['now'] else 0.2
         mem['now'] = t
@@ -1587,11 +1696,12 @@ class Agent:
         variant, parent = trial['entry'], trial['parent']
         if self.entry is not variant:   # it was stopped or replaced meanwhile
             return None
-        # the number read per minute: the variant's TRIAL_S against the parent's last 30 s before it
+        # F52's progress per minute: the variant's TRIAL_S against the parent's last 30 s before it
         start = trial['start']
-        ours = self.window_gain(variant['readings'], start, t)
-        theirs = self.window_gain(parent['readings'], max(start - 30, trial['parent_since'] + SETTLE_S), start)
-        if ours is not None and ours > 0 and (theirs is None or ours > (1.2 * theirs if theirs > 0 else theirs)):
+        ours = self.gain_between(start + SETTLE_S, t) * 60 / max(t - start - SETTLE_S, 1)
+        before = max(start - 30, trial['parent_since'] + SETTLE_S)
+        theirs = self.gain_between(before, start) * 60 / (start - before) if start > before else None
+        if ours > 0 and (theirs is None or ours > (1.2 * theirs if theirs > 0 else theirs)):
             self.variants['kept'] += 1
             self.events.append((t, f"variant #{variant['id']} beats #{parent['id']} ({ours:+.0f} vs {theirs}/min): kept"))
             return None
@@ -1698,11 +1808,14 @@ class Agent:
                else f'progress display changed {t - self.display_t:.0f} s ago; ' if box else 'no progress display located; ')
             + (f'{count} of your last 10 actions were {pattern[0]} {pattern[1]}; ' if repeating else '')
             + (f"controls tried only in the control check: {', '.join(unused)}; " if unused else '')
+            + (f'last progress (a stage or the number rising) {t - self.progress_t:.0f} s ago; '
+               if any(p > 0 for *_, p, _ in self.gains) else '')
             + f'attempt {len(self.attempts) + 1}, running {t - self.attempt_t:.0f} s'
             + (', earlier attempts lasted ' + ', '.join(f'{a:.0f} s' for a in self.attempts[-5:]) if self.attempts else '')
             + self._moving_text())
         # a changing progress display always counts as progress, repeated actions or not
-        quiet = t - self.novel_t >= STUCK_S and (not box or self.ticking or t - self.display_t >= STUCK_S)
+        quiet = (t - self.novel_t >= STUCK_S and (not box or self.ticking or t - self.display_t >= STUCK_S)
+                 and t - self.progress_t >= STUCK_S)   # F52: a stage or a rising number is progress too
         if quiet and t - self.stuck_t >= STUCK_S and not self.probes:
             self.stuck_t = t
             if self.entry:   # a controller plays: the checker judges it now, the player is left alone
@@ -1896,8 +2009,10 @@ class Agent:
             self.memory['world'] = None   # shortcut: kept over a game over, since the same level starts again
         if source != 'round end':
             self.deaths.append(ended)
+            if not self.play_numbers:   # F52: with a number read, the death shows in it already
+                self._gain(t, t, DEATH_POINTS, 'death')
         if LAYERS:
-            self._judge_layers(t, ended)
+            self._layer_window(t, ended=True)
         self.over_times.append(t)
         self.attempt_t = self.restart_t = self.resume_t = t
         self.stats[f'game over by {source}'] += 1
@@ -1911,28 +2026,31 @@ class Agent:
         else:
             self._wake(t, message)
 
-    def _judge_layers(self, t, ended):
-        """B: file the attempt under the layer that played most of it; once both have LAYER_MIN attempts, the
-        clearly better one (longer attempts if survival counts, else more gain per minute) gets priority."""
-        steps, self.att_steps = self.att_steps, Counter()
-        if not steps:
+    def _layer_window(self, t, ended=False):
+        """B: every LAYER_WINDOW_S of play (and at a game over) the window goes to the layer that played most of it,
+        with F52's progress points in it. Once both have LAYER_MIN windows, the one whose points per minute are
+        clearly higher (LAYER_EDGE: by a fifth of the larger magnitude, so a noisy tie decides nothing) gets priority."""
+        if not ended and t - self.window_t < LAYER_WINDOW_S:
             return
+        start, self.window_t = self.window_t, t
+        steps, self.att_steps = self.att_steps, Counter()
+        if not sum(steps.values()):
+            return   # all menu: nobody's play
         layer = 'controller' if steps['controller'] > steps['player'] else 'player'
-        self.layers[layer].append((round(ended, 1), self.window_gain(self.play_numbers, t - ended, t)))
+        self.layers[layer].append((round(t - start, 1), round(self.gain_between(start, t), 3)))
         c, p = self.layers['controller'], self.layers['player']
         if len(c) < LAYER_MIN or len(p) < LAYER_MIN:
             return
-        gains = [g for _, g in c + p if g is not None]
-        survive = (self.metric() or {}).get('direction') == 'survive' or not gains
-        def value(rs):
-            return statistics.median(d if survive else (g or 0) for d, g in rs)
-        vc, vp = value(c), value(p)
-        prefer = ('player' if vp > 0 and vp >= LAYER_EDGE * max(vc, 0) and vp > vc else
-                  'controller' if vc > 0 and vc >= LAYER_EDGE * max(vp, 0) and vc > vp else self.prefer)
+        def rate(windows):
+            return sum(pts for _, pts in windows) * 60 / max(sum(s for s, _ in windows), 1)
+        rc, rp = rate(c), rate(p)
+        def beats(a, b):
+            return a > b and a - b >= (LAYER_EDGE - 1) * max(abs(a), abs(b))
+        prefer = 'player' if beats(rp, rc) else 'controller' if beats(rc, rp) else self.prefer
         if prefer != self.prefer:
             self.prefer = prefer
-            self.events.append((t, f"{prefer} plays better here ({'s per attempt' if survive else 'gain/min'}: "
-                                   f"controller {vc:.0f}, player {vp:.0f}): it gets priority"))
+            self.events.append((t, f"{prefer} plays better here (progress points/min: controller {rc:.2f}, "
+                                   f"player {rp:.2f}): it gets priority"))
 
     def _new_scene(self, t, image):
         old = self.scene_id

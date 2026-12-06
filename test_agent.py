@@ -99,11 +99,15 @@ def obs(t, red_x=30, color=(0, 0, 0), program_left_s=0.0, last_action=None):
 
 
 def play(agent, seconds, start=0.0, **kw):
-    actions, t = [], start
+    actions, t, spikes = [], start, 0
     while t < start + seconds:
         began = time.time()
         actions.append(agent.step(obs(t, **kw), []))
-        assert time.time() - began < 0.05, 'step() blocked'
+        # waiting on a fake model or Jeff takes >= 0.1 s; one scheduling spike over 50 ms (old and new code alike, rare)
+        # is no block
+        took = time.time() - began
+        spikes += took >= 0.05
+        assert took < 0.1 and spikes < 2, f'step() blocked ({took * 1000:.0f} ms, {spikes} slow steps)'
         time.sleep(0.2)
         t += 0.2
     return actions
@@ -331,12 +335,27 @@ assert agent.queue[0].params['key'] == 'Escape' and agent.stats['helper back-out
 agent.queue = []
 agent._verify_help(4.2, still)
 assert agent.queue == ['the click'] and agent.help_back == -1, agent.queue
-# B: two attempts per layer; the player's last twice as long: it gets priority, no controller restarts.
+# B (F52): each window of play goes to the layer that played most of it, with its progress points; after LAYER_MIN
+#    windows each the player's clearly higher points per minute give it priority, no controller restarts.
 agent = Agent()
-for layer, secs in (('controller', 5), ('controller', 6), ('player', 20), ('player', 22)):
+t = 0.0
+for layer, points in [('controller', 0.0), ('player', 1.0)] * autopilot.LAYER_MIN:
     agent.att_steps[layer] = 10
-    agent._judge_layers(30.0, secs)
-assert agent.prefer == 'player' and agent._restart_controller(31.0) is None, (agent.layers, agent.prefer)
+    agent._layer_window(t + 10)                      # not a whole window yet: nothing filed
+    assert sum(map(len, agent.layers.values())) < 2 * autopilot.LAYER_MIN and agent.att_steps[layer] == 10
+    agent._gain(t + 15, t + 15, points, 'stage')
+    t += autopilot.LAYER_WINDOW_S
+    agent._layer_window(t)
+assert agent.prefer == 'player' and agent._restart_controller(t + 1) is None, (agent.layers, agent.prefer)
+assert agent.layers['player'][0] == (30.0, 1.0), agent.layers
+agent._layer_window(t + autopilot.LAYER_WINDOW_S)   # a window all on menus (no play steps) is nobody's
+assert len(agent.layers['player']) == len(agent.layers['controller']) == autopilot.LAYER_MIN, agent.layers
+agent = Agent()                                     # a noisy tie (1.0 vs 1.1 points per window) decides nothing
+for k, (layer, points) in enumerate([('controller', 1.0), ('player', 1.1)] * autopilot.LAYER_MIN):
+    agent.att_steps[layer] = 10
+    agent._gain(30.0 * k + 5, 30.0 * k + 5, points, 'stage')
+    agent._layer_window(30.0 * (k + 1))
+assert agent.prefer is None, agent.layers
 # D: the same resource named twice by lessons becomes a constraint.
 agent = Agent()
 for _ in range(2):
@@ -384,6 +403,77 @@ agent.library.append({'id': 1, 'readings': []})
 agent._got_checker({'entry': 1, 't': 1.0}, {'verdict': 'KEEP', 'reason': '', 'reading': 9}, True, None, 3.0)
 assert agent.library[0]['readings'] == [(1.0, 9)], agent.library[0]['readings']
 print('checker ok')
+
+# 7m. F52, the evaluator: ONE progress signal. The number read: a change up to the game's best counts REPEAT_W, past
+#     it fully, scaled by the larger of the best and the new number, spread over the time between the readings; a new
+#     attempt's first number is no loss; a menu's number is no play.
+agent = Agent()
+agent._read(0.0, 0, 'playing')
+agent._read(10.0, 100, 'playing')                           # the first climb from 0: one stage's worth
+assert abs(agent.gain_between(-1, 99) - 1.0) < 1e-9 and abs(agent.gain_between(0, 5) - 0.5) < 1e-9, agent.gains
+agent.over_times.append(20.0)
+agent._read(21.0, 0, 'playing')                             # a new attempt starts at 0: no event
+agent._read(31.0, 50, 'playing')                            # below the best (100): REPEAT_W of 50 / 100
+agent._read(32.0, 999, 'menu')                              # a menu's number: no event
+assert abs(agent.gain_between(20, 40) - autopilot.REPEAT_W * 0.5) < 1e-9 and len(agent.gains) == 2, agent.gains
+agent._read(41.0, 200, 'playing')                           # 50 -> 100 repeated, 100 -> 200 new: of 200
+assert abs(agent.gain_between(31, 41) - (autopilot.REPEAT_W * 50 + 100) / 200) < 1e-9, agent.gains
+agent._read(36.0, 7, 'playing')                             # older than the last reading (a slow role): no event
+assert len(agent.gains) == 3 and agent.record == 200, agent.gains
+# ... a death counts DEATH_POINTS only where no number is read; with one, the number shows it already
+agent._obs = obs(50.0)
+agent._end_attempt(50.0, 'test', 'state')
+assert not any(w == 'death' for *_, w in agent.gains), agent.gains
+agent = Agent()
+agent._obs = obs(5.0)
+agent._end_attempt(5.0, 'test', 'state')
+assert agent.gains == [(5.0, 5.0, autopilot.DEATH_POINTS, 'death')], agent.gains
+# ... stages: the first list a note brings is kept (a stage about movement is dropped), later notes change nothing;
+#     Jeff asks for the next stage only, STAGE_CONFIRM yes in a row reach it, dated at the first yes; a no resets.
+class Seer(Agent):
+    def __init__(self, answers):
+        self.answers, self.asked = list(answers), []
+        super().__init__()
+
+    def trigger(self, obs, condition):
+        self.asked.append(condition)
+        return self.answers.pop(0) if self.answers else False
+agent = Seer([True, False, True, True, True])
+agent._got_analyst_note({'why': 'start'}, {'note': 'x', 'stages': ['the player moves right', 'level 2 shows',
+                                                                   'the boss is beaten']}, True, obs(1.0), 1.0)
+agent._got_analyst_note({'why': 'start'}, {'note': 'x', 'stages': ['something else']}, True, obs(2.0), 2.0)
+assert [st['text'] for st in agent.memory['stages']] == ['level 2 shows', 'the boss is beaten'], agent.memory['stages']
+for k in range(6):
+    agent._check_stage(obs(5.0 * k), 5.0 * k)
+    agent.stage_job and agent.stage_job['future'].result()
+assert agent.asked == ['level 2 shows'] * 4 + ['the boss is beaten'] * 2, agent.asked   # yes, no, yes, yes: reached
+assert agent.memory['stages'][0]['t'] == 10.0 and agent.gains == [(10.0, 10.0, 1.0, 'stage 1')], agent.gains
+assert 'stage 1 reached: level 2 shows' in texts(agent) and agent.progress_t == 10.0, texts(agent)
+# ... a controller's gain() is its points per minute while it played; _best restarts by it
+agent = Agent()
+agent._obs = obs(1.0)
+e1, e2 = agent._new_entry(MOVE, 1.0), agent._new_entry(MOVE, 1.0)
+agent._start(e1, 0.0)
+agent._gain(30.0, 30.0, 1.0, 'stage 1')
+agent._start(e2, 60.0)                                      # e1's 60 s: 1 point per minute
+agent._stop(90.0, 'ok', 'test')                             # e2's 30 s: none
+agent.last_t = 90.0
+assert agent.gain(e1) == 1.0 and agent.gain(e2) == 0.0 and e1['spans'] == [[0.0, 60.0]], (e1, agent.gains)
+assert agent._best(e1['scene'], 90.0) is e1, agent.library
+# ... the checker's REPLACE goes through only when no progress came since this controller's last check: a stage
+#     reached between two checks counts as rising, though no number was read
+agent = FakeModel([])
+agent._obs = obs(1.0)
+agent.memory['stages'] = [{'text': 'level 2 shows', 't': None}]
+agent._start(agent._new_entry(MOVE, 1.0), 1.0)
+check = {'verdict': 'REPLACE', 'reason': 'x', 'reading': None, 'state': 'playing'}
+agent._got_checker({'entry': 1, 't': 5.0}, dict(check), True, obs(5.0), 5.0)
+agent._gain(7.0, 7.0, 1.0, 'stage 1')
+agent._got_checker({'entry': 1, 't': 10.0}, dict(check), True, obs(10.0), 10.0)
+assert agent.verdicts['KEEP when unknown'] == agent.verdicts['KEEP when rising'] == 1 and agent.writing is None, agent.verdicts
+agent._got_checker({'entry': 1, 't': 15.0}, dict(check), True, obs(15.0), 15.0)
+assert agent.verdicts['REPLACE when flat or falling'] == 1, agent.verdicts
+print('F52 evaluator ok')
 
 # 8. Stage 2, the analyst: the note at the start, a revision at the first scene change, then the control check;
 #    the player is not held up meanwhile. The time from the first scene change to the first action is measured.
@@ -437,7 +527,10 @@ agent.holds = False
 play(agent, 1.4)
 play(agent, 3.0, start=1.4, color=(200, 200, 200))
 assert agent.memory['metric_i'] == 1 and agent.stats['metric switches'] >= 1, (agent.memory['metric_i'], texts(agent))   # each new note renews the assumptions
-assert agent.gain({'readings': [(0, 50.0), (60, 20.0)]}) == 30.0, agent.gain({'readings': [(0, 50.0), (60, 20.0)]})
+agent.gains, agent.record, agent.last_read, agent.over_times = [], None, None, []   # F52: falling is progress here
+agent._read(0.0, 50.0, 'playing')
+agent._read(60.0, 20.0, 'playing')
+assert abs(agent.gain_between(-1, 61) - 30 / 50) < 1e-9, agent.gains
 autopilot.VERIFY_S = 30
 agent.memory['mode'] = 'turn-based'   # only a hint: a WRITE still goes to the writer
 assert agent._apply({'write': 'aim'}, 5.0, None) is None and agent.writing == 'aim'
@@ -664,7 +757,7 @@ agent = FakeModel(policy)
 play(agent, 1.6, color=MENU)
 play(agent, 3.4, start=1.6, color=PLAY)
 assert agent.entry and agent.entry['desc'] == 'hold the pointer mid-screen' and 1 in agent.play_scenes, agent.events
-agent.library[0]['readings'] = [(2.0, 0.0), (4.0, 50.0)]   # stand-in for numbers the checker read: rising
+agent._gain(2.0, 4.0, 1.0, 'number 50')   # F52 stand-in: progress while it played, so it is the best
 play(agent, 2.0, start=5.0, color=OVER)
 play(agent, 2.0, start=7.0, color=PLAY)
 overs = [e for e in texts(agent) if e.startswith('game over')]
@@ -676,7 +769,7 @@ assert agent.entry is agent.library[0] and agent.restart_delays, (agent.entry, a
 print('game over ok')
 
 # 9b. A second death replays the button that led off the game-over screen, and the replay stops once play is back.
-agent.library[0]['readings'] = [(2.0, 0.0), (4.0, 50.0)]
+agent._gain(2.0, 4.0, 1.0, 'number 50')
 play(agent, 1.6, start=9.0, color=OVER)
 play(agent, 1.6, start=10.6, color=PLAY)
 assert agent.queue == [] and agent.scene_id == 1, agent.queue
@@ -911,6 +1004,8 @@ assert qwen.metrics_of('Metric: money | direction: higher | prediction: if a shi
     {'metric': 'money', 'direction': 'higher', 'prediction': 'if a ship explodes, then money rises'},
     {'metric': 'lives', 'direction': 'survive', 'prediction': 'if hit, then lives fall'}]
 assert qwen.display_box('Progress display: 0,930,999,999') == (0, 930, 999, 999)
+assert qwen.stages_of('Waits: no\nStages: the game field shows ; level 2 shows ; .') == ['the game field shows', 'level 2 shows']
+assert qwen.stages_of('Stages: none') == qwen.stages_of('Type: x') == []
 assert qwen.display_box('Progress display: none\nCorrection: Progress display: (10, 900, 300, 990)') == (10, 900, 300, 990)
 assert qwen.display_box('Progress display: none') is None
 assert qwen.first_number('score 1,250 dollars') == 1250.0 and qwen.first_number('alive') is None
@@ -1007,7 +1102,12 @@ content = FakeServer.body['messages'][1]['content']
 assert [c['type'] for c in content] == ['image_url', 'text'] + ['image_url'] * 5 + ['text', 'image_url'] \
     and FakeServer.body['priority'] == 1, content   # the current screen twice, the older ones once in between
 FakeServer.reply = 'Type: shooter\nProgress display: 380,0,420,40\nWhat counts: money'
-assert agent.analyse(o, 'note', agent._view(5.0)) == {'note': FakeServer.reply, 'display_box': (380, 0, 420, 40), 'metrics': [], 'waits': None}
+assert agent.analyse(o, 'note', agent._view(5.0)) == {'note': FakeServer.reply, 'display_box': (380, 0, 420, 40), 'metrics': [],
+                                                      'waits': None, 'stages': []}
+agent.memory['stages'], agent.prefer = [{'text': 'level 2 shows', 't': 12.0}, {'text': 'the boss is beaten', 't': None}], 'controller'
+lead = agent.context(o, agent._view(5.0))   # F52: every role that gets the context sees the milestones and B's verdict
+assert '1. level 2 shows [reached at 12 s] ; 2. the boss is beaten' in lead and 'the controllers play this game better' in lead, lead
+agent.memory['stages'], agent.prefer = [], None
 FakeServer.reply = '```python\n# skill: aim\ndef control(frame, mem): return None\n```'
 assert agent.write(o, 'aim at ships', agent._view(5.0)).startswith('# skill: aim') and FakeServer.body['max_tokens'] == 1500
 assert 'breaks a rule' in FakeServer.body['messages'][1]['content'][-2]['text']   # no ASK: a second try names it

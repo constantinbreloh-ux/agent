@@ -116,8 +116,8 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                     'controller writes/min': round(len(writes) / (PLAY_SECONDS / 60), 1),
                     'attempts': len(agent.attempts) + 1, 'attempt s': [round(a) for a in agent.attempts],
                     'restart → playing s': agent.restart_delays, 'no-progress wakes': stuck,
-                    'library (id, from, what, status, read progress/min)': [
-                        (e['id'], e['parent'], e['desc'][:40], e['status'], round(agent.gain(e)))
+                    'library (id, from, what, status, progress points/min)': [
+                        (e['id'], e['parent'], e['desc'][:40], e['status'], round(agent.gain(e), 2))
                         for e in agent.library],
                     'roles': roles, 'player s alone / with others': (alone, shared),
                     'jeff armed / calls / fired / expired': (agent.stats['jeff armed'], agent.stats['jeff calls'],
@@ -127,7 +127,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                     'first scene change → first action s': agent.first_play_delay,
                     'start screen left after s': agent.left_start_t,
                     'A start exit, helper back-outs': (str(agent.start_exit)[:120], agent.stats['helper back-outs']),
-                    'B layers (attempt s, gain/min)': {k: v for k, v in agent.layers.items()}, 'B layer chosen': agent.prefer or 'undecided',
+                    'B layers (window s, progress points)': {k: v for k, v in agent.layers.items()}, 'B layer chosen': agent.prefer or 'undecided',
                     'C idle share without controller': round(agent.stats['idle steps'] / max(agent.stats['steps without controller'], 1), 2),
                     'D constraints': agent.memory['constraints'],
                     'E frozen s, unstick runs, changed after': (agent.stats['frozen s'], agent.stats['unstick runs'],
@@ -148,6 +148,8 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                                                                    agent.stats['game over by start screen']),
                     'game overs at s': [round(t) for t, e in agent.events if e.startswith('game over or next level')],
                     'state samples': agent.memory['states'][::max(1, len(agent.memory['states']) // 10)][:10],
+                    'F52 stages (text, reached at s)': [(st['text'][:50], st['t'] and round(st['t'])) for st in agent.memory['stages']],
+                    'F52 progress points, stage checks': (round(agent.gain_between(float('-inf'), float('inf')), 2), agent.stats['stage checks']),
                     'plan (reached/total)': (sum(g['done'] for g in agent.memory['plan']), len(agent.memory['plan'])),
                     'plan': [g['goal'][:60] for g in agent.memory['plan']],
                     'variant patch / full (calls, median s, median tok)': [

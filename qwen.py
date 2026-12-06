@@ -233,9 +233,14 @@ The game is running now: the images show its last seconds, oldest first, the las
 below; it was written before the game was seen playing, from the brief and the first screen. Decide every line
 again from what these screens show, above all Type, What counts and Metric: which number, bar or count on screen
 changes while the game is played, and which way when it goes well. Copy a line only if the screens confirm it.
-Then add a tenth line, read once and kept for the whole game:
+Then add two more lines, read once and kept for the whole game:
 Waits: <yes if the game stands still until you put something in (a move, a turn, a click), even if decoration
   flickers; no if things move, fall or count down on their own>
+Stages: <3 to 5 milestones of getting further in this game, in the order they come, separated by " ; ". Each is
+  a state one screenshot shows once it is reached, so a yes/no look can confirm it: a new level, area or wave
+  shows, a gate or goal is reached, a building or item is owned, a boss is beaten. Never the game merely
+  starting, never movement, and not the score changing: the score is counted on its own. E.g.: level 2 shows ;
+  the first gate is open ; the boss is beaten>
 
 ''' + GENRES
 
@@ -591,6 +596,14 @@ def metrics_of(note):
     return metrics
 
 
+def stages_of(note):
+    """'Stages: a ; b ; c' -> ['a', 'b', 'c'] (F52's milestones), or []."""
+    found = re.search(r'^\s*Stages:\s*(.+)$', note, re.M)
+    if not found or found.group(1).strip().lower().startswith(('none', '<')):
+        return []
+    return [s.strip(' .')[:120] for s in found.group(1).split(';') if s.strip(' .')]
+
+
 def display_box(text):
     """The 'Progress display: x0,y0,x1,y1' box of a note, or None."""
     found = re.findall(r'Progress display:\s*\(?(\d+)\D+(\d+)\D+(\d+)\D+(\d+)', text)
@@ -762,10 +775,15 @@ class Agent(AutoPilot):
                    else 'Hint: the screen moves on its own: the game runs in real time.\n' if view['mode'] else '')
                 + ('Control check, what each control changed on screen:\n' + '\n'.join(view['probes']) + '\n'
                    if view['probes'] else '')
+                + ('Milestones that count as getting further (fixed for this game, checked on the screen): '
+                   + ' ; '.join(f"{i}. {st['text']}" + (f" [reached at {st['t']:.0f} s]" if st['t'] is not None else '')
+                                for i, st in enumerate(view['stages'], 1)) + '\n' if view.get('stages') else '')
                 + ('Lessons from earlier runs: ' + ' | '.join(view['lessons'][-3:]) + '\n' if view['lessons'] else '')
                 + ''.join(c + '\n' for c in view.get('constraints') or [])
                 + ('Measured: you play this game better yourself than the controllers so far: play with actions and '
-                   'sequences; write a controller only if you clearly need one.\n' if view.get('prefer') == 'player' else '')
+                   'sequences; write a controller only if you clearly need one.\n' if view.get('prefer') == 'player'
+                   else 'Measured: the controllers play this game better than single actions so far: let them play and '
+                   'improve them.\n' if view.get('prefer') == 'controller' else '')
                 + (f"Playbook from earlier attempts at this game:\n{view['playbook']}\n" if view.get('playbook') else '')
                 + (f"Board you wrote before your last move:\n{view['board']}\n" if view.get('board') else '')
                 + (f"Your world model from your last move:\n{view['world']}\n" if view.get('world') else '')
@@ -1064,7 +1082,7 @@ class Agent(AutoPilot):
                              view['frames'][-6:-1] if revise else (), lead=self.brief(obs))
             waits = re.search(r'^\s*Waits:\s*(yes|no)', reply, re.M | re.I)
             return {'note': reply.strip(), 'display_box': display_box(reply), 'metrics': metrics_of(reply),
-                    'waits': waits.group(1).lower() == 'yes' if waits else None}
+                    'waits': waits.group(1).lower() == 'yes' if waits else None, 'stages': stages_of(reply)}
         if task == 'probe':
             reply = self.ask(obs, 'analyst', 'control check', PROBE + '\n\n' + TOOLS,
                              'Game note:\n' + self.note_text(view), 300, lead=self.brief(obs))
