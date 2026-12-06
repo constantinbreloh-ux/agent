@@ -88,7 +88,8 @@ Progress: <just the number of the current metric (below) on this screen, e.g. 12
 Note: <only if a line of the game note is wrong: the corrected line, e.g. "Progress display: 0,930,999,999">
 {action}
 Work toward the next milestone not reached yet (listed above, if any). If a menu or game-over screen shows, start
-the game the way the brief or the screen says. If something did not help, try something different. {SURVIVE}'''
+the game the way the brief or the screen says: click the button itself (a box with its label, often below the
+title), never the title text. If something did not help, try something different. {SURVIVE}'''
     examples = '\n'.join(f'                   WHEN: {condition} | {forms[1] if line else forms[0]}'
                          for condition, *forms in WHEN_EXAMPLES)
     # run 5: four waits at the start of a dodging game, hit after 1.7 s -> "never only wait"
@@ -116,7 +117,8 @@ Then exactly one of:
                    Ask for one when the game needs fast reactions (dodging, aiming, steering, timing).
 Work toward the next milestone not reached yet (listed above, if any); a sequence can do several steps at once.
 Prefer a sequence for fixed routes and menu paths. If a menu or game-over screen shows, start the game the
-way the brief or the screen says. If something did not help, try something different. Never repeat what
+way the brief or the screen says: click the button itself (a box with its label, often below the title), never
+the title text. If something did not help, try something different. Never repeat what
 the library lists as failed. {SURVIVE} While the game plays, never only wait: move, dodge or act until a
 controller takes over.'''
 
@@ -343,6 +345,7 @@ ZOOM_LOCATE = '''The image is an enlarged part of a game screen. Find the named 
 x,y on a 0-999 grid over this image (x: left to right, y: top to bottom), e.g. 412,230, or none if it is not in the
 image, and nothing else.'''
 ZOOM = 0.3          # C2: the crop around a named click, as a share of the screen's width and height (about 2.5x zoom)
+ZOOM_MENU = 0.7     # F57: on a menu, before any lock: start clicks hit the title 240-260 px above the button (v26)
 ZOOM_CLICKS = 5     # ... at most this many clicks of one reply are looked up (three calls each, ~0.6 s)
 
 JEFF = '''You watch a real-time browser game for a teammate who holds an action ready. Look at the screenshot and
@@ -847,8 +850,9 @@ class Agent(AutoPilot):
         decision = parse(reply, obs.info['width'], obs.info['height'])
         self.c2_outcome(obs)
         targets = decision.pop('targets', None)
-        if targets and view.get('slow'):   # C2: there is time to place each named click exactly
-            self.refine(obs, decision['params']['steps'], targets[:ZOOM_CLICKS])
+        if targets and (view.get('slow') or view.get('menu')):   # C2: there is time to place each named click exactly
+            menu = bool(view.get('menu')) and not view.get('slow')   # F57: menus too, a wider crop, never the control arm
+            self.refine(obs, decision['params']['steps'], targets[:ZOOM_CLICKS], menu)
         if targets and decision.get('tool') == 'sequence':   # Z4: the conductor measures whether each click worked
             steps, w, h = decision['params']['steps'], obs.info['width'], obs.info['height']
             decision['named'] = [(name[:40], round(steps[i]['x'] * GRID / w), round(steps[i]['y'] * GRID / h))
@@ -866,17 +870,17 @@ class Agent(AutoPilot):
         }
         return decision
 
-    def refine(self, obs, steps, targets):
+    def refine(self, obs, steps, targets, menu=False):
         """C2 (GUI-Lens, arXiv 2608.03270): v8, glitched_15: 'playbook coords were too low/right, so earlier
         clicks missed'. Each named click or drag start is looked for in an enlarged crop around it; Jeff checks a ring
         drawn at the spot. C2 check (v9: no visible gain): every other move keeps the player's spots (control arm);
         c2_outcome counts how often the screen answered a move, per arm."""
-        arm = 'refined' if self.c2_moves % 2 == 0 else 'control'
-        self.c2_moves += 1
+        arm = 'menu' if menu else 'refined' if self.c2_moves % 2 == 0 else 'control'
+        self.c2_moves += not menu
         for i, name in targets:
             step = steps[i]
             x, y = step['x'], step['y']
-            spot = self.pinpoint(obs, x, y, name)
+            spot = self.pinpoint(obs, x, y, name, ZOOM_MENU if menu else ZOOM)
             if not spot:
                 self.stats['clicks kept'] += 1
                 continue
@@ -884,7 +888,7 @@ class Agent(AutoPilot):
             self.stats['clicks refined'] += 1
             self.stats['C2 shift px'] += shift
             self.events.append((obs.elapsed_s, f'C2 {arm}: {name[:40]} {x},{y} -> {spot[0]},{spot[1]} ({shift} px)'))
-            if arm == 'refined':
+            if arm in ('refined', 'menu'):
                 for later in steps[i:i + 2]:   # the click and the release step after it
                     if (later.get('x'), later.get('y')) == (x, y):
                         later['x'], later['y'] = spot
@@ -900,13 +904,13 @@ class Agent(AutoPilot):
             self.stats[f'C2 {arm} moves'] += 1
             self.stats[f'C2 {arm} answered'] += int(changed)
 
-    def pinpoint(self, obs, x, y, name):
+    def pinpoint(self, obs, x, y, name, zoom=ZOOM):
         """(x, y) in pixels of the named thing near x, y, or None. C2b: v9 Jeff said yes to 85 of 85 rings, so it
         also sees a decoy ring half a crop away: yes to the spot and no to the decoy confirms; yes to both means
         Jeff cannot tell here and the locate answer is taken alone; no to the spot keeps the player's."""
         screen = Image.open(io.BytesIO(obs.image)).convert('RGB')
         width, height = screen.size
-        cw, ch = max(2, int(width * ZOOM)), max(2, int(height * ZOOM))
+        cw, ch = max(2, int(width * zoom)), max(2, int(height * zoom))
         x0, y0 = min(max(x - cw // 2, 0), width - cw), min(max(y - ch // 2, 0), height - ch)
         crop = screen.crop((x0, y0, x0 + cw, y0 + ch))
         crop = crop.resize((round(cw * 768 / max(cw, ch)), round(ch * 768 / max(cw, ch))), Image.LANCZOS)

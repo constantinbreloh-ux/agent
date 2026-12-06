@@ -86,7 +86,8 @@ TURN_MOVES = 3             # in a game that waits for input, at most this many m
 START_MATCH = 0.03         # the start screen shows again if fewer than this share of preview pixels differ
 START_LEFT = 0.10          # ... once the screen had differed from it by more than this share, so a menu that is a
                            # small overlay on the play field does not read as game over during play
-HELP_S = 6                 # at game start the code tries likely start inputs this long, without the model
+HELP_S = 12                # at game start the code tries likely start inputs this long, without the model (F57:
+                           # its click column takes ~10 s)
 HELP_EVERY_S = 0.4         # ... one every this often, so each gets a moment to show its effect
 # Package A-E (brainstorming, run 29): one switch each, so each can be turned off alone
 HELP_VERIFY = True         # A: a start input counts only if play follows; a still menu after it is backed out of
@@ -474,6 +475,9 @@ def objects(frame, mem):
 
 
 START_WORDS = r'(?:start|play|begin|restart|continue)'
+# F57 (Playwright, v26): rainbow's PLAY NOW spans grid y 619-665, petty's Start 408-442; the old column (300, 400, ...,
+# 800, 100 apart) missed both. Every 25 grid units, below the usual title first (titles sat at 277-390), then above.
+START_YS = list(range(400, 851, 25)) + list(range(375, 249, -25))
 
 
 def start_candidates(controls, width, height):
@@ -485,7 +489,7 @@ def start_candidates(controls, width, height):
         word = m.group(1).lower()
         keys.append('Space' if word.startswith('space') else 'Enter' if word in ('enter', 'return') else word)
     keys = list(dict.fromkeys(keys + ['Space', 'Enter']))
-    clicks = [to_pixels({'x': 500, 'y': y}, width, height) for y in (500, 600, 700, 400, 800, 300)]
+    clicks = [to_pixels({'x': 500, 'y': y}, width, height) for y in START_YS]
     return ([Action('press_key', {'key': k, 'hold_ms': 100}) for k in keys]
             + [Action('click', c) for c in clicks])
 
@@ -716,7 +720,7 @@ class Agent:
                 'metric': self.metric(), 'constraints': list(m['constraints']), 'prefer': self.prefer,
                 'stages': [dict(s) for s in m['stages']],
                 'board': m['board'], 'clicks': list(m['clicks']), 'world': m['world'],
-                'slow': self.slow(), 'playbook': self.playbook, 'template': self.template,
+                'slow': self.slow(), 'menu': self._menu_now(), 'playbook': self.playbook, 'template': self.template,
                 'principles': self.principles, **extra}
 
     def library_text(self, t):

@@ -1263,6 +1263,16 @@ assert agent.replies[-1][5] == 'jeff' and agent.stats['clicks refined'] == 3 and
 assert (agent.stats['jeff ring confirmed'], agent.stats['jeff ring blind'], agent.stats['jeff ring no']) == (1, 2, 1)
 assert (agent.stats['C2 refined moves'], agent.stats['C2 control moves'], agent.stats['C2 refined answered']) == (2, 2, 0)
 assert any('C2 refined: Send army 44,23 -> 44,22 (1 px)' in e for _, e in agent.events), agent.events[-5:]
+# F57: on a menu before any lock C2 runs too, with the wider crop (ZOOM_MENU), and never as the control arm
+view = agent._view(5.0)
+view.update(slow=False, menu=True)
+replies = [click, '500,500', 'Yes', 'No']
+server.RequestHandlerClass = Ordered
+decision = agent.think(o, 'ready', view)
+server.RequestHandlerClass = FakeServer
+steps = decision['params']['steps']
+assert (steps[0]['x'], steps[0]['y']) == (41, 23) and not replies, steps   # crop 44 x 33 px from (20, 7)
+assert any('C2 menu: Send army 44,23 -> 41,23' in e for _, e in agent.events) and agent.c2_moves == 5, agent.events[-3:]
 agent.c2_open = ('control', np.zeros((autopilot.NOVEL_SIZE, autopilot.NOVEL_SIZE), np.float32) + 255)   # a screen that changed
 agent.c2_outcome(o)
 assert agent.stats['C2 control answered'] == 1 and agent.c2_open is None
@@ -1505,6 +1515,10 @@ facts = autopilot.brief_facts('Score is the current floor number times the nutri
                               "animating are ignored). Press 'R' to restart!")
 assert facts['step_gap'] and facts['metric']['direction'] == 'higher' and facts['kinds'] == {}, facts
 assert autopilot.start_candidates("Press 'R' to restart!", 100, 100)[0].params['key'] == 'r'
+# F57 (Playwright): the click column is 25 grid units apart: it hits rainbow's PLAY NOW (y 619-665 of 1000 px) and
+# petty's Start (408-442), which the old 100-apart column missed; below the usual title first
+ys = [a.params['y'] for a in autopilot.start_candidates('', 1600, 1000) if a.tool == 'click']
+assert any(619 <= y <= 665 for y in ys) and any(408 <= y <= 442 for y in ys) and ys[0] == 400 and min(ys) == 250, ys
 track = {'brief_kinds': {'orange': 'hazard'}}
 for k in range(7):   # an orange thing: the brief names its kind
     f = np.full((1000, 1000, 3), (20, 20, 40), np.uint8)

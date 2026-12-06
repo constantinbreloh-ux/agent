@@ -364,6 +364,14 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   real-time games (rainbow 0 refinements; petty v26 att1 clicked 'Start game' at y 254, v18 C2 found it at y 398);
   model images are thumbnailed to 768 px from 1600x1000. Our C2b decoy ring is the MHVF verifier (spot ~0.99, decoy
   ~0.05, F48) but uses Jeff's p threshold, not the margin.
+- F57 Playwright test, local Chromium 1600x1000, games from the Kaggle dataset (user: "test, reflect, build, then a
+  full run"). rainbow: PLAY NOW is an HTML button at y 619-665 px (grid ~642); a click at its centre starts the game,
+  so does down / 200 ms / up there; down there + move away + up does not. The player's 'click 499 378' hits the TITLE
+  "RAINBOW DASH XR" (~340-390). petty: title h1 at y 277-368, Start button 408-442; v26 att1 clicked y 254 (title
+  area); (811, 425) starts it (10 regions), 800 x 254/300/400/500 do not. So both start failures are the model
+  clicking the headline, not a dropped click: our sequence releases where it pressed (qwen.py click -> press step +
+  release step at the same x, y). H7 refuted. Also: the helper / menu-stuck column (y 300-800, 100 apart) missed both
+  buttons (46 and 34 px tall); C2 (crop 30 %) could not have fixed it either: the button lay outside the crop.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
@@ -373,7 +381,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 - H4 E1 (active self test) is worth more as the ACD source of a predictor than as a self finder alone.
 - H5 [v8: supported, F18] C2 (click refinement) matters more now: thinking games are click-only and a wrong click there is silent.
       Check in v8 whether misclicks happen before building.
-- H7 (F55) A click played as a sequence step does not start rainbow's (canvas) menu while the click tool might;
+- H7 [refuted, F57] A click played as a sequence step does not start rainbow's (canvas) menu while the click tool might;
       and/or the start that worked in attempt 1 (start_exit) is lost in attempt 2. Test locally with Playwright.
 - H6 [v9: untested, kinds missing] Prediction (W1 helper predict/time-to-contact, W2 lookahead over candidate moves) helps reflex games;
       a per-game code world model from the developer (W3) later, in phase B.
@@ -550,6 +558,15 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    'number'). C5 planner + check_plan deleted; the milestones are the plan ([NEXT] marks the first unreached).
    Checks: learn.json row 'F54 checks' per attempt + log line 'F54 B3 given'; check_run.py prints a verdict per
    change and the scores next to v25. Test run v26: same settings/games as v25.
+27. [built, user after F57: "setze das Ergebnis um, starte einen vollen Testlauf mit 20 Spielen a 3 Durchlaeufe"]
+   (1) START_YS: helper and menu-stuck click x 500 at y 400-850 then 375-250, 25 grid units apart (hits both
+   buttons); HELP_S 6 -> 12 (the column takes ~10 s). (2) C2 on menus before any lock (view 'menu' = _menu_now()),
+   crop ZOOM_MENU = 0.7, always applied (arm 'menu', no control arm). (3) player prompts: "click the button itself (a
+   box with its label, often below the title), never the title text". Checks: learn.json 'F54 checks' gains 'F57
+   start left at s / ever played', 'F57 C2 menu moves / answered', 'F57 helper and menu-stuck clicks';
+   check_run.py verdict "every attempt starts the game".
+   Run v27 (full, user): train 13 + val[:7] = 20 games x 3 attempts, B 1 min (standing full-run rule), principles
+   off; templates only from train games (phase C gates on val).
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

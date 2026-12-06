@@ -63,6 +63,15 @@ def main(folder):
     c5 = sum(x['C5 planner or plan-check calls'] for x in c)
     out.append(('C5 no planner / plan checks', verdict(c5 == 0), f'{c5} calls'))
 
+    if all('F57 start left at s / ever played' in x for x in c):   # F57 (plan 27): the start
+        played = [x['F57 start left at s / ever played'][1] for x in c]
+        never = [t for t, p in zip(tag, played) if not p]
+        out.append(('F57 every attempt starts the game', verdict(not never),
+                    f'{sum(played)} of {len(played)} attempts played; never: {never or "none"} (v26: rainbow 2/2, petty 1/2 never)'))
+        menu = [x['F57 C2 menu moves / answered'] for x in c]
+        out.append(('F57 C2 on menus', 'info', f'{sum(m for m, _ in menu)} menu moves refined, the screen answered '
+                    f'{sum(a for _, a in menu)}; helper/menu-stuck clicks {sum(x["F57 helper and menu-stuck clicks"] for x in c)}'))
+
     reached, total = sum(s[1] for s in stages), sum(s[2] for s in stages)
     out.append(('Stages (F53/F54 together)', 'info', f'reached {reached} of {total} (v25: 1 of 18), '
                 f'{sum(s[0] for s in stages)} stage checks'))

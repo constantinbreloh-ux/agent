@@ -17,10 +17,10 @@ import time
 from pathlib import Path
 
 PHASE = 'B'
-MINUTES = {'A': 2, 'B': 2, 'C': 2}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
-ATTEMPTS = 2
-GAMES = ['rainbow_dash', 'boing_kat', 'captain_katamov', 'petty_kingdoms']   # test v26: F54 (A1-C5, check_run.py), same games and settings as v25; None = all train
-USE_PRINCIPLES = True   # phase B: qwen.PRINCIPLES on (strategy: end each turn after 1-3 actions); not named PRINCIPLES: one notebook namespace (v17)
+MINUTES = {'A': 2, 'B': 1, 'C': 2}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
+ATTEMPTS = 3
+GAMES = SPLIT['train'] + SPLIT['val'][:7]   # v27 (user): 20 games x 3 attempts; val games give no template (phase C gates on val); None = all train
+USE_PRINCIPLES = False   # phase B: qwen.PRINCIPLES on (strategy: end each turn after 1-3 actions); not named PRINCIPLES: one notebook namespace (v17)
 LONGER = {'far_from_ground_control': 2, 'dodge_that_shit': 2}   # F26: their score caps out within 1 min: x2 the time
 ARMS = ('none', 'templates', 'principles')   # phase C
 ROUNDS = 2                                    # phase C: each game x arm this often, to see the spread
@@ -81,6 +81,11 @@ def f54_checks(agent, mine):
         'B4 stages carried': bool(s['stages carried']),
         'C5 planner or plan-check calls': sum(r[5] == 'planner' or r[1] == 'checker: plan' for r in mine),
         'stage checks / reached / total': (s['stage checks'], s['stages reached'], len(agent.memory['stages'])),
+        # F57: did the start work (Playwright: start clicks hit the title; the helper column missed the buttons)?
+        'F57 start left at s / ever played': (agent.left_start_t, agent.ever_played),
+        'F57 C2 menu moves / answered': (s['C2 menu moves'], s['C2 menu answered']),
+        'F57 helper and menu-stuck clicks': sum(e.startswith(('start helper: click', 'menu screen unchanged'))
+                                                and 'click' in e for _, e in agent.events),
     }
 
 
@@ -197,7 +202,8 @@ else:
                       f'points {attempts[-1]["points"]}', flush=True)
         # a tie goes to the later attempt: attempt 1 has no developer code yet (v16: petty, sopwith got no template)
         best = max(range(ATTEMPTS), key=lambda i: (attempts[i]['raw'] is not None, attempts[i]['raw'] or 0, i))
-        if attempts[best]['code'] or attempts[best]['playbook']:   # a template only from an attempt something played
+        # a template only from an attempt something played, and only from a train game (v27 also learns on 7 val games)
+        if name in SPLIT['train'] and (attempts[best]['code'] or attempts[best]['playbook']):
             spec = extra.load_extra()[name]
             templates.append({'game': name, 'genre': SPLIT['genre'][name], 'description': spec.description,
                               'controls': spec.controls, 'raw': attempts[best]['raw'], 'attempt': best + 1,
