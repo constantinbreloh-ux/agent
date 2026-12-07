@@ -84,6 +84,11 @@ def main(folder):
         out.append(('F57 C2 on menus', 'info', f'{sum(m for m, _ in menu)} menu moves refined, the screen answered '
                     f'{sum(a for _, a in menu)}; helper/menu-stuck clicks {sum(x["F57 helper and menu-stuck clicks"] for x in c)}'))
 
+    if all('F58 ASK rewrites / rejected' in x for x in c):   # F58 (plan 28): ASK questions must be yes/no
+        f58 = [x['F58 ASK rewrites / rejected'] for x in c]
+        out.append(('F58 ASK not yes/no: rewritten, rejected', 'info',
+                    f'{sum(a for a, _ in f58)} sent back to the writer, {sum(b for _, b in f58)} still rejected (v27: 1 of 193 questions)'))
+
     reached, total = sum(s[1] for s in stages), sum(s[2] for s in stages)
     out.append(('Stages (F53/F54 together)', 'info', f'reached {reached} of {total} (v25: 1 of 18), '
                 f'{sum(s[0] for s in stages)} stage checks'))

@@ -86,6 +86,8 @@ def f54_checks(agent, mine):
         'F57 C2 menu moves / answered': (s['C2 menu moves'], s['C2 menu answered']),
         'F57 helper and menu-stuck clicks': sum(e.startswith(('start helper: click', 'menu screen unchanged'))
                                                 and 'click' in e for _, e in agent.events),
+        # F58: ASK questions that are not yes/no go back to the writer once; rejected only if still not yes/no
+        'F58 ASK rewrites / rejected': (s['ask rewrites'], sum('must be yes/no' in e.get('reason', '') for e in agent.library)),
     }
 
 

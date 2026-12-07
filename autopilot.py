@@ -27,6 +27,7 @@ changes, a control check or a replay starts); a player reply from an older count
 on or the agent stayed on for PLAY_S; leaving one ends an attempt. Menus remember the actions that led off
 them and the conductor replays them; a play screen that shows again restarts its best controller.
 """
+import ast
 import bisect
 import io
 import json
@@ -124,6 +125,23 @@ JEFF_S = 10                # an armed action waits this long for its condition, 
 JEFF_ASK_MAX = 3           # yes/no questions a controller may hand Jeff (its ASK dict); Jeff answers them in turn
 JEFF_REQUIRED = True       # every controller must ask Jeff at least one question and read his answers
 JEFF_READ = re.compile(r'^ASK\s*=\s*\{.*?mem\s*(\.get\(|\[)\s*["\']jeff["\']', re.M | re.S)   # ASK line + a read
+# F58: Jeff answers yes or no only. v27 terraform: ASK 'what type of element is falling (water, ...)?' got True/False,
+# the controller compared it with 'water' and waited all attempt. 1 of 193 v27 questions did not start like this.
+YES_NO = re.compile(r'\s*(is|are|am|was|were|does|do|did|can|could|will|would|should|has|have|had|may|might|must|shall)\b',
+                    re.I)
+
+
+def not_yes_no(ask):
+    """The questions of an ASK dict (or of the ASK = {...} line in code) that are not yes/no questions."""
+    if isinstance(ask, str):
+        line = re.search(r'^ASK\s*=\s*(\{.*\})\s*$', ask, re.M)
+        try:
+            ask = ast.literal_eval(line.group(1)) if line else {}
+        except (ValueError, SyntaxError):
+            return []
+    return [str(q) for q in (ask.values() if isinstance(ask, dict) else ()) if not YES_NO.match(str(q))]
+
+
 XY = {'x', 'y', 'x2', 'y2'}
 GRID = 1000                # the model's coordinates: 0-999 over the screen, in actions and controllers alike
 
@@ -1408,6 +1426,9 @@ class Agent:
             if JEFF_REQUIRED and not (entry.get('ask') and JEFF_READ.search(code)):
                 raise ValueError('a controller needs ASK = {...} with 1 to 3 yes/no questions and must read the '
                                  'answers from mem["jeff"]')
+            if JEFF_REQUIRED and entry.get('ask') and not_yes_no(entry['ask']):   # F58: still not yes/no after the writer's one more try
+                raise ValueError(f'ASK questions must be yes/no questions, Jeff answers only yes or no (True/False in '
+                                 f'mem["jeff"]); not yes/no: {not_yes_no(entry["ask"])}')
         except Exception as e:
             entry['status'], entry['reason'] = 'crashed', repr(e)
             raise

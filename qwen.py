@@ -15,7 +15,7 @@ from collections import Counter
 import numpy as np
 from PIL import Image, ImageDraw
 
-from autopilot import C2_CHANGED, GRID, JEFF_READ, NOVEL_PIXEL, TURN_MOVES, Agent as AutoPilot, preview, to_pixels
+from autopilot import C2_CHANGED, GRID, JEFF_READ, not_yes_no, NOVEL_PIXEL, TURN_MOVES, Agent as AutoPilot, preview, to_pixels
 
 SERVER = 'http://localhost:8000/v1/chat/completions'
 
@@ -340,6 +340,13 @@ DEVELOP_THINK_TOKENS = 10500   # run B: 2500 (+1500 code) ran out mid-thought in
 MISSING_ASK = '''
 Your controller below breaks a rule: every controller needs the ASK = {...} line (1 to 3 yes/no questions) and
 must read the answers from mem["jeff"] to decide. Reply with the whole controller again, fixed.'''
+
+NOT_YES_NO = '''
+Your controller below asks Jeff a question he cannot answer: {questions}
+Jeff answers only yes or no; mem["jeff"][name] is True or False, never a word like "water". Split such a question
+into yes/no questions, one per case (e.g. "what element is falling?" -> "is the falling element water?", "is the
+falling element fire?"; at most 3 questions), and decide from those True/False answers. Reply with the whole
+controller again, fixed.'''
 
 ZOOM_LOCATE = '''The image is an enlarged part of a game screen. Find the named thing in it. Reply with its centre as
 x,y on a 0-999 grid over this image (x: left to right, y: top to bottom), e.g. 412,230, or none if it is not in the
@@ -1001,6 +1008,11 @@ class Agent(AutoPilot):
         if code and not JEFF_READ.search(code):
             code = python_block(self.ask(obs, role, event + ' (no Jeff check)', WRITER, text + MISSING_ASK
                                          + f'\n```python\n{code}```', budget, images, lead=lead, think=think)) or code
+        elif code and not_yes_no(code):   # F58: a rewrite, not a discard: the writer splits the question
+            self.stats['ask rewrites'] += 1
+            code = python_block(self.ask(obs, role, event + ' (ASK not yes/no)', WRITER, text + NOT_YES_NO.format(
+                questions='; '.join(not_yes_no(code))) + f'\n```python\n{code}```', budget, images, lead=lead,
+                think=think)) or code
         return code
 
     def develop(self, obs, frames, attempts, measure=''):

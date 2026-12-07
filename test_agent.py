@@ -919,6 +919,11 @@ autopilot.JEFF_REQUIRED = True
 agent = FakeModel([{'controller': MOVE}, {'controller': SENSED}])
 play(agent, 1.6)
 assert any('a controller needs ASK' in e for e in agent.seen) and agent.entry['ask'], (agent.seen, agent.entry)
+# F58: a controller whose ASK is still not yes/no after the writer's retry is refused with that reason (not run)
+agent = FakeModel([{'controller': SENSED.replace('is an enemy straight above the gun?', 'where is the enemy?')}, {'controller': SENSED}])
+play(agent, 1.6)
+assert any('not yes/no' in e and 'where is the enemy?' in e for e in agent.seen), agent.seen
+assert any('must be yes/no' in e['reason'] for e in agent.library) and agent.entry['ask']['lined_up'].startswith('is'), agent.library
 autopilot.JEFF_REQUIRED = False
 print('jeff ok')
 
@@ -1078,6 +1083,16 @@ FakeServer.reply = ('```python\n# skill: aim\nASK = {"near": "is a ship near?"}\
                     'def control(frame, mem): return None if mem.get("jeff") else None\n```')
 agent.write(o, 'aim at ships', agent._view(5.0))
 assert 'breaks a rule' not in FakeServer.body['messages'][1]['content'][-2]['text']   # with ASK: one call
+# F58: an ASK question that is not yes/no goes back to the writer once, with the question and how to split it
+assert qwen.not_yes_no(FakeServer.reply) == [] and qwen.not_yes_no({'a': 'Are tiles aligned?', 'b': 'which tile?'}) == ['which tile?']
+FakeServer.reply = ('```python\n# skill: turn\nASK = {"kind": "what type of element is falling?"}\n'
+                    'def control(frame, mem): return None if mem.get("jeff") else None\n```')
+agent.write(o, 'turn the planet', agent._view(5.0))
+asked = FakeServer.body['messages'][1]['content'][-2]['text']
+assert agent.stats['ask rewrites'] == 1 and 'cannot answer: what type of element is falling?' in asked, asked
+assert 'is the falling element water?' in asked and 'breaks a rule' not in asked, asked
+FakeServer.reply = ('```python\n# skill: aim\nASK = {"near": "is a ship near?"}\n'
+                    'def control(frame, mem): return None if mem.get("jeff") else None\n```')
 assert agent.repair(o, {'id': 2, 'desc': 'aim', 'code': 'x', 'error': 'ValueError()'}, agent._view(5.0)).startswith('# skill: aim')
 assert 'Error: ValueError()' in FakeServer.body['messages'][1]['content'][-2]['text']
 agent.memory['mode'] = 'turn-based'
