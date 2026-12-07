@@ -372,6 +372,23 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   clicking the headline, not a dropped click: our sequence releases where it pressed (qwen.py click -> press step +
   release step at the same x, y). H7 refuted. Also: the helper / menu-stuck column (y 300-800, 100 apart) missed both
   buttons (46 and 34 px tall); C2 (crop 30 %) could not have fixed it either: the button lay outside the crop.
+- F58 Run v27 (gga-learn 27, plan 27; 20 games = train 13 + val[:7], 3 attempts x 1 min, principles off).
+  Start: 58 of 60 attempts played (v26: 3 of 8 attempts never started). rainbow 5000/1400/4300 (v26 0/0, v25 0/0),
+  petty 1/1/1. Never played: super_section#1 (player said 'State: loading' + wait for all 60 s; the 50 helper clicks
+  and the stuck-helper's Space/Enter changed nothing; #2/#3 pressed Space as 'menu' and left at 12.4 s; unsure
+  whether the game really loaded slowly or the player misread a still menu) and terraform#2 (the player alternated
+  'Easy' at y 425 and 'Restart' at y 767 for 60 s, no role ever said 'playing'; #1/#3 started with the same Easy
+  click: likely the game ran and Restart reset it, unsure). Menu left late (> 30 s): hyperspace#3 58.6 s,
+  falling_down#2 43.6 s / #3 55.6 s. C2 on menus: 58 moves refined, screen answered 33; helper clicks 837.
+  Learning across attempts: mean normalized #1 0.54, #2 0.59, #3 0.71; later attempts better in 11 games, worse in 6.
+  Zero: sopwith_back 0/0/0 (menu left at 3 s, no score), glitched_15 low (player prints a Board grid, 5 of its
+  replies cut at 400 tokens with no ACTION line). Checks: A1 0 of 137 notes cut (5 attempts had 'Stages: none',
+  the analyst's own call on survival games: checker fixed to accept it); A2 59 cut player replies, 53 kept their
+  commands, 6 had no ACTION line at all (glitched 5, terraform 1); 4 not-a-command failures are invented verbs
+  ('release MouseLeft', 'keyup' without key, a prose click), not cuts; A3 181 retries, 137 gave an Answer, one band
+  empty (terraform#1 'no'): the Jeff conditions there were 'what type of element is falling', not yes/no questions;
+  B1/B3/C5 ok; B4 36 of 36 carried (checker fixed: attempts whose earlier attempts had no stages are skipped).
+  Stages reached 43 of 171. Not comparable to v26 raw scores (v26 2 min, v27 1 min).
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
@@ -558,7 +575,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    'number'). C5 planner + check_plan deleted; the milestones are the plan ([NEXT] marks the first unreached).
    Checks: learn.json row 'F54 checks' per attempt + log line 'F54 B3 given'; check_run.py prints a verdict per
    change and the scores next to v25. Test run v26: same settings/games as v25.
-27. [built, user after F57: "setze das Ergebnis um, starte einen vollen Testlauf mit 20 Spielen a 3 Durchlaeufe"]
+27. [run v27, F58; user after F57: "setze das Ergebnis um, starte einen vollen Testlauf mit 20 Spielen a 3 Durchlaeufe"]
    (1) START_YS: helper and menu-stuck click x 500 at y 400-850 then 375-250, 25 grid units apart (hits both
    buttons); HELP_S 6 -> 12 (the column takes ~10 s). (2) C2 on menus before any lock (view 'menu' = _menu_now()),
    crop ZOOM_MENU = 0.7, always applied (arm 'menu', no control arm). (3) player prompts: "click the button itself (a
@@ -567,6 +584,12 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    check_run.py verdict "every attempt starts the game".
    Run v27 (full, user): train 13 + val[:7] = 20 games x 3 attempts, B 1 min (standing full-run rule), principles
    off; templates only from train games (phase C gates on val).
+   Result F58: the start works (58/60); templates came only from train games (11).
+28. [proposed after F58, not built] (1) Puzzle board replies: player prompt asks for a short Board line, or 600
+   tokens for board games (glitched/terraform cut without ACTION). (2) Jeff: drop conditions that are not yes/no
+   states ('what type ...'). (3) 'loading' longer than ~10 s with a start key in the note: press that key once.
+   (4) A 'Restart' button on a screen that already shows the board is not a start: check with Playwright on
+   terraform before building. (5) Look at late menu exits (hyperspace, falling_down) and sopwith_back 0.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
