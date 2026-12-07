@@ -1353,6 +1353,14 @@ FakeServer.reply = 'State: playing\nACTION: click 700 505 dig block'
 decision = agent.think(o, 'ready', view)
 assert agent.stats['clicks refined'] + agent.stats['clicks kept'] == before and agent.replies[-1][5] == 'player', agent.replies[-1]
 assert (decision['params']['steps'][0]['x'], decision['params']['steps'][0]['y']) == (44, 23), decision
+# F63: a game-over screen has buttons too: 'State: game_over' with a named click gets the menu crop
+view = agent._view(5.0)
+view.update(slow=False, menu=False)
+replies = ['State: game_over\n' + click, '500,500', 'Yes', 'No']
+server.RequestHandlerClass = Ordered
+decision = agent.think(o, 'ready', view)
+server.RequestHandlerClass = FakeServer
+assert not replies and any('C2 menu: Send army' in e for _, e in agent.events[-2:]), agent.events[-3:]
 # F61: named clicks the player put apart that the lookup puts on one spot keep the player's spots
 agent.pinpoint = lambda obs, x, y, name, zoom=None: (30, 20)
 steps = [{'x': 5, 'y': 5}, {'x': 50, 'y': 40}, {'x': 10, 'y': 40}]
@@ -1740,6 +1748,17 @@ other_agent = FakeModel(lambda a, event: {'tool': 'click', 'params': {'x': 10, '
 play(other_agent, 2.0)
 assert any('changed nothing' in e for e in texts(other_agent)), texts(other_agent)
 autopilot.MENU_STUCK_S = 10
+# F63: under a controller the conductor helps too, once a role said game_over after that controller started
+other_agent = FakeModel(lambda a, event: {'tool': 'wait', 'params': {'duration_ms': 100}})
+other_agent.controller, other_agent.controller_start, other_agent._obs = (lambda *a: None), 0.5, None
+other_agent.memory['states'].append((1.0, 'game_over', 'checker'))
+other_agent._menu_now = lambda: False
+assert other_agent._menu_stuck(0.0, autopilot.Action('click', {'x': 1, 'y': 1}), Image.new('RGB', (100, 80))).tool == 'click'
+other_agent.stuck_menu['inputs'] = 5
+tried = other_agent._menu_stuck(11.0, autopilot.Action('click', {'x': 1, 'y': 1}), Image.new('RGB', (100, 80)))
+assert tried.params == {'key': 'Escape', 'hold_ms': 100}, tried
+other_agent.memory['states'][-1] = (0.2, 'game_over', 'checker')   # said before this controller started: stale
+assert other_agent._menu_stuck(15.0, autopilot.Action('click', {'x': 1, 'y': 1}), Image.new('RGB', (100, 80))).tool == 'click'
 
 # B1: the brief names orange as a danger: the player hears at once when orange things move
 other_agent = FakeModel(lambda a, event: {'tool': 'wait', 'params': {'duration_ms': 100}})

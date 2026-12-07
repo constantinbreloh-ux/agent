@@ -450,6 +450,24 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   the bottom of the line and dies every ~8 s; 2-s frames repeat an 8-s cycle (5, 17, 29, 41), Space pressed 1434x
   restarts at once, so only 2 game overs were counted (6, 11 s) of ~35. The checker kept it because the number rises
   inside each life. (5) 'player cut re-asked' fired once (asteroid).
+- F63 Run v40 (gga-autopilot 40, plan 31 built a-d; same setup as v39: 4 sample games x 1 play x 300 s). Estimated
+  score: asteroid_capitalist 0.09 (520 dollars; v39 0.153), blarglike 0.001 (best reading 2; v39 0), cavebots 0.15
+  (90 survival s; v39 0.455), off_line 0.1 (78; v39 0.058); mean 0.085 (v39 0.167). One play per game: the spread
+  between runs is large, the cavebots drop is the core dying at 94 s this time (still nothing built, as F62 3).
+  (a) display zoom sent 82 / 46 / 157 / 148; blarglike now reads Score 2 (= HUD at floor 2): works.
+  (b) off_line: 33 attempts counted (v39: 3), 25 by the start screen between signals; lives 6-13 s; the checker
+  heard them (KEEP 'dies after about 8 s'), best reading 78 (v39 45). The controller still dies every ~8 s.
+  (c) blarglike: 10 cut thoughts carried: SGLang does return a cut thought in reasoning_content. Still 0.001.
+  (d) not exercised: precaching took 282 s (v39 625 s), Qwen answered before the first game; 0 server-down replies.
+  New loss (all games with a results screen): after a game over the player wrote 'State: game_over' / 'level_end'
+  and clicked the same wrong spot for 20-30 s (cavebots 480,297 'OK button' 30x; asteroid 498,375 'PLAY' 30x, the
+  button is at y ~625). The F61 rule 'only State: menu gets the menu crop' skipped C2 there; the first 'State: menu'
+  reply (cavebots 127.8 s) moved the click 65 px onto PLAY at once. asteroid's 2nd game over (179 s): writer
+  controllers #2-#5 sat on the results screen for 120 s to the end (checker REPLACE 'stuck on the menu' 6x), and
+  _menu_stuck stayed off because a controller ran. Kaggle: 1 h queue; the status call hit 429 for > 2 h after the
+  run ended (1815 s), the output list call still worked.
+  Fixed (F63 fix): qwen think gives the menu crop to State menu, game_over and level_end; _menu_stuck acts under a
+  controller once a role said a non-playing state after that controller started.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
@@ -704,7 +722,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    re-asked / C2 merged kept', 'F61 controller plays again'; learn.json the first; check_run.py an info line.
    Not built: (2) needs an assistant-prefill continuation in SGLang, unverified without a GPU.
 
-31. [built a, b, c, d (user after F62: "Baue Vorschlaege und starte Lauf"); run v40] (a) Read the metric number from a zoomed crop of the note's progress display box (2x), not
+31. [built a, b, c, d (user after F62: "Baue Vorschlaege und starte Lauf"); run v40 -> F63] (a) Read the metric number from a zoomed crop of the note's progress display box (2x), not
    the whole screen (F62 2: 'Score 0' read, HUD 1). Lit: ViCrop, MLLMs Know Where to Look 2502.17422 (training-free
    crops of the region the model attends lift small-detail accuracy). (b) Death loop: the same screen coming back in a
    fixed cycle, or the start screen seen only between frames (Space restarts at once), counts as a game over; the
@@ -723,6 +741,13 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    (d) connection errors (SERVER_DOWN) do not wake the player every 0.2 s: one event, asked again every 2 s, no
    'ready' ask meanwhile; 'answers again after N s' (stats 'server down replies' / 's'). Rows 'F62 ...' in play.py
    and learn.py, check_run info line.
+
+32. [open, after F63] (a) cavebots builds nothing in two runs (F62 3, F63): the player digs 'Unreachable block' cells
+   for minutes; the hint that a click was refused by the game ('can't dig here') should reach the player as a
+   failed move, like 'changed nothing'. (b) off_line: the controller dies every ~8 s although the checker hears it;
+   ask the writer for a controller per life cause (which hazard ended the life) instead of KEEP. (c) Kaggle wait:
+   fall back from the 429 status call to the output list after a long 429 streak; flush the log lines.
+   (d) Re-run v41 with the F63 fix to see whether the results-screen loss (up to 120 s per game) is gone.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

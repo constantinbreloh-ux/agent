@@ -951,8 +951,10 @@ class Agent(AutoPilot):
         targets = decision.pop('targets', None)
         # F61: the reply's own State line decides whether this is a menu (v38 cavebots: the scene guess called the
         # play screen a menu while the player wrote 'State: playing'; the menu crop moved 35 dig clicks onto the core)
+        # F63 (v40): a game-over or results screen has buttons too (asteroid, cavebots: 'State: game_over' and the
+        # same click 4 % off the button for 20-30 s; the first 'State: menu' reply got it refined onto the button)
         said = state_of(reply)
-        on_menu = said == 'menu' if said else bool(view.get('menu'))
+        on_menu = said in ('menu', 'game_over', 'level_end') if said else bool(view.get('menu'))
         if targets and (view.get('slow') or on_menu):   # C2: there is time to place each named click exactly
             menu = on_menu and not view.get('slow')   # F57: menus too, a wider crop, never the control arm
             self.refine(obs, decision['params']['steps'], targets[:ZOOM_CLICKS], menu)

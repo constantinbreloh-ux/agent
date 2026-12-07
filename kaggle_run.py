@@ -65,7 +65,7 @@ def wait(slug=SLUG):
             continue
         status = str(s.status).split('.')[-1]
         if status != last:
-            print(time.strftime('%H:%M:%S'), status, s.failure_message or '')
+            print(time.strftime('%H:%M:%S'), status, s.failure_message or '', flush=True)
             last = status
         if status not in ('QUEUED', 'RUNNING', 'NEW_SCRIPT'):
             return status

@@ -1405,8 +1405,15 @@ class Agent:
         """C1, run 36: in cavebots' credits the player varied its clicks (y 197, 215, 332, 557) for 2 min, all off
         the OK button. Stuck is judged by the screen, as VideoGameBench does: the same menu scene for MENU_STUCK_S
         although inputs went in. Then the conductor tries Escape and the likely start inputs, one every
-        MENU_TRY_S, until the scene changes."""
-        if not self._menu_now() or self.controller:
+        MENU_TRY_S, until the scene changes. F63 (v40 asteroid): four controllers in a row sat on the results
+        screen for 120 s and this stayed off because a controller ran. Now it acts under a controller too, once a
+        role said menu, game_over or level_end after that controller started (an older State line may be stale)."""
+        if self.controller:
+            states = self.memory['states']
+            menu = bool(states) and states[-1][1] != 'playing' and states[-1][0] >= self.controller_start
+        else:
+            menu = self._menu_now()
+        if not menu:
             self.stuck_menu = None
             return action
         s = self.stuck_menu
