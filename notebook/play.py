@@ -6,11 +6,11 @@ from IPython.display import HTML, Image as Frame, display
 from gga.game import Game
 
 GAMES = ['asteroid_capitalist', 'blarglike', 'cavebots', 'off_line']
-PLAY_SECONDS = 600             # per game and round: 10 minutes, as in the competition (user, after F59)
+PLAY_SECONDS = 300             # per game and round: 5 minutes (user, after plan 30: one try each)
 # Test rounds: one factor changed at a time against the defaults (qwen.py's VARIANT), each on every game.
 # Runs 32-33 compared 8 variants, run 34 the two best. Now: the default twice, with objects() and the start-phase
 # fix, to see the spread between two plays of the same agent (and their videos).
-ROUNDS = [('default, play 1', {}), ('default, play 2', {})]
+ROUNDS = [('default', {})]   # one play per game (user, after plan 30)
 
 
 def rss_mb():
