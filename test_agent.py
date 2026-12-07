@@ -593,6 +593,24 @@ agent = Agent()
 for i, color in enumerate([(0, 0, 0)] * 2 + [(200, 200, 200)] * 3 + [(0, 0, 0)] * 3):
     agent.step(obs(float(i), color=color), [])
 assert agent.stats['game over by start screen'] == 1 and len(agent.attempts) == 1, (agent.stats, agent.attempts)
+# plan 31 b: a start screen shown only between the once-a-second signals (Space restarts at once) still ends it
+agent = Agent()
+for t, color in [(0.0, (0, 0, 0)), (1.0, (200, 200, 200)), (2.0, (200, 200, 200)), (2.3, (0, 0, 0)),
+                 (3.0, (200, 200, 200)), (3.3, (200, 200, 200))]:
+    agent.step(obs(t, color=color), [])
+assert agent.stats['start screen between signals'] == 1 and agent.stats['game over by start screen'] == 1, agent.stats
+
+# plan 31 d: while the model server refuses, the player is asked again every SERVER_RETRY_S, with one event
+def refused(agent, event):
+    if agent.last_t < 3.0:
+        raise ConnectionRefusedError(111, 'Connection refused')
+    return {'tool': 'wait', 'params': {'duration_ms': 100}}
+agent = FakeModel(refused)
+play(agent, 7.0)
+down = [e for e in texts(agent) if 'model server does not answer' in e]
+assert len(down) == 1 and not any(e.startswith('your last reply failed') for e in texts(agent)), texts(agent)
+assert 1 <= agent.stats['server down replies'] <= 3, agent.stats['server down replies']   # 0.2 s each before: ~15
+assert any('answers again' in e for e in texts(agent)) and agent.down_since is None, texts(agent)[-5:]
 
 # 8j. The checker's "dead" lets REPLACE through only with a confirmed end state.
 agent = FakeModel([{'controller': MOVE}])
@@ -943,6 +961,15 @@ print('jeff ok')
 import http.server, json, math, threading  # noqa: E401,E402
 import qwen  # noqa: E402
 assert qwen.VARIANT == {'proto': 'line'}   # the submission's default
+# plan 31 a: the progress display, cut from the full-size screen and enlarged; no crop for a box too large
+big = Image.new('RGB', (1600, 1000), (0, 0, 0))
+buf = io.BytesIO(); big.save(buf, 'JPEG')
+crop = Image.open(io.BytesIO(qwen.display_crop(buf.getvalue(), (0, 0, 999, 30))))
+assert crop.width <= qwen.ZOOM_MAX_W and crop.height >= 36, crop.size   # ~39 px high; the 768 px screen shows the bar ~15 px high
+crop = Image.open(io.BytesIO(qwen.display_crop(buf.getvalue(), (100, 100, 200, 130))))
+assert crop.width > 160 * 2 and crop.height > 30 * 2, crop.size   # a small box is enlarged
+assert qwen.display_crop(buf.getvalue(), (0, 0, 999, 600)) is None
+assert 'lives of 8, 9 s' in qwen.lives_text([8.0, 9.0]) and qwen.lives_text([]).startswith('No game over')
 # F62: the note's Metric lines follow that order, so the player reads the metric in force
 note = ('Type: puzzle\nMetric: Battery | direction: survive | prediction: moves use it\n'
         'Metric 2: Floor | direction: higher | prediction: stairs raise it\nWaits: yes')
@@ -1048,6 +1075,7 @@ print('parse ok')
 class FakeServer(http.server.BaseHTTPRequestHandler):
     reply = '{"tool":"click","params":{"x":0,"y":999}}'
     cut = False
+    thought = ''   # plan 31 c: the reasoning_content sent with a cut thought
     ending = None   # F54 A2: a finish_reason to send ('length': cut at max_tokens), or None (no field)
     top = None   # the first token's top logprobs to send when asked for, or None (a server without logprobs)
     def do_POST(self):
@@ -1055,7 +1083,7 @@ class FakeServer(http.server.BaseHTTPRequestHandler):
         cut = FakeServer.cut and FakeServer.body.get('chat_template_kwargs', {}).get('enable_thinking')   # thought until max_tokens
         lp = {'logprobs': {'content': [{'top_logprobs': FakeServer.top}]}} if FakeServer.top and FakeServer.body.get('top_logprobs') else {}
         fin = {'finish_reason': FakeServer.ending} if FakeServer.ending else {}
-        out = json.dumps({'choices': [{'message': {'content': '' if cut else FakeServer.reply}, **lp, **fin}], 'usage': {'completion_tokens': 20, 'prompt_tokens': 700}}).encode()
+        out = json.dumps({'choices': [{'message': {'content': '' if cut else FakeServer.reply, **({'reasoning_content': FakeServer.thought} if cut else {})}, **lp, **fin}], 'usage': {'completion_tokens': 20, 'prompt_tokens': 700}}).encode()
         self.send_response(200), self.end_headers(), self.wfile.write(out)
     def log_message(self, *args): pass
 
@@ -1082,6 +1110,12 @@ agent.entry = {'id': 1, 'readings': []}
 agent._update(decision['updates'], 5.0)
 assert agent.entry['readings'] == [(5.0, 1250.0)] and agent.memory['display_box'] == (0, 900, 999, 999), agent.memory
 agent.entry = None
+# plan 31 a: with a metric and a located display, the player also gets the display enlarged
+agent.memory['metrics'], agent.memory['metric_i'] = [{'metric': 'Score', 'direction': 'higher', 'prediction': ''}], 0
+agent.think(o, 'ready', agent._view(5.0))
+user = FakeServer.body['messages'][1]['content']
+assert [c['type'] for c in user].count('image_url') == 3 and any(c.get('text') == qwen.ZOOM_TEXT for c in user), user
+agent.memory['metrics'], agent.memory['display_box'] = [], None
 
 agent.last_frames.extend([(i, o.image) for i in range(8)])
 FakeServer.reply = 'Lesson: a red shot hit the ship; dodge earlier\nCause: hit by danger'
@@ -1407,11 +1441,24 @@ assert 'World model' not in decision['updates']['log'], decision['updates']['log
 assert FakeServer.body['max_tokens'] == 300 + qwen.WORLD_TOKENS + qwen.SLOW_THINK_TOKENS
 agent._update(decision['updates'], 5.0)
 assert agent.memory['world'].startswith('World model: a 4x4')
-# shorter thinking: the prompt asks for the next move only, in short rounds; 2 thoughts cut in a row end thinking
+# plan 31 c: a cut thought goes into the no-thinking reply; while that reply still gives a command, thinking stays on
 agent.memory['mode'] = 'turn-based'
-FakeServer.cut, agent.cut_thoughts = True, 0
+FakeServer.cut, FakeServer.thought, agent.cut_thoughts = True, 'The stairs are left of me, so I go left.', 0
 for _ in range(qwen.THINK_CUTS):
-    assert agent.think(o, 'ready', agent._view(5.0))['tool'] == 'click'   # the no-thinking reply plays
+    assert agent.think(o, 'ready', agent._view(5.0))['tool'] == 'click'   # the reply with the carried thought plays
+asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
+assert 'The stairs are left of me' in asked and 'cut short by the time limit' in asked, asked
+assert agent.replies[-1][1].endswith('(cut thought carried)') and agent.stats['cut thoughts carried'] >= 2
+assert agent.cut_thoughts == 0, agent.cut_thoughts
+# shorter thinking: 2 thoughts cut in a row whose replies give no command end thinking
+FakeServer.thought, played = '', FakeServer.reply
+FakeServer.reply = 'Progress: 1\nState: playing'   # no command
+for _ in range(qwen.THINK_CUTS):
+    try:
+        agent.think(o, 'ready', agent._view(5.0))
+    except Exception:
+        pass
+FakeServer.reply = played
 assert agent.cut_thoughts == qwen.THINK_CUTS, agent.cut_thoughts
 assert any('no more thinking this game' in e for e in texts(agent)), texts(agent)[-3:]
 agent.think(o, 'ready', agent._view(5.0))

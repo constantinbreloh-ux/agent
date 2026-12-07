@@ -97,6 +97,11 @@ def main(folder):
         out.append(('F61 cut replies re-asked, merged C2 clicks kept', 'info',
                     f'{sum(a for a, _ in f61)} re-asked (v38 blarglike: 207 lost), {sum(b for _, b in f61)} clicks kept '
                     f'(v38 cavebots: 35 moved onto one spot)'))
+    if all('F62 display zoom sent / cut thoughts carried' in x for x in c):   # F62 (plan 31)
+        f62 = [x['F62 display zoom sent / cut thoughts carried'] for x in c]
+        out.append(('F62 display zoomed, cut thoughts carried', 'info',
+                    f'{sum(a for a, _ in f62)} zoomed displays sent (v39 blarglike: Score 1 read as 0), '
+                    f'{sum(b for _, b in f62)} cut thoughts carried (v39 blarglike: thinking off after 2 cuts)'))
 
     reached, total = sum(s[1] for s in stages), sum(s[2] for s in stages)
     out.append(('Stages (F53/F54 together)', 'info', f'reached {reached} of {total} (v25: 1 of 18), '

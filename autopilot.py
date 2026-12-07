@@ -84,6 +84,8 @@ MODE_MIN = 5               # idle seconds needed before the mode is named at all
 MODE_STILL = 0.2           # turn-based if the screen changed in fewer than this share of idle seconds
 TURN_MOVES = 3             # in a game that waits for input, at most this many moves per sequence: a wrong
                            # move there is often for good, so look again after a few (v16 glitched: 8 blind clicks)
+SERVER_DOWN = re.compile(r'Connection ?refused|ConnectionRefusedError|RemoteDisconnected|Connection reset', re.I)
+SERVER_RETRY_S = 2.0       # plan 31 d: while the model server does not answer, the player is asked again this often
 START_MATCH = 0.03         # the start screen shows again if fewer than this share of preview pixels differ
 START_LEFT = 0.10          # ... once the screen had differed from it by more than this share, so a menu that is a
                            # small overlay on the play field does not read as game over during play
@@ -740,6 +742,7 @@ class Agent:
         self.still_small, self.still_t, self.unstick_t, self.unstick_pending = None, 0.0, -UNSTICK_EVERY_S, False   # E
         self.start_actions, self.start_exit = [], []   # actions taken on the first screen / the ones that left it
         self.verify_fails = 0
+        self.down_since = self.retry_t = None   # plan 31 d: when the model server stopped answering; next ask
         self.memory['numbers'] = []                    # (game time, number) read for the current metric, by anyone
         self.last_input_t, self.program_left = -1.0, 0.0
         self.armed = None                     # {when, action, until, epoch, jeff: future}: an action Jeff watches for
@@ -772,7 +775,11 @@ class Agent:
                 'stages': [dict(s) for s in m['stages']],
                 'board': m['board'], 'clicks': list(m['clicks']), 'world': m['world'],
                 'slow': self.slow(), 'menu': self._menu_now(), 'said menu': self._said_menu(), 'playbook': self.playbook, 'template': self.template,
-                'principles': self.principles, **extra}
+                'principles': self.principles,
+                'display box': m.get('display_box'),   # plan 31 a
+                'lives': [round(length, 1) for at, length in zip(self.over_times, self.attempts)   # plan 31 b
+                          if e and at >= e.get('made', 0.0)],
+                **extra}
 
     def library_text(self, t):
         lines = []
@@ -822,6 +829,13 @@ class Agent:
         self._dangers(t)
         self._check_scene(t, np.asarray(image), image)
         self._signals(t, image, obs.image)
+        if self.signal_t != t and self.left_start and not self.over_seen and self.start_small is not None:
+            # plan 31 b (F62 off_line: Space restarted at once, the start screen showed between the 1 s signals and
+            # only 2 of ~35 deaths were counted): every step looks for the start screen, not only once a second
+            small = preview(image)
+            if (np.abs(small - self.start_small) > NOVEL_PIXEL).mean() < START_MATCH:
+                self.stats['start screen between signals'] += 1
+                self._start_screen(t, small)
         if self.controller and obs.last_action.get('ok') is False:   # the game refused its last action
             error = obs.last_action.get('error')
             self._stop(t, 'refused', error, wake=f"the game refused the controller's action: {error}")
@@ -847,7 +861,18 @@ class Agent:
                 else:
                     action = self._apply(decision, t, image)
             except Exception as e:   # bad model reply: tell the player on its next call
-                self._wake(t, f'your last reply failed: {e!r}')
+                if SERVER_DOWN.search(repr(e)):
+                    self._server_down(t, e)
+                else:
+                    self._wake(t, f'your last reply failed: {e!r}')
+            else:
+                if self.down_since is not None:
+                    self.stats['server down s'] += round(t - self.down_since, 1)
+                    self.events.append((t, f'the model server answers again after {t - self.down_since:.0f} s'))
+                    self.down_since = None
+        if self.retry_t is not None and t >= self.retry_t and self.future is None:
+            self.retry_t = None
+            self._wake(t, 'the model server did not answer: asking again')
         self._collect(obs, t)
         if action is None and not self.left_start and t < self.help_until and not self.controller and not self.queue:
             action = self._help_start(t, obs, image)
@@ -880,9 +905,10 @@ class Agent:
         restarting = self.restart_pending and t - self.restart_t < RESTART_WAIT_S
         busy = (self.controller or self.probes or self.queue or obs.program_left_s > PREFETCH_S or restarting
                 or self.armed)
-        if not busy and self.future is None and not self.wake:
+        waiting = self.retry_t is not None   # plan 31 d: the model server is down; the next ask is at retry_t
+        if not busy and self.future is None and not self.wake and not waiting:
             self._wake(t, 'ready')   # nothing is playing: ask the player for the next move
-        if self.wake and self.future is None:
+        if self.wake and self.future is None and not waiting:
             self.future = self.pool.submit(self.think, obs, self.wake, self._view(t))
             self.future_epoch, self.future_screen, self.future_t, self.wake = self.epoch, self._screen(), t, None
         self._schedule(obs, t)
@@ -1479,7 +1505,7 @@ class Agent:
         entry = {'id': len(self.library) + 1, 'scene': self.scene_id if scene is None else scene, 'code': code,
                  'parent': parent, 'goal': goal,
                  'desc': first.lstrip('#').replace('skill:', '').strip() if first.startswith('#') else first[:60],
-                 'runtime': 0.0, 'readings': [], 'status': 'new', 'reason': ''}
+                 'runtime': 0.0, 'readings': [], 'status': 'new', 'reason': '', 'made': t}
         self.library.append(entry)
         namespace = {'np': np, 'objects': objects, 'ahead': ahead, 'threats': threats, 'best_move': best_move}
         try:
@@ -1958,6 +1984,16 @@ class Agent:
         """The best number read for the metric in force (lowest if lower is better), or None."""
         values = [v for _, v in self.memory['numbers']]
         return (min if self.sign() < 0 else max)(values) if values else None
+
+    def _server_down(self, t, error):
+        """plan 31 d (F60 2, F62 1: Qwen not up for the first 48 / 83 s of the first game, 218 / 390 failed replies,
+        one each 0.2 s): ask again once per SERVER_RETRY_S, one event per outage; the start helper, the self test
+        and a playing controller go on meanwhile."""
+        self.stats['server down replies'] += 1
+        if self.down_since is None:
+            self.down_since = t
+            self.events.append((t, f'the model server does not answer ({error!r}): asking again every {SERVER_RETRY_S} s'))
+        self.retry_t = t + SERVER_RETRY_S
 
     def _end_attempt(self, t, why, source):
         if self.over_seen:                # one game over, however many signals report it, until play resumes

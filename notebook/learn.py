@@ -89,6 +89,8 @@ def f54_checks(agent, mine):
         # F58: ASK questions that are not yes/no go back to the writer once; rejected only if still not yes/no
         'F58 reset clicks refused / let through': (s['reset clicks refused'], s['reset clicks let through']),
         'F61 player cut re-asked / C2 merged kept': (s['player cut re-asked'], s['C2 merged kept']),
+        'F62 display zoom sent / cut thoughts carried': (s['display zoom sent'], s['cut thoughts carried']),
+        'F62 start screen between signals / server down replies': (s['start screen between signals'], s['server down replies']),
         'F58 ASK rewrites / rejected': (s['ask rewrites'], sum('must be yes/no' in e.get('reason', '') for e in agent.library)),
     }
 

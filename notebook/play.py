@@ -114,6 +114,10 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 'F58 reset clicks refused / let through': (agent.stats['reset clicks refused'], agent.stats['reset clicks let through']),
                 'F61 player cut re-asked / C2 merged kept': (agent.stats['player cut re-asked'], agent.stats['C2 merged kept']),
                 'F61 controller plays again': sum('plays again' in e for _, e in agent.events),
+                # plan 31 (F62): zoomed display, carried cut thoughts, start screen between signals, server outage
+                'F62 display zoom sent / cut thoughts carried': (agent.stats['display zoom sent'], agent.stats['cut thoughts carried']),
+                'F62 start screen between signals': agent.stats['start screen between signals'],
+                'F62 server down replies / s': (agent.stats['server down replies'], agent.stats['server down s']),
                 'F57 C2 menu moves / answered': (agent.stats['C2 menu moves'], agent.stats['C2 menu answered']),
                 'ever played': agent.ever_played,
                 'jeff sensor calls': agent.stats['jeff sensor calls'], 'metric': specs[name]['scoring']['metric'], 'score': score,

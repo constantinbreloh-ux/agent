@@ -83,7 +83,7 @@ def player_prompt(v=None, slow=False):
 {COMMANDS if line else TOOLS}
 
 Your reply is these lines and nothing else: no explanation, no reasoning, no text before or after them.
-Progress: <just the number of the current metric (below) on this screen, e.g. 120; or unknown>
+Progress: <just the number of the current metric (below) on this screen, e.g. 120 (read it on the enlarged progress display when one is shown); or unknown>
 {STATE_LINE}
 Note: <only if a line of the game note is wrong: the corrected line, e.g. "Progress display: 0,930,999,999">
 {action}
@@ -99,7 +99,7 @@ running while you think: answer quickly and keep the game moving.
 {COMMANDS if line else TOOLS}
 
 Your reply is these lines and nothing else: no explanation, no reasoning, no text before or after them.
-Progress: <just the number of the current metric (below) on this screen, e.g. 120; or unknown>
+Progress: <just the number of the current metric (below) on this screen, e.g. 120 (read it on the enlarged progress display when one is shown); or unknown>
 {STATE_LINE}
 Note: <only if a line of the game note is wrong: the corrected line, e.g. "Progress display: 0,930,999,999">
 Then exactly one of:
@@ -180,7 +180,7 @@ change nothing else: keep control(frame, mem) as it is. Reply with the whole fix
 
 CHECKER = '''You check a controller that plays a real-time browser game. The images show the last seconds, oldest
 first; the last image is now. Reply in exactly five lines:
-Progress: <the current metric's number on the last image, or unknown>
+Progress: <the current metric's number on the last image (read it on the enlarged progress display when one is shown), or unknown>
 ''' + STATE_LINE.replace('this screen', 'the last image') + '''
 Dead: yes or no (the player visibly died or lost a life on these images; a round that simply ended is no)
 Verdict: KEEP or REPLACE
@@ -322,6 +322,10 @@ SLOW = ('This game waits for your input: there is time to think, but keep it sho
 # v7: 1500 cut 22 of 60 thoughts; v16 at 2200: glitched cut 18 of 43, losing 138 of its 240 s: a cut thought costs
 # its whole time and is thrown away, so cap it low and let the no-thinking reply come sooner (~7 s at most)
 SLOW_THINK_TOKENS = 1200
+# plan 31 c: the end of a cut thought (its last part holds the newest conclusions) goes into the no-thinking reply
+THOUGHT_KEPT = 3000   # characters, ~750 tokens
+CUT_THOUGHT = ("Your thinking about this move so far (cut short by the time limit):\n{thought}\n"
+               "Considering the limited time, give your reply now based on this thinking.\n")
 THINK_CUTS = 2   # v19: glitched cut 13 of 17 thoughts (125 s lost): after this many cut in a row, the game plays without
                  # thinking (a cut thought costs ~10 s and is thrown away)
 # lmgame-Bench (arXiv 2505.15146): the board as text helped grid puzzles most; here the player reads it itself
@@ -615,6 +619,45 @@ def display_box(text):
     return (x0, y0, x1, y1) if x0 < x1 and y0 < y1 else None
 
 
+# plan 31 a (F62: blarglike's 'Score: 1' in a 30 px top bar read as 0 on the 768 px screen the model gets): the
+# progress display the note located, cut from the full-size screen and enlarged, sent as one more image.
+# Lit: ViCrop, MLLMs Know Where to Look (2502.17422): a crop of the right region lifts small-detail reading.
+ZOOM_TEXT = 'The progress display, cut from this screen and enlarged: read numbers there:'
+ZOOM_MAX_SHARE = 0.25     # a box larger than this share of the screen is no display: not sent
+ZOOM_SCALE = 3            # enlarged at most this much, and to at most ZOOM_MAX_W x ZOOM_MAX_H pixels
+ZOOM_MAX_W, ZOOM_MAX_H = 1536, 240
+ZOOM_PAD = 0.01           # the located box is approximate: this share of the screen added on each side
+
+
+def display_crop(jpeg, box):
+    """The progress display box (0-999 grid x0, y0, x1, y1) cut from the full-size screen and enlarged, as JPEG
+    bytes; None for a box too large to be a display or too small to cut."""
+    frame = Image.open(io.BytesIO(jpeg)).convert('RGB')
+    w, h = frame.size
+    x0, y0, x1, y1 = box
+    if (x1 - x0) * (y1 - y0) > ZOOM_MAX_SHARE * GRID * GRID:
+        return None
+    left, top = max(0, round((x0 / GRID - ZOOM_PAD) * w)), max(0, round((y0 / GRID - ZOOM_PAD) * h))
+    right, bottom = min(w, round(((x1 + 1) / GRID + ZOOM_PAD) * w)), min(h, round(((y1 + 1) / GRID + ZOOM_PAD) * h))
+    if right - left < 4 or bottom - top < 4:
+        return None
+    crop = frame.crop((left, top, right, bottom))
+    scale = min(ZOOM_SCALE, ZOOM_MAX_W / crop.width, ZOOM_MAX_H / crop.height)
+    crop = crop.resize((max(1, round(crop.width * scale)), max(1, round(crop.height * scale))), Image.LANCZOS)
+    out = io.BytesIO()
+    crop.save(out, 'JPEG', quality=95)
+    return out.getvalue()
+
+
+def lives_text(lives):
+    """plan 31 b (F62 off_line: the player died every ~8 s while the number rose inside each life, so the checker kept
+    the controller 4 times): the game overs while this controller played, for the checker."""
+    if not lives:
+        return 'No game over while it played.\n'
+    return (f"Game overs while it played: {len(lives)}, lives of {', '.join(f'{s:.0f}' for s in lives[-6:])} s. "
+            'A controller whose lives stay short fails at survival, even if the number rises inside each life.\n')
+
+
 def first_number(text):
     found = re.search(r'-?\d[\d,]*\.?\d*', text or '')
     return float(found.group(0).replace(',', '')) if found else None
@@ -719,6 +762,9 @@ def yes_probability(top):
     return p['yes'] / (p['yes'] + p['no']) if p['yes'] + p['no'] else None
 
 
+THOUGHT = threading.local()   # .text: this thread's last thinking (reasoning_content), '' without thinking
+
+
 def chat(messages, max_tokens, priority=0, think=False, top=0):
     """One reply from the SGLang server: (text, tokens generated, prompt tokens, how it ended). The end is the
     finish reason ('stop', or 'length' at max_tokens) and, with thinking, the length of the thinking in characters,
@@ -735,8 +781,9 @@ def chat(messages, max_tokens, priority=0, think=False, top=0):
         out = json.load(response)
     choice = out['choices'][0]
     end = choice.get('finish_reason') or '?'
+    THOUGHT.text = choice['message'].get('reasoning_content') or '' if think else ''   # plan 31 c: a cut thought is kept
     if think:
-        end += f", thought {len(choice['message'].get('reasoning_content') or '')} chars"
+        end += f", thought {len(THOUGHT.text)} chars"
     first = ((choice.get('logprobs') or {}).get('content') or [{}])[0].get('top_logprobs')
     return choice['message']['content'] or '', out['usage']['completion_tokens'], out['usage'].get('prompt_tokens'), end, first
 
@@ -751,7 +798,7 @@ class Agent(AutoPilot):
         super()._reset()
         self.jeff_samples, self.jeff_seen = {}, Counter()   # Jeff check: p band -> kept (t, image, brief, condition, p)
 
-    def ask(self, obs, role, event, system, text, max_tokens, images=(), lead='', think=False, yes=False):
+    def ask(self, obs, role, event, system, text, max_tokens, images=(), lead='', think=False, yes=False, zoom=None):
         """lead: text that changes seldom (brief, note, checks, lessons); text: this call's question; images: older
         screens, oldest first. The current screen goes both first and last, so the model reads everything with it in
         view and answers right after seeing it again. Cost: its image tokens twice, and the prefix cache ends at the
@@ -765,7 +812,13 @@ class Agent(AutoPilot):
             pictures.append({'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,'
                                                                        + base64.b64encode(out.getvalue()).decode()}})
         *older, now = pictures
-        content = [now, *([{'type': 'text', 'text': lead}] if lead else []), *older, {'type': 'text', 'text': text}, now]
+        enlarged = display_crop(obs.image, zoom) if zoom else None   # plan 31 a
+        if enlarged:
+            self.stats['display zoom sent'] += 1
+        content = [now, *([{'type': 'text', 'text': lead}] if lead else []), *older,
+                   *([{'type': 'text', 'text': ZOOM_TEXT}, {'type': 'image_url', 'image_url': {
+                       'url': 'data:image/jpeg;base64,' + base64.b64encode(enlarged).decode()}}] if enlarged else []),
+                   {'type': 'text', 'text': text}, now]
         with Agent.lock:
             Agent.in_flight += 1
             together = Agent.in_flight
@@ -833,6 +886,7 @@ class Agent(AutoPilot):
 
     def think(self, obs, event, view):
         playing = view['playing']
+        box = view.get('display box') if view.get('metric') else None   # plan 31 a: the display, enlarged
         text = (f"Time left: {obs.info['remaining_s']:.0f} s.\n"
                 f"What just happened: {event}.\n"
                 f"Result of the last action: {obs.last_action}\n"
@@ -855,28 +909,37 @@ class Agent(AutoPilot):
         if view.get('slow'):   # D1: petty_kingdoms, glitched_15 never thought and spammed one click 30 times
             text += SLOW + WORLD
             out = 300 + WORLD_TOKENS
-            reply = '' if self.cut_thoughts >= THINK_CUTS else self.ask(
+            thinking = self.cut_thoughts < THINK_CUTS
+            THOUGHT.text = ''
+            reply = '' if not thinking else self.ask(
                 obs, 'player', event, player_prompt(slow=True), text + 'Your reply:', out + SLOW_THINK_TOKENS, (),
-                lead=self.context(obs, view), think=True)
-            if self.cut_thoughts < THINK_CUTS:
-                self.cut_thoughts = 0 if reply.strip() else self.cut_thoughts + 1
-                if self.cut_thoughts == THINK_CUTS:
-                    self.events.append((obs.elapsed_s, f'{THINK_CUTS} thoughts in a row cut at max_tokens: no more thinking this game'))
+                lead=self.context(obs, view), think=True, zoom=box)
+            thought = getattr(THOUGHT, 'text', '') if thinking and not reply.strip() else ''
             if not reply.strip():   # thought until max_tokens: play without thinking rather than not at all
                 # F60: v38 blarglike, 205 of 207 failed replies were these, the board written without thinking ran
                 # away ('_ _ _' rows until max_tokens, no ACTION line): no board here
-                reply = self.ask(obs, 'player', event + ' (no thinking)', player_prompt(slow=True),
-                                 text.replace(BOARD, '') + 'Your reply:', out, (), lead=self.context(obs, view))
+                # plan 31 c (F62: blarglike still cut 2 thoughts, then no thinking for 200 s and 92 moves into walls):
+                # the cut thought goes into this reply, with the Qwen3 budget stop (2505.09388 sec. 4.3), not lost
+                carried = (CUT_THOUGHT.format(thought=thought[-THOUGHT_KEPT:]) if thought.strip() else '')
+                if carried:
+                    self.stats['cut thoughts carried'] += 1
+                reply = self.ask(obs, 'player', event + (' (cut thought carried)' if carried else ' (no thinking)'),
+                                 player_prompt(slow=True), text.replace(BOARD, '') + carried + 'Your reply:', out, (),
+                                 lead=self.context(obs, view), zoom=box)
+            if thinking:   # a cut counts only if not even the carried thought gave a command
+                self.cut_thoughts = 0 if has_action(reply, obs) else self.cut_thoughts + 1
+                if self.cut_thoughts == THINK_CUTS:
+                    self.events.append((obs.elapsed_s, f'{THINK_CUTS} thoughts in a row gave no command: no more thinking this game'))
         else:
             reply = self.ask(obs, 'player', event, player_prompt(), text + 'Your reply:', 300, (),
-                             lead=self.context(obs, view))
+                             lead=self.context(obs, view), zoom=box)
         if getattr(self.local, 'end', '').startswith('length') and not has_action(reply, obs):
             # F60: cut at max_tokens before any command (a runaway board or list): one short re-ask at once, without
             # the board and the world model, instead of a lost turn (~2 s each in v38)
             self.stats['player cut re-asked'] += 1
             short = text.replace(BOARD, '').replace(WORLD, '')
             reply = self.ask(obs, 'player', event + ' (cut, asked again)', player_prompt(slow=bool(view.get('slow'))),
-                             short + RE_ASK + 'Your reply:', 300, (), lead=self.context(obs, view))
+                             short + RE_ASK + 'Your reply:', 300, (), lead=self.context(obs, view), zoom=box)
         if getattr(self.local, 'end', '').startswith('length'):   # F54 A2: cut at max_tokens: last command unfinished
             reply, dropped = trim_cut(reply)
             self.stats['player cut'] += 1
@@ -1101,9 +1164,11 @@ class Agent(AutoPilot):
         read = ', '.join(f'{v:g}' for _, v in playing['readings'][-5:]) or 'none yet'
         text = (f"Controller #{playing['id']} ({playing['desc']}) has played for {playing['seconds']:.0f} s. "
                 f"Numbers read so far: {read}. Measured on screen: {view['signals']}\n"
-                f"```python\n{playing['code']}```")
+                + lives_text(view.get('lives') or [])
+                + f"```python\n{playing['code']}```")
         reply = self.ask(obs, 'checker', f"#{playing['id']}", CHECKER, text, 120, view['frames'][-6:-1],
-                         lead=self.context(obs, view))
+                         lead=self.context(obs, view),
+                         zoom=view.get('display box') if view.get('metric') else None)   # plan 31 a
         verdict = re.search(r'Verdict:\s*(KEEP|REPLACE)', reply)
         reason = re.search(r'^\s*Reason:\s*(.+)$', reply, re.M)
         progress = re.search(r'^\s*Progress:\s*(.+)$', reply, re.M)

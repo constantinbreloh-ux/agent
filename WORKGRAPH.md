@@ -704,7 +704,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    re-asked / C2 merged kept', 'F61 controller plays again'; learn.json the first; check_run.py an info line.
    Not built: (2) needs an assistant-prefill continuation in SGLang, unverified without a GPU.
 
-31. [proposed after F62] (a) Read the metric number from a zoomed crop of the note's progress display box (2x), not
+31. [built a, b, c, d (user after F62: "Baue Vorschlaege und starte Lauf"); run v40] (a) Read the metric number from a zoomed crop of the note's progress display box (2x), not
    the whole screen (F62 2: 'Score 0' read, HUD 1). Lit: ViCrop, MLLMs Know Where to Look 2502.17422 (training-free
    crops of the region the model attends lift small-detail accuracy). (b) Death loop: the same screen coming back in a
    fixed cycle, or the start screen seen only between frames (Space restarts at once), counts as a game over; the
@@ -712,6 +712,17 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    still the turn-based blocker (F62 2): needs a GPU check of an assistant-prefill continuation in SGLang. (d) First
    game without Qwen (F60 2, F62 1, 83 s): whether the competition box loads that slowly: unsicher; option: the first
    game's start helper keeps working without the model (no reply-failure loop) until the server answers.
+   Built (general): (a) qwen.display_crop: the note's progress display box cut from the full-size screen (1 % pad,
+   at most 3x, <= 1536 x 240 px; none for a box > 25 % of the screen), sent with ZOOM_TEXT to the player and checker
+   when a metric is in force; Progress lines say to read it there (stats 'display zoom sent'). (b) every step looks
+   for the start screen between the 1 s signals (stats 'start screen between signals'); the checker gets the game
+   overs since the controller was made, with life lengths (lives_text). (c) chat keeps reasoning_content
+   (THOUGHT.text); a cut thought's last 3000 chars go into the no-thinking reply with the Qwen3 budget stop
+   sentence (CUT_THOUGHT; stats 'cut thoughts carried'); a cut counts toward THINK_CUTS only if that reply has no
+   command. Whether SGLang returns a cut thought in reasoning_content (not content): unsicher; if not, the old path.
+   (d) connection errors (SERVER_DOWN) do not wake the player every 0.2 s: one event, asked again every 2 s, no
+   'ready' ask meanwhile; 'answers again after N s' (stats 'server down replies' / 's'). Rows 'F62 ...' in play.py
+   and learn.py, check_run info line.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
