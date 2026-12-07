@@ -615,6 +615,12 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    game over it always goes. learn.json 'F58 reset clicks refused / let through'. Unsure: the refusal fires on
    'Back' of a level-select screen once (one wasted move). (5) late menu exits (hyperspace, falling_down), sopwith 0.
 
+29. [ready, push needs the user's yes] Competition test run (user after F59: "spiele zwei Versionen der vier
+   vorgegebenen Kaggle-Spiele", then: each game twice, 10 min): gga-autopilot (play.py), GAMES asteroid_capitalist,
+   blarglike, cavebots, off_line; ROUNDS default x2; PLAY_SECONDS 600 (was 120). Rows gain 'F58 ASK rewrites /
+   refused not yes/no', 'F58 reset clicks refused / let through', 'F57 C2 menu moves / answered', 'ever played'.
+   First run with plan 28 (1a, 2, 4) in it and the first at the competition's 10 min.
+
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
 - Committed ea72532: T1-T5.

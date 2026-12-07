@@ -6,7 +6,7 @@ from IPython.display import HTML, Image as Frame, display
 from gga.game import Game
 
 GAMES = ['asteroid_capitalist', 'blarglike', 'cavebots', 'off_line']
-PLAY_SECONDS = 120             # per game and round; in the competition a game runs for 10 minutes
+PLAY_SECONDS = 600             # per game and round: 10 minutes, as in the competition (user, after F59)
 # Test rounds: one factor changed at a time against the defaults (qwen.py's VARIANT), each on every game.
 # Runs 32-33 compared 8 variants, run 34 the two best. Now: the default twice, with objects() and the start-phase
 # fix, to see the spread between two plays of the same agent (and their videos).
@@ -107,6 +107,13 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 'notebook RSS MB (now, peak)': rss_mb(),
                 'reply failures': sum(e.startswith('your last reply failed') for _, e in agent.events),
                 'controllers refused (no Jeff check)': sum('a controller needs ASK' in e for _, e in agent.events),
+                # F58/F59 (plan 28): checks for this run
+                'F58 board asked on a said menu': 'never (1a, in code)',
+                'F58 ASK rewrites / refused not yes/no': (agent.stats['ask rewrites'],
+                                                         sum('must be yes/no' in e.get('reason', '') for e in agent.library)),
+                'F58 reset clicks refused / let through': (agent.stats['reset clicks refused'], agent.stats['reset clicks let through']),
+                'F57 C2 menu moves / answered': (agent.stats['C2 menu moves'], agent.stats['C2 menu answered']),
+                'ever played': agent.ever_played,
                 'jeff sensor calls': agent.stats['jeff sensor calls'], 'metric': specs[name]['scoring']['metric'], 'score': score,
                     'best reading': best, 'longest attempt s': round(longest), 'estimated score': estimate,
                     'skip share': round(tools_used['skip'] / max(turns, 1), 2), 'refused': len(refused), 'refusals': refused[:3],
