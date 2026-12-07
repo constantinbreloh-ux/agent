@@ -413,6 +413,21 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   (4) cavebots: largest spread (87 vs 21 s). No building ever (stages 0 of 4, writer 0 calls); play 1 wandered menus
   (Credits, difficulty); restart -> playing up to 50-63 s; keys q/w/e/r only in play 2.
   (5) Plan 28 counters all 0 (ASK rewrites, reset clicks refused / let through): not triggered, so not tested here.
+- F61 Videos of v38 (8 x 10 min, frames by ffmpeg). (1) blarglike: the HUD reads 'Battery: 27 / 50 | Nutrients: 1 |
+  Floor: 2 | Score: 2 | High Score: 0'; the note's Metric was Battery (games.json says score / maximize), so 'best
+  reading 50' is the full battery and the estimates 0.341 / 0.372 are wrong: the real score was 2 in both plays
+  (floor 2 x 1 nutrient). The player sat near 'You've reached an exit!' at battery 2-5 for minutes while replies ran
+  away. (2) cavebots: a dig game (left click 'Order: dig here' next to the tunnel, hints on hover, 'Unreachable
+  block', 'Error: can't dig here'). The player clicked columns of blocks far above the tunnel; C2 ran its MENU arm on
+  the play screen and moved 35 named dig clicks 176-346 px, nearly all onto one spot by the core (770,475) -> 'can't
+  dig here'. On real menus the same arm fixed the player's y (OK 266 -> 586 px, PLAY 143 -> 334): the player's y on
+  this 1600x900 game was ~0.43x too small, cause unsicher. Defeat screen: 'Bots created 0, Tiles excavated 0'. The
+  SETTINGS screen is titled 'Credits' (game quirk); by 8 min difficulty stood at 'hard' (who changed it: unsicher).
+  (3) off_line: the player starts at the bottom of the green line and holds ArrowUp into the orange squares (1913 /
+  986 presses), dies in ~10 s (score ~6/s; best 86 reached in both plays, play 2 started at highscore 0). The writer's
+  controller filtered hazards by kind 'static' (the squares move), dodged sideways off the line, and stopped at every
+  death ('the start screen shows again'), so it ran 1-3 % of the time. (4) asteroid_capitalist: plays normally
+  (formations, dollars up to 1630); 3 of 5 controllers crashed (None subscript, UnboundLocalError).
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
@@ -638,11 +653,22 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    refused not yes/no', 'F58 reset clicks refused / let through', 'F57 C2 menu moves / answered', 'ever played'.
    First run with plan 28 (1a, 2, 4) in it and the first at the competition's 10 min.
 
-30. [proposed after F60, needs the user's choice] (1) Board runaway: no BOARD text in a no-thinking reply (205 of
-   207 runaways were no-thinking), and a reply cut at max_tokens with a 'Board:' and no ACTION line is asked once
-   more at once without BOARD (one call, ~1-2 s, instead of a lost turn). (2) 1b cut thoughts in turn-based games:
-   SLOW_THINK_TOKENS 1200 -> ask for the ACTION line within the thought budget (unchanged idea, open). (3) cavebots:
-   look at the video first (why no building, which clicks the build menu needs) before any change.
+30. [proposed after F60/F61, needs the user's choice] (1) Board runaway (F60 1, 207 failures, ~470 s): no BOARD in a
+   no-thinking reply; BOARD asks for an object list ("P at row 4 col 6; S at row 1 col 11") or at most 12 rows, not
+   full '_' rows; a reply cut at max_tokens with 'Board:' and no ACTION is asked once more at once without BOARD.
+   Lit: greedy loops (Holtzman 1904.09751; 2512.12895); DRY (2608.22761) halves loops, but its newline breakers miss
+   row-by-row loops and its in-line penalty would hit legit '_ _' rows; whether SGLang has DRY: unsicher.
+   (2) Cut thoughts (1b): instead of throwing a cut thought away and turning thinking off, continue it with the
+   Qwen3 budget stop ("Considering the limited time by the user, I have to give the solution based on the thinking
+   directly now.</think>", Qwen3 report 2505.09388 sec. 4.3). Needs an assistant-prefill continuation in SGLang:
+   unverified. (3) Metric from the HUD label that matches games.json (F61 1). (4) C2 on play screens (F61 2): the
+   0.7 menu crop only where a role said 'menu' ('said menu', as 1a); a snap is kept only if it moves the click less
+   than ~1/8 screen or several clicks of one reply do not land on one spot (Lit: GroundCascade 2611.13177 / "zoom in,
+   click out" 2512.05941: zoom can spoil a right click; context-detail displacement flags errors, AUROC 0.72).
+   (5) off_line controllers (F61 3): re-arm the last ok controller after a restart without a model call (AutoPILOT
+   2611.28202: macros 'continue' on reset, controllers see a reset epoch; controllers send 98 % of steps in hostile
+   real-time games, 62.5 % vs 16.7 % success); writer hint: objects() kinds for moving hazards, dodge along the line.
+   (6) Open: why cavebots ended on "Difficulty: hard" (F61 2); first-game server gap (F60 2).
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
