@@ -1307,6 +1307,13 @@ asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['cont
 assert decision['updates']['board'] == '1 2\n_ 3' and decision['tool'] == 'click', decision
 assert 'write the board as you see it now' in asked and 'Board you wrote before your last move:\n1 2\n3 _' in asked, asked
 assert 'Named clicks measured this game' in asked and 'Start at 500 400' in asked
+# F58: on a menu (a role said 'menu') the player is not asked for the board: v27 terraform#2 wrote one and no ACTION line
+agent.memory['states'].append((5.0, 'menu', 'player'))
+assert agent._view(5.0)['said menu']
+agent.think(o, 'ready', agent._view(5.0))
+asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
+assert 'write the board as you see it now' not in asked, asked
+agent.memory['states'].pop()
 agent.memory['board'], agent.memory['clicks'] = None, []
 # A: a slow player writes a world model; it comes back next move, stays out of the reply log, a round end clears it
 assert qwen.world_of('World model: tiles slide\nGoal: sort 1-15\nPlan: click 8\nACTION: click 1 1') == \

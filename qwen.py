@@ -823,7 +823,9 @@ class Agent(AutoPilot):
         # 300, from run 31 (no cap): every reply outside long sequences fit (max 189 tokens); a sequence step costs
         # ~27 tokens, so a cut sequence keeps ~10 steps, the 5 moves + pauses a turn-based game plays (TURN_MOVES).
         # Latency ~0.42 s + 4.4 ms per token: at most ~1.7 s.
-        if kind_of(view['note']) == 'puzzle':
+        # F58: not where a role said 'menu' (v27 terraform#2: 'Board: Water:0 ... Easy Medium Hard', then no ACTION
+        # line, 7 failed replies); not view['menu']: its scene guess calls every new puzzle screen a menu
+        if kind_of(view['note']) == 'puzzle' and not view.get('said menu'):
             text += BOARD
         if view.get('slow'):   # D1: petty_kingdoms, glitched_15 never thought and spammed one click 30 times
             text += SLOW + WORLD

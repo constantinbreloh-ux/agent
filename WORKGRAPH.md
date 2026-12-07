@@ -585,11 +585,22 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    Run v27 (full, user): train 13 + val[:7] = 20 games x 3 attempts, B 1 min (standing full-run rule), principles
    off; templates only from train games (phase C gates on val).
    Result F58: the start works (58/60); templates came only from train games (11).
-28. [proposed after F58, not built] (1) Puzzle board replies: player prompt asks for a short Board line, or 600
-   tokens for board games (glitched/terraform cut without ACTION). (2) Jeff: drop conditions that are not yes/no
-   states ('what type ...'). (3) 'loading' longer than ~10 s with a start key in the note: press that key once.
-   (4) A 'Restart' button on a screen that already shows the board is not a start: check with Playwright on
-   terraform before building. (5) Look at late menu exits (hyperspace, falling_down) and sopwith_back 0.
+28. [after F58; 1a built, rest proposed] Closer look at v27 (user asked why):
+   (1) the 6 cut player replies without ACTION were NOT long boards: glitched 4x a thought that used its whole
+   budget (the no-thinking fallback then played, ~10 s lost each), glitched 1x board + text then cut, terraform 1x a
+   runaway loop of '_ _ _' rows. But terraform#2 had 7 failed replies (ended: stop) on its MENU: 'Board: Water:0 ...
+   Easy Medium Hard Restart', a sentence, no ACTION line. 1a [built]: BOARD only when the last state a role named is
+   not 'menu' (view 'said menu' = _said_menu(); not view['menu']: its scene guess calls every new screen a menu, the
+   board test failed with it). 1b [open]: cut thoughts in glitched (SLOW_THINK_TOKENS 1200).
+   (2) Not discard (user: that only makes errors). 1 of 193 ASK questions in v27 was not yes/no (terraform: 'what
+   type of element is falling'); Jeff answers True/False, the controller compared it with 'water' and only waited.
+   Proposal: at controller load, an ASK question that does not start like a yes/no question (is/are/does/can/...)
+   goes back to the writer once with the reason (the MISSING_ASK one-more-try path), e.g. split into 'is the
+   falling element water?'; rejected only if the retry still fails, as today.
+   (3) Dropped as stated: super_section#1 got Space from the start helper (keys first) and again from unstick at
+   ~15 s, and the screen did not change at all for 15 s. Open why (long load? focus?); Playwright on super_section
+   first, as in F57.
+   (4) terraform Restart vs start: Playwright first. (5) late menu exits (hyperspace, falling_down), sopwith 0.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

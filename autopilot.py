@@ -720,7 +720,7 @@ class Agent:
                 'metric': self.metric(), 'constraints': list(m['constraints']), 'prefer': self.prefer,
                 'stages': [dict(s) for s in m['stages']],
                 'board': m['board'], 'clicks': list(m['clicks']), 'world': m['world'],
-                'slow': self.slow(), 'menu': self._menu_now(), 'playbook': self.playbook, 'template': self.template,
+                'slow': self.slow(), 'menu': self._menu_now(), 'said menu': self._said_menu(), 'playbook': self.playbook, 'template': self.template,
                 'principles': self.principles, **extra}
 
     def library_text(self, t):
