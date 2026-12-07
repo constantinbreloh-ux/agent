@@ -653,7 +653,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    refused not yes/no', 'F58 reset clicks refused / let through', 'F57 C2 menu moves / answered', 'ever played'.
    First run with plan 28 (1a, 2, 4) in it and the first at the competition's 10 min.
 
-30. [proposed after F60/F61, needs the user's choice] (1) Board runaway (F60 1, 207 failures, ~470 s): no BOARD in a
+30. [built 1, 3, 4, 5; 2 open (user after F61: "baue die Dinge so ein ... allgemeine, mehrheitsfaehige Aenderungen")] (1) Board runaway (F60 1, 207 failures, ~470 s): no BOARD in a
    no-thinking reply; BOARD asks for an object list ("P at row 4 col 6; S at row 1 col 11") or at most 12 rows, not
    full '_' rows; a reply cut at max_tokens with 'Board:' and no ACTION is asked once more at once without BOARD.
    Lit: greedy loops (Holtzman 1904.09751; 2512.12895); DRY (2608.22761) halves loops, but its newline breakers miss
@@ -669,6 +669,18 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    2611.28202: macros 'continue' on reset, controllers see a reset epoch; controllers send 98 % of steps in hostile
    real-time games, 62.5 % vs 16.7 % success); writer hint: objects() kinds for moving hazards, dodge along the line.
    (6) Open: why cavebots ended on "Difficulty: hard" (F61 2); first-game server gap (F60 2).
+   Built (general, no game names): (1) BOARD capped at 12 rows x 16 cells (bigger: the part around you and the
+   goal); the no-thinking fallback of a slow game gets no BOARD; a reply that ends 'length' without a command the
+   parser takes (has_action) is asked once more at once without BOARD and WORLD (RE_ASK, 300 tokens; stats 'player
+   cut re-asked'). (3) GENRES: a number labelled Score/Points or the brief's score is the metric, a used-up supply
+   never; autopilot.supplies_last puts guesses named battery/fuel/energy/health/ammo/... with direction other than
+   higher after the others (energy a builder makes stays first). (4) C2 menu arm only when the reply's own State is
+   menu (no State line: the scene guess as before); clicks >= 0.5 % of the diagonal apart that the lookup puts
+   within 0.2 % of each other keep the player's spots (stats 'C2 merged kept'). (5) _restart_controller: the
+   fallback (last ok controller of the screen) has no minimum run time any more. Re-checked: the restart path
+   existed; in v38 off_line #1 had run 0.6 s (< BEST_MIN_S) and was never restarted. Rows: play.py 'F61 player cut
+   re-asked / C2 merged kept', 'F61 controller plays again'; learn.json the first; check_run.py an info line.
+   Not built: (2) needs an assistant-prefill continuation in SGLang, unverified without a GPU.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

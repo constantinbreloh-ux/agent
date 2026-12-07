@@ -112,6 +112,8 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 'F58 ASK rewrites / refused not yes/no': (agent.stats['ask rewrites'],
                                                          sum('must be yes/no' in e.get('reason', '') for e in agent.library)),
                 'F58 reset clicks refused / let through': (agent.stats['reset clicks refused'], agent.stats['reset clicks let through']),
+                'F61 player cut re-asked / C2 merged kept': (agent.stats['player cut re-asked'], agent.stats['C2 merged kept']),
+                'F61 controller plays again': sum('plays again' in e for _, e in agent.events),
                 'F57 C2 menu moves / answered': (agent.stats['C2 menu moves'], agent.stats['C2 menu answered']),
                 'ever played': agent.ever_played,
                 'jeff sensor calls': agent.stats['jeff sensor calls'], 'metric': specs[name]['scoring']['metric'], 'score': score,

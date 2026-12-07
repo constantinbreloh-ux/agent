@@ -131,6 +131,16 @@ YES_NO = re.compile(r'\s*(is|are|am|was|were|does|do|did|can|could|will|would|sh
                     re.I)
 
 
+SUPPLY = re.compile(r'\b(battery|batteries|fuel|energy|health|hp|ammo|ammunition|oxygen|air|stamina|mana|lives?)\b', re.I)
+
+
+def supplies_last(metrics):
+    """F61: guesses that name a supply the game uses up go after the others (v38 blarglike: 'Battery' was the metric,
+    so the full battery, 50, was read as the score; the screen showed Score: 2), unless more of it is the aim
+    (direction higher: the energy a builder produces). Order kept otherwise."""
+    return sorted(metrics, key=lambda m: bool(SUPPLY.search(m.get('metric') or '')) and m.get('direction') != 'higher')
+
+
 def not_yes_no(ask):
     """The questions of an ASK dict (or of the ASK = {...} line in code) that are not yes/no questions."""
     if isinstance(ask, str):
@@ -1111,6 +1121,7 @@ class Agent:
         if brief:   # B2: the brief's 'Score is ...' as one more guess, after the analyst's own
             result['metrics'] = [*(result.get('metrics') or []), brief][:3]
         if result.get('metrics'):   # the metric is an assumption: the analyst tests its prediction later
+            result['metrics'] = supplies_last(result['metrics'])
             old, new = (self.metric() or {}).get('metric'), result['metrics'][0]['metric']
             self.memory['metrics'], self.memory['metric_i'] = result['metrics'], 0
             if old is not None and old.strip().lower() == new.strip().lower():
@@ -2012,12 +2023,14 @@ class Agent:
 
     def _restart_controller(self, t):
         """The best controller of this screen by the number read, else the last one that played here without
-        failing: a short life still deserves the controller that played it."""
+        failing, however short: a short life still deserves the controller that played it."""
         if self.prefer == 'player':   # B: the player plays better here; a controller only when it asks for one
             return None
+        # F61: the fallback needs no minimum run time: a death cut it short, which says nothing against it (v38
+        # off_line: #1 started 0.6 s before a death and never played again)
         best = self._best(self.scene_id, t) or next(
             (e for e in reversed(self.library) if e['scene'] == self.scene_id and e['status'] == 'ok'
-             and 'fn' in e and self.runtime(e, t) >= BEST_MIN_S), None)
+             and 'fn' in e), None)
         if best:
             self._start(best, t)
             self.events.append((t, f"controller #{best['id']} plays again"))

@@ -197,6 +197,18 @@ for state in ('playing', 'menu', 'game_over'):
 assert agent.over_seen and agent.controller is None, agent.memory['states']
 agent._state(3.0, 'playing', 'player')
 assert agent.entry is best and 'controller #1 plays again' in texts(agent), texts(agent)
+# F61: the last working controller plays again however short its life was (a death cut it, which says nothing)
+agent = FakeModel([])
+agent._obs = obs(1.0)
+short = agent._new_entry(MOVE, 1.0)
+short.update(status='ok', runtime=0.6)
+assert agent._restart_controller(2.0) is short and 'controller #1 plays again' in texts(agent), texts(agent)
+# F61: a supply the game uses up is never the first metric guess, unless more of it is the aim
+battery = {'metric': 'Battery', 'direction': 'survive', 'prediction': ''}
+floor = {'metric': 'Floor', 'direction': 'higher', 'prediction': ''}
+energy = {'metric': 'Energy', 'direction': 'higher', 'prediction': ''}
+assert autopilot.supplies_last([battery, floor]) == [floor, battery]
+assert autopilot.supplies_last([energy, floor]) == [energy, floor] and autopilot.supplies_last([floor]) == [floor]
 
 # 7f. One sighting of a menu makes the checker look again at once; two end the attempt; play again restarts the best.
 agent = FakeModel([])
@@ -1291,6 +1303,22 @@ assert any('C2 menu: Send army 44,23 -> 41,23' in e for _, e in agent.events) an
 agent.c2_open = ('control', np.zeros((autopilot.NOVEL_SIZE, autopilot.NOVEL_SIZE), np.float32) + 255)   # a screen that changed
 agent.c2_outcome(o)
 assert agent.stats['C2 control answered'] == 1 and agent.c2_open is None
+# F61: the reply's own State line decides: 'State: playing' on a screen the scene guess calls a menu gets no menu crop
+view = agent._view(5.0)
+view.update(slow=False, menu=True)
+before = agent.stats['clicks refined'] + agent.stats['clicks kept']
+FakeServer.reply = 'State: playing\nACTION: click 700 505 dig block'
+decision = agent.think(o, 'ready', view)
+assert agent.stats['clicks refined'] + agent.stats['clicks kept'] == before and agent.replies[-1][5] == 'player', agent.replies[-1]
+assert (decision['params']['steps'][0]['x'], decision['params']['steps'][0]['y']) == (44, 23), decision
+# F61: named clicks the player put apart that the lookup puts on one spot keep the player's spots
+agent.pinpoint = lambda obs, x, y, name, zoom=None: (30, 20)
+steps = [{'x': 5, 'y': 5}, {'x': 50, 'y': 40}, {'x': 10, 'y': 40}]
+agent.refine(o, steps, [(0, 'block'), (1, 'block')], menu=True)
+assert steps[:2] == [{'x': 5, 'y': 5}, {'x': 50, 'y': 40}] and agent.stats['C2 merged kept'] == 2, steps
+agent.refine(o, steps, [(2, 'Start')], menu=True)   # one click alone is still moved
+assert steps[2] == {'x': 30, 'y': 20}, steps
+del agent.pinpoint
 qwen.VARIANT.update(proto='json')
 qwen.Agent.playbook, agent.memory['note'], agent.memory['mode'], agent.locked = None, None, None, None
 FakeServer.reply = '{"tool":"click","params":{"x":0,"y":999}}'
@@ -1330,6 +1358,33 @@ asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['cont
 assert 'write the board as you see it now' not in asked, asked
 agent.memory['states'].pop()
 agent.memory['board'], agent.memory['clicks'] = None, []
+# F60: a reply cut at max_tokens before any command (a runaway board) is asked again at once, without the board
+class Ended(FakeServer):
+    def do_POST(self):
+        FakeServer.reply, FakeServer.ending = replies.pop(0)
+        FakeServer.do_POST(self)
+agent.memory['note'] = 'Type: puzzle'
+replies = [('Board:\n' + '_ _ _ _\n' * 40, 'length'), ('Progress: 1\nState: playing\n{"tool":"press_key","params":{"key":"Space"}}', 'stop')]
+server.RequestHandlerClass = Ended
+decision = agent.think(o, 'ready', agent._view(5.0))
+server.RequestHandlerClass, FakeServer.ending = FakeServer, None
+asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
+assert not replies and agent.stats['player cut re-asked'] == 1 and agent.replies[-1][1].endswith('(cut, asked again)')
+assert 'ran out of room' in asked and 'write the board as you see it now' not in asked, asked
+assert decision['tool'] == 'press_key' and decision['params']['key'] == 'Space', decision
+FakeServer.ending = 'length'   # cut but with its command: no re-ask
+FakeServer.reply = 'Board:\n1 2\n{"tool":"press_key","params":{"key":"Space"}}'
+decision = agent.think(o, 'ready', agent._view(5.0))
+FakeServer.ending = None
+assert agent.stats['player cut re-asked'] == 1 and decision['tool'] == 'press_key', decision
+# F60: a slow puzzle whose thought was cut plays without thinking, and without the board
+agent.memory['mode'], agent.locked, agent.cut_thoughts = 'turn-based', True, 0
+FakeServer.cut, FakeServer.reply = True, 'Progress: 1\nState: playing\n{"tool":"press_key","params":{"key":"Space"}}'
+agent.think(o, 'ready', agent._view(5.0))
+FakeServer.cut = False
+asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
+assert agent.replies[-1][1].endswith('(no thinking)') and 'write the board' not in asked, agent.replies[-1]
+agent.memory['mode'], agent.locked, agent.cut_thoughts, agent.memory['note'] = None, None, 0, None
 # A: a slow player writes a world model; it comes back next move, stays out of the reply log, a round end clears it
 assert qwen.world_of('World model: tiles slide\nGoal: sort 1-15\nPlan: click 8\nACTION: click 1 1') == \
     'World model: tiles slide\nGoal: sort 1-15\nPlan: click 8' and qwen.world_of('ACTION: click 1 1') is None

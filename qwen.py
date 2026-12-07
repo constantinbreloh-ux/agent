@@ -197,7 +197,9 @@ GENRES = '''What usually matters, by kind of game (a guide; the brief and the sc
   strategy, builder, idle, simulation, management: grow resources and production, build and upgrade what
     produces more, defend what you have
   clicker: click what pays, then buy what pays more over time
-Not every game shows a score. Then pick what shows getting better: resources, production, population, money,
+A number labelled Score or Points on screen, or the one the brief says the score is, is the metric. A supply that
+the game uses up and you refill (battery, fuel, energy, health, ammo, oxygen) is a limit or a danger, never the
+metric. Not every game shows a score. Then pick what shows getting better: resources, production, population, money,
 level, distance, items, or with nothing else, time alive.'''
 
 NOTE = '''Look at the screen and the brief, then write a short game note, exactly these nine lines:
@@ -324,7 +326,8 @@ THINK_CUTS = 2   # v19: glitched cut 13 of 17 thoughts (125 s lost): after this 
                  # thinking (a cut thought costs ~10 s and is thrown away)
 # lmgame-Bench (arXiv 2505.15146): the board as text helped grid puzzles most; here the player reads it itself
 BOARD = ('Before deciding, write the board as you see it now: a line "Board:", then one line per row, cells separated '
-         'by spaces, _ for an empty cell. Compare it with the board you wrote before your last move: did that move do '
+         'by spaces, _ for an empty cell, at most 12 rows of at most 16 cells (a bigger board: only the part around '
+         'you and your goal). Compare it with the board you wrote before your last move: did that move do '
          'what you meant? A strip of small blocks or a bar along an edge that changes every move is a timer or move '
          'counter, not part of the board: leave it out and never click through it.\n')   # E: from the ARC-AGI-3 winner's prompt
 # A (ARC-AGI-3 milestone 1 winner, F38): a world model the player rewrites each move and gets back on the next
@@ -353,6 +356,8 @@ x,y on a 0-999 grid over this image (x: left to right, y: top to bottom), e.g. 4
 image, and nothing else.'''
 ZOOM = 0.3          # C2: the crop around a named click, as a share of the screen's width and height (about 2.5x zoom)
 ZOOM_MENU = 0.7     # F57: on a menu, before any lock: start clicks hit the title 240-260 px above the button (v26)
+MERGE_APART = 0.005  # F61: two named clicks at least this share of the screen diagonal apart ...
+MERGE_ONTO = 0.002   # ... that the lookup puts within this share of each other were merged by it, not found
 ZOOM_CLICKS = 5     # ... at most this many clicks of one reply are looked up (three calls each, ~0.6 s)
 
 JEFF = '''You watch a real-time browser game for a teammate who holds an action ready. Look at the screenshot and
@@ -674,6 +679,19 @@ def to_jpeg(image):
     return out.getvalue()
 
 
+RE_ASK = ('Your last reply ran out of room before its ACTION line. Reply in at most 4 short lines, no board, no '
+          'list: Progress, State, then the ACTION line.\n')
+
+
+def has_action(reply, obs):
+    """Whether a reply holds a command the parser takes (an action, WHEN, WRITE, KEEP or REUSE)."""
+    try:
+        parse(reply, obs.info['width'], obs.info['height'])
+        return True
+    except Exception:
+        return False
+
+
 def trim_cut(reply):
     """F54 A2: a player reply cut at max_tokens. Its ACTION line, if last, loses the unfinished command after its last
     ';' (v25 rainbow: '...; wait 500; press' failed the whole line, the PLAY NOW click first in it included).
@@ -845,11 +863,20 @@ class Agent(AutoPilot):
                 if self.cut_thoughts == THINK_CUTS:
                     self.events.append((obs.elapsed_s, f'{THINK_CUTS} thoughts in a row cut at max_tokens: no more thinking this game'))
             if not reply.strip():   # thought until max_tokens: play without thinking rather than not at all
-                reply = self.ask(obs, 'player', event + ' (no thinking)', player_prompt(slow=True), text + 'Your reply:', out,
-                                 (), lead=self.context(obs, view))
+                # F60: v38 blarglike, 205 of 207 failed replies were these, the board written without thinking ran
+                # away ('_ _ _' rows until max_tokens, no ACTION line): no board here
+                reply = self.ask(obs, 'player', event + ' (no thinking)', player_prompt(slow=True),
+                                 text.replace(BOARD, '') + 'Your reply:', out, (), lead=self.context(obs, view))
         else:
             reply = self.ask(obs, 'player', event, player_prompt(), text + 'Your reply:', 300, (),
                              lead=self.context(obs, view))
+        if getattr(self.local, 'end', '').startswith('length') and not has_action(reply, obs):
+            # F60: cut at max_tokens before any command (a runaway board or list): one short re-ask at once, without
+            # the board and the world model, instead of a lost turn (~2 s each in v38)
+            self.stats['player cut re-asked'] += 1
+            short = text.replace(BOARD, '').replace(WORLD, '')
+            reply = self.ask(obs, 'player', event + ' (cut, asked again)', player_prompt(slow=bool(view.get('slow'))),
+                             short + RE_ASK + 'Your reply:', 300, (), lead=self.context(obs, view))
         if getattr(self.local, 'end', '').startswith('length'):   # F54 A2: cut at max_tokens: last command unfinished
             reply, dropped = trim_cut(reply)
             self.stats['player cut'] += 1
@@ -859,8 +886,12 @@ class Agent(AutoPilot):
         decision = parse(reply, obs.info['width'], obs.info['height'])
         self.c2_outcome(obs)
         targets = decision.pop('targets', None)
-        if targets and (view.get('slow') or view.get('menu')):   # C2: there is time to place each named click exactly
-            menu = bool(view.get('menu')) and not view.get('slow')   # F57: menus too, a wider crop, never the control arm
+        # F61: the reply's own State line decides whether this is a menu (v38 cavebots: the scene guess called the
+        # play screen a menu while the player wrote 'State: playing'; the menu crop moved 35 dig clicks onto the core)
+        said = state_of(reply)
+        on_menu = said == 'menu' if said else bool(view.get('menu'))
+        if targets and (view.get('slow') or on_menu):   # C2: there is time to place each named click exactly
+            menu = on_menu and not view.get('slow')   # F57: menus too, a wider crop, never the control arm
             self.refine(obs, decision['params']['steps'], targets[:ZOOM_CLICKS], menu)
         if targets and decision.get('tool') == 'sequence':   # Z4: the conductor measures whether each click worked
             steps, w, h = decision['params']['steps'], obs.info['width'], obs.info['height']
@@ -886,10 +917,24 @@ class Agent(AutoPilot):
         c2_outcome counts how often the screen answered a move, per arm."""
         arm = 'menu' if menu else 'refined' if self.c2_moves % 2 == 0 else 'control'
         self.c2_moves += not menu
+        found = []
         for i, name in targets:
+            x, y = steps[i]['x'], steps[i]['y']
+            found.append((i, name, x, y, self.pinpoint(obs, x, y, name, ZOOM_MENU if menu else ZOOM)))
+        # F61: clicks the player put apart that the lookup puts on one spot lost their own target (v38 cavebots: ten
+        # 'dig block' clicks 18 px apart all went to one spot 200-300 px away): those keep the player's spots
+        width, height = Image.open(io.BytesIO(obs.image)).size
+        diag = (width ** 2 + height ** 2) ** 0.5
+        def near(a, b, share):
+            return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2) ** 0.5 <= share * diag
+        merged = {i for i, _, x, y, spot in found for j, _, x2, y2, spot2 in found
+                  if i != j and spot and spot2 and not near((x, y), (x2, y2), MERGE_APART) and near(spot, spot2, MERGE_ONTO)}
+        for i, name, x, y, spot in found:
             step = steps[i]
-            x, y = step['x'], step['y']
-            spot = self.pinpoint(obs, x, y, name, ZOOM_MENU if menu else ZOOM)
+            if spot and i in merged:
+                self.stats['C2 merged kept'] += 1
+                self.events.append((obs.elapsed_s, f'C2 {arm}: {name[:40]} {x},{y} kept (the lookup put several clicks on one spot)'))
+                spot = None
             if not spot:
                 self.stats['clicks kept'] += 1
                 continue

@@ -92,6 +92,11 @@ def main(folder):
         out.append(('F58 Restart right after a start refused once', 'info',
                     f'{sum(a for a, _ in rs)} refused, {sum(b for _, b in rs)} let through when asked again '
                     f'(v27 terraform#2: Easy -> Restart -> menu for 60 s)'))
+    if all('F61 player cut re-asked / C2 merged kept' in x for x in c):   # F61 (plan 30)
+        f61 = [x['F61 player cut re-asked / C2 merged kept'] for x in c]
+        out.append(('F61 cut replies re-asked, merged C2 clicks kept', 'info',
+                    f'{sum(a for a, _ in f61)} re-asked (v38 blarglike: 207 lost), {sum(b for _, b in f61)} clicks kept '
+                    f'(v38 cavebots: 35 moved onto one spot)'))
 
     reached, total = sum(s[1] for s in stages), sum(s[2] for s in stages)
     out.append(('Stages (F53/F54 together)', 'info', f'reached {reached} of {total} (v25: 1 of 18), '
