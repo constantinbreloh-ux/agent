@@ -389,6 +389,13 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   empty (terraform#1 'no'): the Jeff conditions there were 'what type of element is falling', not yes/no questions;
   B1/B3/C5 ok; B4 36 of 36 carried (checker fixed: attempts whose earlier attempts had no stages are skipped).
   Stages reached 43 of 171. Not comparable to v26 raw scores (v26 2 min, v27 1 min).
+- F59 Playwright (local Chromium 1600x1000, plan 28 items 3/4). super_section: a bug in the game, not ours. Its title
+  waits for fontLoaded, set only by document.fonts.onloadingdone; when the font is ready before that handler exists
+  the event never comes: fonts.status 'loaded', fontLoaded false, '[LOADING ...]' forever, Space and clicks do nothing
+  (stuck 1 of 3 and 1 of 12 fresh loads). No input fixes it (no reload action): v27 super_section#1 lost nothing we
+  could have saved; the player's 'State: loading' was right. terraform: 'Easy' (725,406 150x45 px = grid y 406-451)
+  starts the game; its play screen (planet, element counters, elements coming) shows only a 'Restart' link (grid y
+  ~767), which calls game.restart() -> back to the difficulty menu. v27 terraform#2 = Easy -> Restart -> menu loop.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
@@ -585,7 +592,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    Run v27 (full, user): train 13 + val[:7] = 20 games x 3 attempts, B 1 min (standing full-run rule), principles
    off; templates only from train games (phase C gates on val).
    Result F58: the start works (58/60); templates came only from train games (11).
-28. [after F58; 1a built, rest proposed] Closer look at v27 (user asked why):
+28. [after F58; 1a, 2, 4 built; 3 dropped (F59)] Closer look at v27 (user asked why):
    (1) the 6 cut player replies without ACTION were NOT long boards: glitched 4x a thought that used its whole
    budget (the no-thinking fallback then played, ~10 s lost each), glitched 1x board + text then cut, terraform 1x a
    runaway loop of '_ _ _' rows. But terraform#2 had 7 failed replies (ended: stop) on its MENU: 'Board: Water:0 ...
@@ -600,7 +607,13 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    (3) Dropped as stated: super_section#1 got Space from the start helper (keys first) and again from unstick at
    ~15 s, and the screen did not change at all for 15 s. Open why (long load? focus?); Playwright on super_section
    first, as in F57.
-   (4) terraform Restart vs start: Playwright first. (5) late menu exits (hyperspace, falling_down), sopwith 0.
+   (2) [built] YES_NO / not_yes_no (autopilot); controller_code sends a non-yes/no ASK back once (NOT_YES_NO,
+   stats 'ask rewrites'); _new_entry refuses it if still not yes/no (JEFF_REQUIRED). learn.json 'F58 ASK rewrites /
+   rejected'. (3) [dropped, F59] super_section hangs on a game bug no input can fix.
+   (4) [built, F59] RESET_NAME + _resets_run: a click named restart/retry/menu/back/quit/... right after a named
+   click that changed the screen, no game over seen, is refused once with the reason; asked again it goes; with a
+   game over it always goes. learn.json 'F58 reset clicks refused / let through'. Unsure: the refusal fires on
+   'Back' of a level-select screen once (one wasted move). (5) late menu exits (hyperspace, falling_down), sopwith 0.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

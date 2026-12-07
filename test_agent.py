@@ -1557,6 +1557,23 @@ assert [st['duration_ms'] for st in out.params['steps']] == [100, autopilot.STEP
 gap._got_analyst_note({'why': 'start'}, {'note': 'Type: x', 'metrics': [{'metric': 'score', 'direction': 'higher', 'prediction': 'q'}]},
                       True, None, 2.0)
 assert [m['metric'] for m in gap.memory['metrics']] == ['score', 'floor']   # B2: the brief's guess comes after the analyst's
+# F58 (Playwright, terraform): Easy starts the game, its play screen shows only 'Restart', which goes back to the menu.
+# A Restart right after a start click that changed the screen is refused once with the reason; asked again, it goes.
+tf = FakeModel(lambda a, event: {'tool': 'wait', 'params': {}})
+menu_img, play_img = Image.new('RGB', (64, 48), (0, 0, 0)), Image.new('RGB', (64, 48), (120, 80, 40))
+click = lambda name: {'tool': 'sequence', 'named': [(name, 500, 425)],
+                      'params': {'steps': [{'buttons': ['left'], 'x': 32, 'y': 20, 'duration_ms': 100}]}}
+assert tf._apply(click('Easy'), 1.0, menu_img) is not None
+assert tf._apply(click('Restart'), 2.0, play_img) is None and tf.stats['reset clicks refused'] == 1
+assert any("not clicked: 'Restart'" in e for _, e in tf.events), tf.events
+assert tf._apply(click('Restart'), 3.0, play_img) is not None and tf.stats['reset clicks let through'] == 1   # insisted
+tf = FakeModel(lambda a, event: {'tool': 'wait', 'params': {}})
+assert tf._apply(click('Easy'), 1.0, menu_img) is not None
+assert tf._apply(click('Restart'), 2.0, menu_img) is not None   # the screen did not change: no start to protect
+tf = FakeModel(lambda a, event: {'tool': 'wait', 'params': {}})
+tf._apply(click('Play'), 1.0, menu_img)
+tf.over_seen = True   # a game over: Restart is what it is for
+assert tf._apply(click('Retry'), 2.0, play_img) is not None and tf.stats['reset clicks refused'] == 0
 # a key pressed on purpose needs only ACD_QUICK calls to show its effect
 rng = np.random.default_rng(0)
 o = {'acd': [(rng.normal(0, 1), rng.normal(0, 1), frozenset()) for _ in range(40)]

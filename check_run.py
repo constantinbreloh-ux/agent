@@ -88,6 +88,10 @@ def main(folder):
         f58 = [x['F58 ASK rewrites / rejected'] for x in c]
         out.append(('F58 ASK not yes/no: rewritten, rejected', 'info',
                     f'{sum(a for a, _ in f58)} sent back to the writer, {sum(b for _, b in f58)} still rejected (v27: 1 of 193 questions)'))
+        rs = [x.get('F58 reset clicks refused / let through', (0, 0)) for x in c]
+        out.append(('F58 Restart right after a start refused once', 'info',
+                    f'{sum(a for a, _ in rs)} refused, {sum(b for _, b in rs)} let through when asked again '
+                    f'(v27 terraform#2: Easy -> Restart -> menu for 60 s)'))
 
     reached, total = sum(s[1] for s in stages), sum(s[2] for s in stages)
     out.append(('Stages (F53/F54 together)', 'info', f'reached {reached} of {total} (v25: 1 of 18), '

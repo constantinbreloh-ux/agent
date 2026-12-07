@@ -547,6 +547,12 @@ def click_bins(action, image):
     return {tuple(int(v) // KIND_BIN for v in c): color_name(c) for c in colors}
 
 
+# F58, v27 terraform#2 (Playwright): 'Easy' started the game, whose play screen shows only a 'Restart' link; the
+# player took it for the start and went Easy -> Restart -> menu for 60 s. A click named like this, right after a
+# named click that changed the screen and with no game over seen, is refused once with the reason; asked again, it goes.
+RESET_NAME = re.compile(r'\b(restart|retry|try again|reset|menu|back|quit|exit|home|give up)\b', re.I)
+
+
 def preview(image):
     """The 64x64 gray preview that screen changes are measured on."""
     return np.asarray(image.convert('L').resize((NOVEL_SIZE, NOVEL_SIZE)), np.float32)
@@ -690,6 +696,7 @@ class Agent:
         self.probe_results = {}               # control label -> [(situation, screen share, share round the pointer)]
         self.memory.update(metrics=[], metric_i=0, mode=None, states=[])
         self.verify_t, self.over_seen, self.was_playing = None, False, False
+        self.last_named, self.reset_warned = None, None   # F58: the last named click and its screen; a reset refused once
         self.ever_played = False              # the game was seen playing at least once
         self.idle_moves = deque(maxlen=MODE_WINDOW)   # per idle second: did the screen change on its own?
         self.seen_real_time = False                   # once real-time, turn-based again only after a whole still window
@@ -1287,6 +1294,8 @@ class Agent:
             self._cap_moves(t, action)
         if self.slow() and self._repeat(decision, action, t, image):
             return None
+        if self._resets_run(decision, t, image):
+            return None
         if action.tool == 'sequence' and (self.facts or {}).get('step_gap'):
             steps = action.params.get('steps') or []
             for prev, st in zip(steps, steps[1:]):   # B6: the pause after a press lasts STEP_GAP_MS
@@ -1394,6 +1403,32 @@ class Agent:
         self.last_move = {'sig': signature(action), 'screen': now, 'named': decision.get('named') or [], 'bins': bins,
                           'scene': self.scene_id, 'before': last and last['screen']}   # before: two moves ago
         return False
+
+    def _resets_run(self, decision, t, image):
+        """F58: True if this move clicks a Restart/Menu/Back-like name right after a named click that changed the
+        screen (a start that worked), with no game over seen: refused once, with the reason; asked again, it goes."""
+        names = [n for n, _, _ in decision.get('named') or []]
+        if not names or image is None:
+            return False
+        last, now = self.last_named, preview(image)
+        reset = next((n for n in names if RESET_NAME.search(n)), None)
+        self.last_named = {'names': names, 'screen': now}
+        if reset is None:
+            self.reset_warned = None
+            return False
+        started = (last is not None and not any(RESET_NAME.search(n) for n in last['names'])
+                   and (np.abs(now - last['screen']) > NOVEL_PIXEL).mean() >= C2_CHANGED)
+        if not started or self.over_seen or self.reset_warned == reset.lower():
+            self.stats['reset clicks let through'] += bool(started)
+            self.reset_warned = None
+            return False
+        self.reset_warned = reset.lower()
+        self.last_named = last   # the start click stays the reference for the next try
+        self.stats['reset clicks refused'] += 1
+        self._wake(t, f"not clicked: '{reset}' would end or reset the game. Your last click ({', '.join(last['names'])[:60]}) "
+                      'changed the screen and no game over showed: the game has most likely started. Play it with its '
+                      'controls (things may need a moment to appear). Ask again only if the game is really over.')
+        return True
 
     def _cap_moves(self, t, action):
         """Keep the first TURN_MOVES moves (steps that hold a key or button) and the pause right after the last."""
