@@ -141,6 +141,22 @@ def supplies_last(metrics):
     return sorted(metrics, key=lambda m: bool(SUPPLY.search(m.get('metric') or '')) and m.get('direction') != 'higher')
 
 
+METRIC_LINE = re.compile(r'^\s*Metric(?: \d)?:')
+
+
+def with_metrics(note, metrics):
+    """F62: the note's Metric lines rewritten in the order in force, first the one in force, so the player's Progress
+    line reads that number (v39 blarglike: Battery was moved last, but the note still listed it first and the
+    player wrote the battery as Progress). The lines go where the note's first Metric line was."""
+    lines = note.split('\n')
+    at = next((i for i, line in enumerate(lines) if METRIC_LINE.match(line)), len(lines))
+    rest = [line for line in lines if not METRIC_LINE.match(line)]
+    new = [f"Metric{'' if i == 0 else f' {i + 1}'}: {m['metric']} | direction: {m.get('direction', 'higher')}"
+           + (f" | prediction: {m['prediction']}" if m.get('prediction') else '') for i, m in enumerate(metrics)]
+    at = min(at, len(rest))
+    return '\n'.join(rest[:at] + new + rest[at:])
+
+
 def not_yes_no(ask):
     """The questions of an ASK dict (or of the ASK = {...} line in code) that are not yes/no questions."""
     if isinstance(ask, str):
@@ -1124,6 +1140,7 @@ class Agent:
             result['metrics'] = supplies_last(result['metrics'])
             old, new = (self.metric() or {}).get('metric'), result['metrics'][0]['metric']
             self.memory['metrics'], self.memory['metric_i'] = result['metrics'], 0
+            self.memory['note'] = with_metrics(self.memory['note'], result['metrics'])
             if old is not None and old.strip().lower() == new.strip().lower():
                 self.stats['metric kept'] += 1   # F54 A4: the same metric again keeps its numbers, frontier and tests
             else:
@@ -1204,6 +1221,8 @@ class Agent:
             self.events.append((t, 'metric prediction failed; kept: a number is readable, survival would drop it'))
         else:   # the next assumption takes over
             m['metric_i'] += 1
+            if m.get('note'):   # F62: the one in force first in the note too, the failed ones after it
+                m['note'] = with_metrics(m['note'], m['metrics'][m['metric_i']:] + m['metrics'][:m['metric_i']])
             m['numbers'], self.verify_fails, self.verify_t = [], 0, t + VERIFY_S
             self.record = self.last_read = None
             self.stats['metric switches'] += 1

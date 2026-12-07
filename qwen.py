@@ -589,7 +589,7 @@ def state_of(reply):
 def metrics_of(note):
     """'Metric: m | direction: d | prediction: p' lines -> [{metric, direction, prediction}], first guess first."""
     metrics = []
-    for line in re.findall(r'^\s*Metric(?: 2)?:\s*(.+)$', note, re.M):
+    for line in re.findall(r'^\s*Metric(?: \d)?:\s*(.+)$', note, re.M):
         parts = [p.strip() for p in line.split('|')]
         fields = {k.strip().lower(): v.strip() for k, _, v in (p.partition(':') for p in parts[1:])}
         direction = fields.get('direction', 'higher').split()[0].lower() if fields.get('direction') else 'higher'

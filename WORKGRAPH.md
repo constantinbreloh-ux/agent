@@ -428,6 +428,28 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   controller filtered hazards by kind 'static' (the squares move), dodged sideways off the line, and stopped at every
   death ('the start screen shows again'), so it ran 1-3 % of the time. (4) asteroid_capitalist: plays normally
   (formations, dollars up to 1630); 3 of 5 controllers crashed (None subscript, UnboundLocalError).
+- F62 Run v39 (gga-autopilot 39, plan 30 built 1, 3, 4, 5; the 4 sample games x 1 play x 300 s). Estimated score:
+  asteroid_capitalist 0.153 (880 dollars), blarglike 0 (best reading 0), cavebots 0.455 (273 survival s), off_line
+  0.058 (45); mean 0.167 (v38 at 600 s: 0.207 / 0.200; other length, not comparable). Videos (ffmpeg) checked.
+  (1) asteroid: Qwen not up for the first 83 s: all 390 reply failures are 'Connection refused' (precaching 185 GB
+  625 s, gate 'ready' at 752 s, uvicorn up 13:04:16): the same gap as F60 2. Then 2 level ends, controller #2 'plays
+  again' twice (30 item 5 fires), 880 dollars in ~217 s with Qwen.
+  (2) blarglike: 0 reply failures (v38: 207): 30 item 1 works. Still 2 thoughts cut (86.6 s) -> no thinking for the
+  rest; then 92 'your last input changed nothing' (into walls, ArrowDown 101x). HUD: Score 2 at ~60 s (floor 2 x 1
+  nutrient), battery 0 at 118 s, attempt 2 stayed on floor 1 with Score 1. Real score 2 (= v38). Estimate 0 is wrong:
+  the first note's guesses were Battery, Floor; supplies_last put Floor first in memory, but the note TEXT still listed
+  Battery first and the player wrote the battery (50..0) as Progress. The revised note (118 s) chose Score (30 item 3
+  works), numbers were reset, then the player wrote 'Score 0' while the HUD showed 1 (small HUD text misread).
+  Fixed (F62 fix): autopilot.with_metrics rewrites the note's Metric lines in the order in force (and after a metric
+  switch); qwen.metrics_of reads 'Metric N:' for any N. The misread is open (plan 31 a).
+  (3) cavebots: played all 300 s; no building in the video (Energy 13 -> 21, Iron 9, Stone 5, 'Unreachable block'
+  tooltips, q pressed 217x); the core was not attacked within 5 min, so 0.455 is the short length, not play.
+  C2 merged kept 4 (30 item 4 fires), C2 menu moves 5 / answered 3. Model metric switched once to 'Episode
+  Progress' (7 prediction failures kept it, 'the number moves').
+  (4) off_line: controller #1 ran 96 % of the time ('plays again' once), checker KEEP 4x. Video: the player sits at
+  the bottom of the line and dies every ~8 s; 2-s frames repeat an 8-s cycle (5, 17, 29, 41), Space pressed 1434x
+  restarts at once, so only 2 game overs were counted (6, 11 s) of ~35. The checker kept it because the number rises
+  inside each life. (5) 'player cut re-asked' fired once (asteroid).
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
@@ -653,7 +675,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    refused not yes/no', 'F58 reset clicks refused / let through', 'F57 C2 menu moves / answered', 'ever played'.
    First run with plan 28 (1a, 2, 4) in it and the first at the competition's 10 min.
 
-30. [built 1, 3, 4, 5; 2 open (user after F61: "baue die Dinge so ein ... allgemeine, mehrheitsfaehige Aenderungen")] (1) Board runaway (F60 1, 207 failures, ~470 s): no BOARD in a
+30. [built 1, 3, 4, 5; 2 open; run v39 -> F62 (user after F61: "baue die Dinge so ein ... allgemeine, mehrheitsfaehige Aenderungen")] (1) Board runaway (F60 1, 207 failures, ~470 s): no BOARD in a
    no-thinking reply; BOARD asks for an object list ("P at row 4 col 6; S at row 1 col 11") or at most 12 rows, not
    full '_' rows; a reply cut at max_tokens with 'Board:' and no ACTION is asked once more at once without BOARD.
    Lit: greedy loops (Holtzman 1904.09751; 2512.12895); DRY (2608.22761) halves loops, but its newline breakers miss
@@ -681,6 +703,15 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    existed; in v38 off_line #1 had run 0.6 s (< BEST_MIN_S) and was never restarted. Rows: play.py 'F61 player cut
    re-asked / C2 merged kept', 'F61 controller plays again'; learn.json the first; check_run.py an info line.
    Not built: (2) needs an assistant-prefill continuation in SGLang, unverified without a GPU.
+
+31. [proposed after F62] (a) Read the metric number from a zoomed crop of the note's progress display box (2x), not
+   the whole screen (F62 2: 'Score 0' read, HUD 1). Lit: ViCrop, MLLMs Know Where to Look 2502.17422 (training-free
+   crops of the region the model attends lift small-detail accuracy). (b) Death loop: the same screen coming back in a
+   fixed cycle, or the start screen seen only between frames (Space restarts at once), counts as a game over; the
+   checker then judges the best number per life, not the rise inside one (F62 4). (c) Cut thoughts (30 item 2) are
+   still the turn-based blocker (F62 2): needs a GPU check of an assistant-prefill continuation in SGLang. (d) First
+   game without Qwen (F60 2, F62 1, 83 s): whether the competition box loads that slowly: unsicher; option: the first
+   game's start helper keeps working without the model (no reply-failure loop) until the server answers.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

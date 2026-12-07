@@ -943,6 +943,14 @@ print('jeff ok')
 import http.server, json, math, threading  # noqa: E401,E402
 import qwen  # noqa: E402
 assert qwen.VARIANT == {'proto': 'line'}   # the submission's default
+# F62: the note's Metric lines follow that order, so the player reads the metric in force
+note = ('Type: puzzle\nMetric: Battery | direction: survive | prediction: moves use it\n'
+        'Metric 2: Floor | direction: higher | prediction: stairs raise it\nWaits: yes')
+rewritten = autopilot.with_metrics(note, autopilot.supplies_last(qwen.metrics_of(note)))
+assert rewritten.split('\n') == ['Type: puzzle', 'Metric: Floor | direction: higher | prediction: stairs raise it',
+                                 'Metric 2: Battery | direction: survive | prediction: moves use it', 'Waits: yes'], rewritten
+assert qwen.metrics_of(rewritten)[0]['metric'] == 'Floor'
+assert autopilot.with_metrics('Type: x', [{'metric': 'Floor', 'direction': 'higher', 'prediction': ''}]) == 'Type: x\nMetric: Floor | direction: higher'
 qwen.VARIANT.update(proto='json')   # most tests below speak JSON; the line form is tested with the variants
 
 assert qwen.parse('{"tool":"click","params":{"x":999,"y":0}}', 641, 481) == {'tool': 'click', 'params': {'x': 640, 'y': 0}}
