@@ -396,6 +396,23 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   could have saved; the player's 'State: loading' was right. terraform: 'Easy' (725,406 150x45 px = grid y 406-451)
   starts the game; its play screen (planet, element counters, elements coming) shows only a 'Restart' link (grid y
   ~767), which calls game.restart() -> back to the difficulty menu. v27 terraform#2 = Easy -> Restart -> menu loop.
+- F60 Run v38 (gga-autopilot 38, plan 29: the 4 sample games x 2 plays x 600 s, plan 28 code in). Estimated score
+  play 1 / play 2: asteroid_capitalist 0.233 / 0.283 (best 1340 / 1630 dollars), blarglike 0.341 / 0.372 (50 / 50),
+  cavebots 0.145 / 0.035 (87 / 21 survival s), off_line 0.11 / 0.11 (86 / 86); mean 0.207 / 0.200 (v37 at 120 s:
+  0.085; other length, not comparable). Every game left its start screen (1-5 s) and played. Findings:
+  (1) blarglike: all 207 reply failures (154 + 96 'reply failures' rows count the wake events) are one kind: the BOARD
+  rows ran away ('_ _ _ _' lines until max_tokens 500, no ACTION line). 205 of 207 were no-thinking replies: 2 thoughts
+  were cut at 1700 tokens (117 s, 189 s) -> THINK_CUTS -> no thinking for the rest; then 205 of 347 no-thinking replies
+  failed (59 %), ~2.3 s each (~470 s over both plays). The frozen screen 182 / 157 s and idle 0.91 / 0.77 follow
+  from it. Same runaway as terraform in v27 (plan 28 item 1); 1b (cut thoughts) shows again here.
+  (2) asteroid play 1: Qwen was not up for its first ~48 s (218 'Connection refused'): precaching 185 GB took 587 s
+  this time, the ready gate gave up at 754 s and the game started without Qwen (by design); the server answered from
+  ~08:33:25. Infrastructure, not the agent; whether the competition box loads that slowly: unsicher.
+  (3) off_line: 56 / 57 deaths, one every ~10 s; 1913 / 986 ArrowUp; best 86 in both plays (the same number twice:
+  maybe the highscore display, unsicher); writer controllers made no progress (0.0 points/min).
+  (4) cavebots: largest spread (87 vs 21 s). No building ever (stages 0 of 4, writer 0 calls); play 1 wandered menus
+  (Credits, difficulty); restart -> playing up to 50-63 s; keys q/w/e/r only in play 2.
+  (5) Plan 28 counters all 0 (ASK rewrites, reset clicks refused / let through): not triggered, so not tested here.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
@@ -615,11 +632,17 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    game over it always goes. learn.json 'F58 reset clicks refused / let through'. Unsure: the refusal fires on
    'Back' of a level-select screen once (one wasted move). (5) late menu exits (hyperspace, falling_down), sopwith 0.
 
-29. [ready, push needs the user's yes] Competition test run (user after F59: "spiele zwei Versionen der vier
+29. [run v38 -> F60] Competition test run (user after F59: "spiele zwei Versionen der vier
    vorgegebenen Kaggle-Spiele", then: each game twice, 10 min): gga-autopilot (play.py), GAMES asteroid_capitalist,
    blarglike, cavebots, off_line; ROUNDS default x2; PLAY_SECONDS 600 (was 120). Rows gain 'F58 ASK rewrites /
    refused not yes/no', 'F58 reset clicks refused / let through', 'F57 C2 menu moves / answered', 'ever played'.
    First run with plan 28 (1a, 2, 4) in it and the first at the competition's 10 min.
+
+30. [proposed after F60, needs the user's choice] (1) Board runaway: no BOARD text in a no-thinking reply (205 of
+   207 runaways were no-thinking), and a reply cut at max_tokens with a 'Board:' and no ACTION line is asked once
+   more at once without BOARD (one call, ~1-2 s, instead of a lost turn). (2) 1b cut thoughts in turn-based games:
+   SLOW_THINK_TOKENS 1200 -> ask for the ACTION line within the thought budget (unchanged idea, open). (3) cavebots:
+   look at the video first (why no building, which clicks the build menu needs) before any change.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
