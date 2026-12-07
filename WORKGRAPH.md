@@ -469,6 +469,17 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   Fixed (F63 fix): qwen think gives the menu crop to State menu, game_over and level_end; _menu_stuck acts under a
   controller once a role said a non-playing state after that controller started.
 
+- F64 Review v40 with the new skill review-run (reviews/review-v40.md, no code changed). Lost seconds of 1200:
+  (1) results screens ~218 s (asteroid 29 + 121, cavebots 34 + 34); causes beyond the 4159caa fix: repeat refusal
+  only in slow games (autopilot _repeat), menu helper starts at y 400 after 10 s and never tries exits that worked,
+  a menu stuck >= PLAY_S counts as a play scene so its exit is never learned (cavebots 2nd game over not replayed),
+  and the parser drops 'click ...; REUSE #1' (asteroid 85.8 s: the right click 498 627 lost; WHEN | REUSE fails).
+  (2) same failing strategy across lives: cavebots digs one unreachable row 30-223 s, Q/W/E/R never pressed;
+  off_line 31 of 32 lessons identical and against the start-screen rule (blue squares restore health).
+  (3) game failure text ('can't dig here', 'run into a wall') counts as a change, not a failed move.
+  (4) blarglike 15 thoughts cut at 1700 tokens = 144 s. (5) re-ask checks has_action before trim_cut: 45
+  needless re-asks, 53 s. Unsure: off_line controller dropped by layers at 53.6 s; display box from start screen.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
@@ -748,6 +759,12 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    ask the writer for a controller per life cause (which hazard ended the life) instead of KEEP. (c) Kaggle wait:
    fall back from the 429 status call to the output list after a long 429 streak; flush the log lines.
    (d) Re-run v41 with the F63 fix to see whether the results-screen loss (up to 120 s per game) is gone.
+
+33. [open, after F64; see reviews/review-v40.md] A1 refuse repeats on non-playing screens in every mode; A2 learn
+   exits (scene is play only once 'playing' was said; helper tries known exits first, middle-out column); A3 parser
+   plays commands before REUSE/KEEP/WRITE; B1 conditional lessons (Sentry 2610.02994) + demand a different first
+   move after 2 equal lessons; B2 try note controls never used; C1 failure text as a failed move; D1 thinking
+   budget ~800 with a planned stop; E1 has_action after trim_cut.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
