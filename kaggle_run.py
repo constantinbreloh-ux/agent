@@ -61,9 +61,11 @@ def wait(slug=SLUG):
         try:
             s = api.get_kernel_session_status(request(ApiGetKernelSessionStatusRequest, user_name=USER, kernel_slug=slug))
         except requests.HTTPError as e:
-            if e.response is None or e.response.status_code != 429:
+            if e.response is None or e.response.status_code not in (429, 500, 502, 503, 504):
                 raise
-            time.sleep(120)   # Kaggle rate-limits status calls (429): wait it out, the run goes on regardless
+            # Kaggle rate-limits status calls (429) and is sometimes briefly down (v44: 503): wait it out, the run
+            # goes on regardless
+            time.sleep(120)
             continue
         status = str(s.status).split('.')[-1]
         if status != last:
