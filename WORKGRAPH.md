@@ -533,6 +533,21 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   ROUNDS 'default' (ruler + C2) and 'no C2' (ruler, C2 off). Read: score per game, C2 moves, dead spot refused,
   effect none. A review-session build order (XML reader, ACTION+WRITE, prefix cache, half-size 2nd screenshot,
   relook zoom, shorter WORLD) waits for the user's answer; its 5a is F68 4.
+- F71 Built the review session's cost order (user: "führe den Bauauftrag"; reviews/umsetzung-kosten-vorschlaege.md).
+  A: qwen.xml_calls reads Qwen's own <tool_call> XML: a write call next to an action orders a controller
+  ('also_write', stat 'xml writes'), a reply with only a tool call plays its command ('xml commands'); the XML bodies
+  are removed before the line parser, so a goal text can no longer pass as a command. B: an ACTION (or WHEN) line plus
+  a WRITE line both count ('line writes with an action'); the prompt says so. A writer starts only if none writes.
+  2: context() split into context_static (before the first screen) and context_moves (board, notes, measured clicks;
+  after the screens); every ask puts its lead first, so Jeff's brief and condition go before the screen too; chat()
+  reads usage.prompt_tokens_details.cached_tokens, sheet roles show 'tok cached'. 3: the screen's second copy goes at
+  0.71 per side (stat 'half last screens'), not for locate. 4: an effect check that saw nothing opens RELOOK_S = 20 s
+  in which the first named click of a play-field move is looked up wide (ZOOM_MENU) then narrow (ZOOM_FINE = 0.15),
+  arm 'relook' ('C2 relook moves / answered'); off with VARIANT refine False like C2. 5a: already F68 4 (cuts_in_row,
+  stat 'moves without thinking after cuts', reset in _reset). 5b: WORLD has 3 lines (Action model, Open questions,
+  Plan, at most 15 words), WORLD_TOKENS 100; the max_tokens of a thinking player fall 1300 -> 1200 (cap kept low as in
+  F64 D1). Not checked in a run: whether the cache hits ('tok cached'), whether reading the lead before the screen
+  changes answers. v43 rounds still 'default' vs 'no C2' (C2 off also turns the relook off).
 
 - F69 Cost check (reviews/kosten-tokens-bilder.md, v42 data, user asked). Per call: ~0.13 s + 0.067 s per 1000 tokens
   in + 0.57 s per 100 tokens out (1 out token = 5.7 ms = ~85 in tokens). Screenshot = ~338-402 tokens (patch 16,

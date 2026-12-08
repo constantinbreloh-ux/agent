@@ -78,7 +78,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
             score = game.get_score()   # local runs only: the game's own counter, normalized 0..1 like the leaderboard
             replies = Agent.replies[first_reply:]
             log.write(f'##### {name}\n')   # written first: an error in the measurements below must not lose it
-            for elapsed, event, reply, secs, tokens, role, together, prompt_tokens, _ in replies:
+            for elapsed, event, reply, secs, tokens, role, together, prompt_tokens, *_ in replies:
                 log.write(f'=== {elapsed:.1f} s, {event} ({secs:.1f} s, {tokens} tokens, {together} at once)\n{reply}\n\n')
             log.flush()
             print('Events:', [(round(t, 1), e[:100]) for t, e in agent.events])
@@ -97,7 +97,8 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                     return round(statistics.median(values), 1) if values else None
                 roles = {role: f"{sum(r[5] == role for r in replies)} calls, {median(r[3] for r in replies if r[5] == role)} s, "
                                f"{median(r[4] for r in replies if r[5] == role)} tok out, "
-                               f"{median(r[7] for r in replies if r[5] == role and r[7])} tok in"
+                               f"{median(r[7] for r in replies if r[5] == role and r[7])} tok in, "
+                               f"{median(r[9] for r in replies if r[5] == role and len(r) > 9 and r[9] is not None)} tok cached"
                          for role in ('player', 'jeff', 'locate', 'writer', 'checker', 'analyst')}
                 alone = median(r[3] for r in replies if r[5] == 'player' and r[6] == 1)
                 shared = median(r[3] for r in replies if r[5] == 'player' and r[6] > 1)
@@ -122,6 +123,8 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 'F66 same lives rewrites / effect checks / effect none / dead spot refused / ruler images': (agent.stats['same lives rewrites'], agent.stats['effect checks'], agent.stats['effect none'], agent.stats['dead spot refused'], agent.stats['ruler images']),
                 'F68 helper names unshadowed / moves without thinking after cuts': (agent.stats['helper names unshadowed'], agent.stats['moves without thinking after cuts']),
                 'F57 C2 menu moves / answered': (agent.stats['C2 menu moves'], agent.stats['C2 menu answered']),
+                'F70 xml writes / line writes with an action / xml commands': (agent.stats['xml writes'], agent.stats['line writes with an action'], agent.stats['xml commands']),
+                'F70 C2 relook moves / answered / half last screens': (agent.stats['C2 relook moves'], agent.stats['C2 relook answered'], agent.stats['half last screens']),
                 'ever played': agent.ever_played,
                 'jeff sensor calls': agent.stats['jeff sensor calls'], 'metric': specs[name]['scoring']['metric'], 'score': score,
                     'best reading': best, 'longest attempt s': round(longest), 'estimated score': estimate,

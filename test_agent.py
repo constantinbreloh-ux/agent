@@ -416,6 +416,17 @@ assert agent.verdicts['KEEP when flat or falling'] == 1, agent.verdicts
 entry['readings'].append((26.5, 45.0))
 agent._got_checker({'entry': entry['id'], 't': 27.0}, {'verdict': 'KEEP', 'reason': 'ok', 'reading': None}, True, None, 27.0)
 assert agent.verdicts['KEEP when rising'] == 1, agent.verdicts
+# F70 4: an input that changed nothing opens RELOOK_S of looking named clicks up again
+agent = Agent()
+agent._got_jeff_effect({'cell': (1, 1), 'grid': (100, 100), 'name': ''}, False, True, None, 10.0)
+assert agent._view(10.0 + autopilot.RELOOK_S - 1)['relook'] and not agent._view(10.0 + autopilot.RELOOK_S + 1)['relook']
+# F70 A/B: an action with an order for a controller plays and starts the writer (if none writes)
+agent = Agent()
+agent._obs = obs(1.0)
+action = agent._apply({'tool': 'press_key', 'params': {'key': 'Space'}, 'also_write': 'dodge', 'write_from': 'xml'}, 1.0, None)
+assert action.tool == 'press_key' and agent.writing == 'dodge' and agent.stats['xml writes'] == 1, (action, agent.stats)
+agent._apply({'tool': 'press_key', 'params': {'key': 'Space'}, 'also_write': 'other', 'write_from': 'line'}, 2.0, None)
+assert agent.writing == 'dodge' and agent.stats['line writes with an action'] == 1   # one writer at a time
 agent = FakeModel([{'controller': MOVE}])
 agent.verdict = {'verdict': 'REPLACE', 'reason': 'no idea', 'reading': None}
 play(agent, 2.4)
@@ -1162,6 +1173,39 @@ assert qwen.parse('ACTION: click 500 530', 1280, 720) == bare_click, bare_click
 qwen.VARIANT.clear(); qwen.VARIANT.update(variant_before)
 assert 'no pixel arithmetic' in qwen.RULER_TEXT
 assert "VARIANT.get('refine', True)" in open('qwen.py').read()   # F69: the 'no C2' round can switch C2 off
+# F70 A/B: Qwen's own tool call is read: a write next to an action orders a controller, the action still plays
+# (v42 ruler off_line 0.2 s, verbatim); a WRITE line after an ACTION line does the same; a reply with only a tool
+# call plays its command; a write alone stays a write
+variant_before = dict(qwen.VARIANT)
+qwen.VARIANT['proto'] = 'line'
+v42 = """Progress: 0
+State: menu
+ACTION: press Space; wait 800
+
+I'll start the game and then request a steering controller, since staying on the moving green line needs fast reactions.
+
+<tool_call>
+<function=write>
+<parameter=goal>
+In the OFF LINE game, keep the player on the green line to score. The playfield is the central square. The player moves with arrow keys.
+</parameter>
+</function>
+</tool_call>"""
+d = qwen.parse(v42, 1280, 720)
+assert d['tool'] == 'sequence' and d['also_write'].startswith('In the OFF LINE game') and d['write_from'] == 'xml', d
+d = qwen.parse('State: playing\nACTION: press ArrowUp\nWRITE: stay on the line', 1280, 720)
+assert d['tool'] == 'sequence' and d['also_write'] == 'stay on the line' and d['write_from'] == 'line', d
+assert qwen.parse('State: playing\nWRITE: stay on the line', 1280, 720) == {'write': 'stay on the line'}
+assert qwen.parse('State: playing\nACTION: WRITE: stay on the line', 1280, 720) == {'write': 'stay on the line'}
+d = qwen.parse('State: playing\n<tool_call>\n<function=call>\n<parameter=cmd> press ArrowLeft; wait 300\n</parameter>\n</function>\n</tool_call>', 1280, 720)
+assert d['tool'] == 'sequence' and d['from_xml'] and d['params']['steps'][0]['keys'] == ['ArrowLeft'], d
+d = qwen.parse('<tool_call>\n<function=submit>\n<parameter=action>{"action": "click 500 300"}</parameter>\n</function>\n</tool_call>', 1000, 1000)
+assert d['params']['steps'][0]['x'] == 500 and d['from_xml'], d
+assert qwen.parse('<tool_call><function=write><parameter=goal>dodge orange</parameter></function></tool_call>', 1000, 1000) == {'write': 'dodge orange'}
+# an ACTION line and a copy of it in the tool call: played once, from the line
+d = qwen.parse('ACTION: press Space\n<tool_call>\n<function=call>\n<parameter=cmd>\nmove up the line\n</parameter></function></tool_call>', 1000, 1000)
+assert d['params']['steps'][0]['keys'] == ['Space'] and 'from_xml' not in d, d
+qwen.VARIANT.clear(); qwen.VARIANT.update(variant_before)
 # F67: a chain that ends in a bare 'keyup' releases what it holds (v42 off_line: 19 such replies failed)
 bare = qwen.commands('keydown ArrowUp; wait 1200; keyup')['params']['steps']
 assert bare[0]['keys'] == ['ArrowUp'] and bare[-1]['keys'] == [], bare
@@ -1179,7 +1223,7 @@ class FakeServer(http.server.BaseHTTPRequestHandler):
         cut = FakeServer.cut and FakeServer.body.get('chat_template_kwargs', {}).get('enable_thinking')   # thought until max_tokens
         lp = {'logprobs': {'content': [{'top_logprobs': FakeServer.top}]}} if FakeServer.top and FakeServer.body.get('top_logprobs') else {}
         fin = {'finish_reason': FakeServer.ending} if FakeServer.ending else {}
-        out = json.dumps({'choices': [{'message': {'content': '' if cut else FakeServer.reply, **({'reasoning_content': FakeServer.thought} if cut else {})}, **lp, **fin}], 'usage': {'completion_tokens': 20, 'prompt_tokens': 700}}).encode()
+        out = json.dumps({'choices': [{'message': {'content': '' if cut else FakeServer.reply, **({'reasoning_content': FakeServer.thought} if cut else {})}, **lp, **fin}], 'usage': {'completion_tokens': 20, 'prompt_tokens': 700, 'prompt_tokens_details': {'cached_tokens': 300}}}).encode()
         self.send_response(200), self.end_headers(), self.wfile.write(out)
     def log_message(self, *args): pass
 
@@ -1196,10 +1240,11 @@ assert decision['updates']['progress'] == ('score 1,250', 1250.0) and decision['
 assert FakeServer.body['priority'] == 0, FakeServer.body   # the player goes first
 assert FakeServer.body['model'] == 'qwen' and FakeServer.body['chat_template_kwargs'] == {'enable_thinking': False}, FakeServer.body
 user = FakeServer.body['messages'][1]['content']
-assert [c['type'] for c in user] == ['image_url', 'text', 'text', 'image_url'], user   # the screen first and last
-assert user[0] == user[3] and user[0]['image_url']['url'].startswith('data:image/jpeg;base64,'), user
-assert user[1]['text'].startswith('Brief: d') and 'ready' in user[2]['text'] and 'Brief' not in user[2]['text'], user
+assert [c['type'] for c in user] == ['text', 'image_url', 'text', 'image_url'], user   # F70 2: the lead, then the screen; the screen last again
+assert user[1]['image_url']['url'].startswith('data:image/jpeg;base64,') and user[1] != user[3], user   # F70 3: the last copy smaller
+assert user[0]['text'].startswith('Brief: d') and 'ready' in user[2]['text'] and 'Brief' not in user[2]['text'], user
 assert agent.replies[-1][5] == 'player' and agent.replies[-1][6] == 1 and agent.replies[-1][7] == 700, agent.replies[-1]
+assert agent.replies[-1][9] == 300, agent.replies[-1]   # F70 2: the tokens the prefix cache served
 assert decision['updates']['log'] == '[ready] {"tool":"click","params":{"x":0,"y":999}}', decision['updates']['log']
 assert 'Controller library' in user[2]['text'] and FakeServer.body['max_tokens'] == 300
 agent.entry = {'id': 1, 'readings': []}
@@ -1217,8 +1262,8 @@ agent.last_frames.extend([(i, o.image) for i in range(8)])
 FakeServer.reply = 'Lesson: a red shot hit the ship; dodge earlier\nCause: hit by danger'
 assert agent.analyse(o, 'lesson', agent._view(5.0)) == {'lesson': 'a red shot hit the ship; dodge earlier'}
 content = FakeServer.body['messages'][1]['content']
-assert [c['type'] for c in content] == ['image_url', 'text'] + ['image_url'] * 5 + ['text', 'image_url'] \
-    and FakeServer.body['priority'] == 1, content   # the current screen twice, the older ones once in between
+assert [c['type'] for c in content] == ['text', 'image_url'] + ['image_url'] * 5 + ['text', 'image_url'] \
+    and FakeServer.body['priority'] == 1, content   # the lead, the current screen twice, the older ones once in between
 FakeServer.reply = 'Type: shooter\nProgress display: 380,0,420,40\nWhat counts: money'
 assert agent.analyse(o, 'note', agent._view(5.0)) == {'note': FakeServer.reply, 'display_box': (380, 0, 420, 40), 'metrics': [],
                                                       'waits': None, 'stages': []}
@@ -1270,7 +1315,7 @@ FakeServer.reply = 'Yes'
 assert agent.trigger(o, 'the gap is ahead') is True
 assert FakeServer.body['max_tokens'] == 1 and FakeServer.body['priority'] == 0, FakeServer.body   # one token, beside the player
 jeff = FakeServer.body['messages'][1]['content']
-assert 'Condition: the gap is ahead' in jeff[1]['text'] and jeff[0] == jeff[-1], jeff
+assert 'Condition: the gap is ahead' in jeff[0]['text'] and jeff[1]['type'] == jeff[-1]['type'] == 'image_url', jeff   # F70 2: brief and condition before the screen
 FakeServer.reply = 'No.'
 assert agent.trigger(o, 'the gap is ahead') is False
 # Jev-style: with logprobs, P(Yes) against JEFF_YES decides, not the word
@@ -1397,7 +1442,7 @@ agent.memory['note'], agent.memory['mode'], agent.locked = 'Type: shooter', 'tur
 qwen.Agent.playbook = 'Recruit first, then attack the weakest neighbour.'
 FakeServer.reply = '{"tool":"click","params":{"x":0,"y":999}}'
 agent.think(o, 'ready', agent._view(5.0))
-assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and FakeServer.body['max_tokens'] == 300 + qwen.WORLD_TOKENS + qwen.SLOW_THINK_TOKENS == 1300
+assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and FakeServer.body['max_tokens'] == 300 + qwen.WORLD_TOKENS + qwen.SLOW_THINK_TOKENS == 1200
 assert 'waits for your input' in FakeServer.body['messages'][0]['content'] and 'never only wait' not in FakeServer.body['messages'][0]['content']
 asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
 assert 'there is time to think' in asked and 'Playbook from earlier attempts at this game:\nRecruit first' in asked, asked
@@ -1449,6 +1494,21 @@ FakeServer.reply = 'State: playing\nACTION: click 700 505 dig block'
 decision = agent.think(o, 'ready', view)
 assert agent.stats['clicks refined'] + agent.stats['clicks kept'] == before and agent.replies[-1][5] == 'player', agent.replies[-1]
 assert (decision['params']['steps'][0]['x'], decision['params']['steps'][0]['y']) == (44, 23), decision
+# F70 4: in play after an input did nothing, the first named click is looked up again, wide then narrow
+view = agent._view(5.0)
+view.update(slow=False, menu=False, relook=True)
+before = agent.stats['clicks refined'] + agent.stats['clicks kept']
+replies = ['State: playing\nACTION: click 700 505 Send army; click 100 100 dig block', '500,500', 'Yes', 'No', '500,500', 'Yes', 'No']
+server.RequestHandlerClass = Ordered
+decision = agent.think(o, 'ready', view)
+server.RequestHandlerClass = FakeServer
+assert not replies and agent.stats['clicks refined'] + agent.stats['clicks kept'] == before + 1, replies
+assert any(e.startswith('C2 relook: Send army') for _, e in agent.events), agent.events[-3:]
+qwen.VARIANT['refine'] = False   # F69's 'no C2' round: no relook either
+FakeServer.reply = 'State: playing\nACTION: click 700 505 Send army'
+agent.think(o, 'ready', view)
+assert agent.replies[-1][5] == 'player', agent.replies[-1]
+qwen.VARIANT.pop('refine')
 # F63: a game-over screen has buttons too: 'State: game_over' with a named click gets the menu crop
 view = agent._view(5.0)
 view.update(slow=False, menu=False)
@@ -1531,20 +1591,26 @@ FakeServer.cut = False
 asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
 assert agent.replies[-1][1].endswith('(no thinking)') and 'write the board' not in asked, agent.replies[-1]
 agent.memory['mode'], agent.locked, agent.cut_thoughts, agent.memory['note'] = None, None, 0, None
-# A: a slow player writes a world model; it comes back next move, stays out of the reply log, a round end clears it
-assert qwen.world_of('World model: tiles slide\nGoal: sort 1-15\nPlan: click 8\nACTION: click 1 1') == \
-    'World model: tiles slide\nGoal: sort 1-15\nPlan: click 8' and qwen.world_of('ACTION: click 1 1') is None
-agent.memory['mode'], agent.memory['world'], agent.locked = 'turn-based', 'World model: tiles slide', True
+# A, F70 5b: a slow player writes three note lines; they come back next move (after the screen, F70 2), stay out
+# of the reply log, a round end clears them; the old 'World model' and 'Goal' lines are no longer kept
+assert qwen.world_of('World model: tiles slide\nGoal: sort 1-15\nPlan: click 8\nACTION: click 1 1') == 'Plan: click 8' \
+    and qwen.world_of('ACTION: click 1 1') is None
+agent.memory['mode'], agent.memory['world'], agent.locked = 'turn-based', 'Plan: click 8', True
 FakeServer.reply = ('World model: a 4x4 sliding puzzle\nAction model: a click on a tile next to the hole slides it\n'
                     'Progress: 1\nState: playing\n{"tool":"click","params":{"x":0,"y":999}}')
 decision = agent.think(o, 'ready', agent._view(5.0))
-asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
-assert 'write your world model' in asked and 'Your world model from your last move:\nWorld model: tiles slide' in asked, asked
-assert decision['updates']['world'] == 'World model: a 4x4 sliding puzzle\nAction model: a click on a tile next to the hole slides it'
+parts = FakeServer.body['messages'][1]['content']
+asked = ' '.join(c.get('text', '') for c in parts)
+assert 'update your notes' in asked and 'Your notes from your last move:\nPlan: click 8' in asked, asked
+kinds = [c['type'] for c in parts]
+assert kinds[0] == 'text' and kinds[1] == 'image_url' and kinds[-1] == 'image_url', kinds   # F70 2: the lead before the screen
+assert 'Brief:' in parts[0]['text'] and 'Your notes from' not in parts[0]['text']   # the move's part after it
+assert len(parts[-1]['image_url']['url']) < len(parts[1]['image_url']['url'])   # F70 3: the last copy smaller
+assert decision['updates']['world'] == 'Action model: a click on a tile next to the hole slides it'
 assert 'World model' not in decision['updates']['log'], decision['updates']['log']
 assert FakeServer.body['max_tokens'] == 300 + qwen.WORLD_TOKENS + qwen.SLOW_THINK_TOKENS
 agent._update(decision['updates'], 5.0)
-assert agent.memory['world'].startswith('World model: a 4x4')
+assert agent.memory['world'].startswith('Action model: a click')
 # plan 31 c: a cut thought goes into the no-thinking reply; while that reply still gives a command, thinking stays on
 agent.memory['mode'] = 'turn-based'
 FakeServer.cut, FakeServer.thought, agent.cut_thoughts = True, 'The stairs are left of me, so I go left.', 0

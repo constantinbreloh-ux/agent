@@ -116,6 +116,7 @@ Then exactly one of:
 - WRITE: <goal>    a writer writes a controller for this goal (what it should find on screen and what it
                    should do) in about 10 s while you keep playing; it starts by itself when ready.
                    Ask for one when the game needs fast reactions (dodging, aiming, steering, timing).
+                   To play now and order one at once, put WRITE: <goal> on its own line after the ACTION line.
 Work toward the next milestone not reached yet (listed above, if any); a sequence can do several steps at once.
 Prefer a sequence for fixed routes and menu paths. If a menu or game-over screen shows, start the game the
 way the brief or the screen says: click the button itself (a box with its label, often below the title), never
@@ -345,13 +346,16 @@ BOARD = ('Before deciding, write the board as you see it now: a line "Board:", t
          'what you meant? A strip of small blocks or a bar along an edge that changes every move is a timer or move '
          'counter, not part of the board: leave it out and never click through it.\n')   # E: from the ARC-AGI-3 winner's prompt
 # A (ARC-AGI-3 milestone 1 winner, F38): a world model the player rewrites each move and gets back on the next
-WORLD_LABELS = ('World model', 'Goal', 'Action model', 'Open questions', 'Plan')
+# F70 5b (v42 blarglike: the five lines were 18-31 % of the output, ~43-74 s a game): three lines; 'World model'
+# and 'Goal' went (the goal is in the note, the state on the screen), the Action model line was the useful one
+WORLD_LABELS = ('Action model', 'Open questions', 'Plan')
+WORLD_OLD_LABELS = ('World model', 'Goal')   # still kept out of the log if a reply writes them
 # v21 petty: written before the action, the five lines ended 16 replies (temperature 0) with no ACTION line at all
-WORLD = ('After your ACTION line, write your world model: copy the one from your last move and revise what the screen '
-         'now contradicts, one short line each:\nWorld model: <what is on the screen and how it works>\n'
-         'Goal: <what wins or scores>\nAction model: <what each input you tried did, and what did nothing>\n'
-         'Open questions: <what you do not know yet, and the move that would tell>\nPlan: <the next 1-3 moves>\n')
-WORLD_TOKENS = 200   # the five lines, on top of the 300 a reply gets
+WORLD = ('After your ACTION line, update your notes, one short line each (at most 15 words):\n'
+         'Action model: <what each input you tried did, and what did nothing>\n'
+         'Open questions: <the one thing you do not know yet, and the move that would tell>\n'
+         'Plan: <the next 1-3 moves>\n')
+WORLD_TOKENS = 100   # the three lines, on top of the 300 a reply gets
 DEVELOP_THINK_TOKENS = 10500   # run B: 2500 (+1500 code) ran out mid-thought in 36 of 39 calls; offline, time is cheap
 
 MISSING_ASK = '''
@@ -369,6 +373,7 @@ ZOOM_LOCATE = '''The image is an enlarged part of a game screen. Find the named 
 x,y on a 0-999 grid over this image (x: left to right, y: top to bottom), e.g. 412,230, or none if it is not in the
 image, and nothing else.'''
 ZOOM = 0.3          # C2: the crop around a named click, as a share of the screen's width and height (about 2.5x zoom)
+ZOOM_FINE = 0.15    # F70 4: the second, narrow crop of a relook, about 6.7x
 ZOOM_MENU = 0.7     # F57: on a menu, before any lock: start clicks hit the title 240-260 px above the button (v26)
 MERGE_APART = 0.005  # F61: two named clicks at least this share of the screen diagonal apart ...
 MERGE_ONTO = 0.002   # ... that the lookup puts within this share of each other were merged by it, not found
@@ -384,14 +389,74 @@ JUDGE = '''You check a teammate's quick yes/no answer about a browser game. Look
 whether it shows the condition below right now. Think briefly, then end with one line: Answer: Yes or Answer: No'''
 
 
+# F70 A: Qwen's own tool-call format, which it sometimes appends (v42: 39 player replies; 30 copied the ACTION line,
+# 9 asked the writer next to an action, all ignored then). Read as input, never required.
+XML_CALL = re.compile(r'<tool_call>\s*<function=([^>\s]+)>(.*?)(?:</function>|</tool_call>|$)', re.S)
+XML_PARAM = re.compile(r'<parameter=([^>\s]+)>\s*(.*?)\s*(?:</parameter>|(?=<parameter=)|</function>|$)', re.S)
+XML_BLOCK = re.compile(r'<tool_call>.*?(?:</tool_call>|$)', re.S)
+XML_TEXT_KEYS = ('cmd', 'command', 'action', 'commands', 'text', 'input')
+
+
+def xml_calls(reply):
+    """Qwen's tool format -> [(function, {parameter: value})], a JSON value unpacked ({"action": "..."})."""
+    calls = []
+    for fn, body in XML_CALL.findall(reply):
+        params = {k.lower(): v for k, v in XML_PARAM.findall(body)} or ({'text': body.strip()} if body.strip() else {})
+        for k, v in list(params.items()):
+            if v.lstrip().startswith('{'):
+                try:
+                    inner = json.loads(v)
+                except ValueError:
+                    continue
+                if isinstance(inner, dict):
+                    params.pop(k)
+                    params.update({str(a).lower(): str(b) for a, b in inner.items()})
+        calls.append((fn.lower(), params))
+    return calls
+
+
+def xml_text(params, keys=XML_TEXT_KEYS):
+    return next((params[k].strip() for k in keys if params.get(k, '').strip()), '')
+
+
 def parse(reply, width, height):
-    """The player's reply -> a decision for autopilot.Agent (actions in pixels). Raises ValueError if none."""
+    """The player's reply -> a decision for autopilot.Agent (actions in pixels). Raises ValueError if none.
+    F70: an ACTION line and a WRITE line (or a write call in Qwen's tool format) both count: the action plays and
+    the decision carries 'also_write'; a reply with nothing but a tool call plays the command in it."""
     code = python_block(reply)
     if code:
         return {'controller': code}
+    calls = xml_calls(reply)
+    reply = XML_BLOCK.sub('', reply)   # the tool calls are read above; their bodies are not lines of this reply
+    also = None
     write = re.search(r'^\s*(?:ACTION:\s*)?WRITE:\s*(.+)$', reply, re.M)   # run 6: 'ACTION: WRITE: ...' 12x
-    if write:
+    if write and re.search(r'^\s*(?:ACTION:\s*(?!\s*(?:WRITE|KEEP|REUSE)\b)\S|WHEN:)', reply, re.M):
+        also = {'also_write': write.group(1).strip()[:400], 'write_from': 'line'}
+        reply = reply[:write.start()] + reply[write.end():]
+    elif write:
         return {'write': write.group(1).strip()}
+    if also is None:
+        goal = next((xml_text(p, ('goal',) + XML_TEXT_KEYS) for fn, p in calls if fn == 'write'), '')
+        if goal:
+            also = {'also_write': goal[:400], 'write_from': 'xml'}
+    try:
+        decision = parse_lines(reply, width, height)
+    except ValueError:
+        command = next((xml_text(p) or (fn + ' ' + ' '.join(p.values()) if re.fullmatch(VERBS, fn) else '')
+                        for fn, p in calls if fn != 'write'), '')
+        if command:
+            decision = {**parse_lines('ACTION: ' + command, width, height), 'from_xml': True}
+        elif also:
+            return {'write': also['also_write']}   # only a write call: as a WRITE line
+        else:
+            raise
+    if also and 'tool' in decision:
+        decision.update(also)
+    return decision
+
+
+def parse_lines(reply, width, height):
+    """parse() for the reply's lines: WHEN, ACTION chains, REUSE, KEEP, a JSON tool."""
     # P5, v12: 'ACTION: wait 2000; WHEN: <condition> | press Space' failed 8x: waits before WHEN are dropped (the
     # condition waits anyway); other commands before it still fail, as they would be lost
     when = re.search(r'^\s*(?:ACTION:\s*)?(?:wait\s+\d+\s*;\s*)*WHEN:\s*(.+?)\s*\|\s*(.+)$', reply, re.M)
@@ -760,6 +825,8 @@ def has_action(reply, obs):
 # placed positions right 23.3 % of the time, 75.4 % with a ruler printed on the image, no training): a 0-999 ruler on
 # the top and left edges, outside the screen so it hides nothing. Not on the zoomed crops (locate, Jeff).
 RULER_PX = 22
+LAST_SCALE = 0.71            # F70 3: the screen's second copy in a request, about half the pixels
+FULL_LAST_ROLES = ('locate',)   # ... except where a click is placed off the picture
 RULED_ROLES = ('player', 'checker', 'analyst')
 RULER_TEXT = ('The screenshots carry a ruler on their top and left edges: the 0-999 grid numbers every 100. Read '
               'positions off it and write them as it shows them: no pixel arithmetic, the white margin is not part '
@@ -810,6 +877,7 @@ def yes_probability(top):
     return p['yes'] / (p['yes'] + p['no']) if p['yes'] + p['no'] else None
 
 
+CACHED = threading.local()    # .tokens: this thread's last call's prompt tokens served from the prefix cache
 THOUGHT = threading.local()   # .text: this thread's last thinking (reasoning_content), '' without thinking
 
 
@@ -833,6 +901,8 @@ def chat(messages, max_tokens, priority=0, think=False, top=0):
     if think:
         end += f", thought {len(THOUGHT.text)} chars"
     first = ((choice.get('logprobs') or {}).get('content') or [{}])[0].get('top_logprobs')
+    # F70 2: what the prefix cache served (the server runs with --enable-cache-report); None if it does not say
+    CACHED.tokens = (out['usage'].get('prompt_tokens_details') or {}).get('cached_tokens')
     return choice['message']['content'] or '', out['usage']['completion_tokens'], out['usage'].get('prompt_tokens'), end, first
 
 
@@ -846,35 +916,48 @@ class Agent(AutoPilot):
         super()._reset()
         self.jeff_samples, self.jeff_seen = {}, Counter()   # Jeff check: p band -> kept (t, image, brief, condition, p)
 
-    def ask(self, obs, role, event, system, text, max_tokens, images=(), lead='', think=False, yes=False, zoom=None):
-        """lead: text that changes seldom (brief, note, checks, lessons); text: this call's question; images: older
-        screens, oldest first. The current screen goes both first and last, so the model reads everything with it in
-        view and answers right after seeing it again. Cost: its image tokens twice, and the prefix cache ends at the
-        system prompt, since the screen changes every call. yes=True: returns (reply, P(Yes) or None)."""
+    def ask(self, obs, role, event, system, text, max_tokens, images=(), lead='', think=False, yes=False, zoom=None,
+            moves=''):
+        """lead: text that changes seldom (brief, note, checks, lessons); moves: what changes every move (board,
+        world model, measured clicks); text: this call's question; images: older screens, oldest first.
+        Order (F70 2): system, lead, screen, older screens, moves, display zoom, question, screen. The lead before
+        the first screen lets the server's prefix cache serve it (v42: 1088 of 3686 player tokens cached, the cache
+        ended at the first screen). The current screen goes first and last, so the model reads everything with it
+        in view and answers right after seeing it again; the last copy goes at about half the pixels (F70 3).
+        yes=True: returns (reply, P(Yes) or None)."""
         # F66 2b, on in the defaults since F68. The ruler's labels are the 0-999 grid of the screen itself, so a
         # position read off it goes into the command as it is; parse() maps grid to screen pixels as without it.
         ruled = VARIANT.get('ruler') and role in RULED_ROLES
         if ruled:
             self.stats['ruler images'] += 1
             text = RULER_TEXT + text
+        def picture(frame):
+            out = io.BytesIO()
+            frame.save(out, 'JPEG', quality=90)
+            return {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,'
+                                                              + base64.b64encode(out.getvalue()).decode()}}
         pictures = []
         for jpeg in [*images, obs.image]:
             frame = Image.open(io.BytesIO(jpeg)).convert('RGB')
             frame.thumbnail((768, 768))
             if ruled:
                 frame = with_ruler(frame)
-            out = io.BytesIO()
-            frame.save(out, 'JPEG', quality=90)
-            pictures.append({'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,'
-                                                                       + base64.b64encode(out.getvalue()).decode()}})
+            pictures.append(picture(frame))
         *older, now = pictures
+        # F70 3 (SLP-half, 2611.30909: the repeated screen at half the token budget did as well, at less latency;
+        # -1.1 points on pure grounding there, so the click roles keep the full copy)
+        last = now
+        if role not in FULL_LAST_ROLES:
+            last = picture(frame.resize((max(1, round(frame.width * LAST_SCALE)), max(1, round(frame.height * LAST_SCALE)))))
+            self.stats['half last screens'] += 1
         enlarged = display_crop(obs.image, zoom) if zoom else None   # plan 31 a
         if enlarged:
             self.stats['display zoom sent'] += 1
-        content = [now, *([{'type': 'text', 'text': lead}] if lead else []), *older,
+        content = [*([{'type': 'text', 'text': lead}] if lead else []), now, *older,
+                   *([{'type': 'text', 'text': moves}] if moves else []),
                    *([{'type': 'text', 'text': ZOOM_TEXT}, {'type': 'image_url', 'image_url': {
                        'url': 'data:image/jpeg;base64,' + base64.b64encode(enlarged).decode()}}] if enlarged else []),
-                   {'type': 'text', 'text': text}, now]
+                   {'type': 'text', 'text': text}, last]
         with Agent.lock:
             Agent.in_flight += 1
             together = Agent.in_flight
@@ -889,7 +972,8 @@ class Agent(AutoPilot):
         self.local.end = end   # how this thread's last call ended ('stop', 'length', ...): F54 A2
         p = yes_probability(top) if yes else None
         Agent.replies.append((obs.elapsed_s, f'{role}: {event}', reply + (f' (p {p:.2f})' if p is not None else ''),
-                              time.time() - began, tokens, role, together, prompt_tokens, end))
+                              time.time() - began, tokens, role, together, prompt_tokens, end,
+                              getattr(CACHED, 'tokens', None)))
         return (reply, p) if yes else reply
 
     @staticmethod
@@ -903,6 +987,18 @@ class Agent(AutoPilot):
         return view['note'] + ''.join(f'\nCorrection: {fix}' for fix in view['fixes'][-3:])
 
     def context(self, obs, view):
+        return self.context_static(obs, view) + self.context_moves(view)
+
+    @staticmethod
+    def context_moves(view):
+        """F70 2: what changes every move; it goes after the screen, the rest before it (cached)."""
+        return ((f"Board you wrote before your last move:\n{view['board']}\n" if view.get('board') else '')
+                + (f"Your notes from your last move:\n{view['world']}\n" if view.get('world') else '')
+                + ('Named clicks measured this game, x y on the 0-999 grid (did the screen answer?):\n'
+                   + '\n'.join(view['clicks']) + '\n' if view.get('clicks') else ''))
+
+    def context_static(self, obs, view):
+        """F70 2: what stays the same for many moves: the brief, note, metric, checks, rules, lessons, playbooks."""
         metric = view['metric']
         return (self.brief(obs) + f"Game note:\n{self.note_text(view)}\n"
                 + (f"Current metric assumption: {metric['metric']} (direction {metric['direction']}); "
@@ -923,10 +1019,6 @@ class Agent(AutoPilot):
                    else 'Measured: the controllers play this game better than single actions so far: let them play and '
                    'improve them.\n' if view.get('prefer') == 'controller' else '')
                 + (f"Playbook from earlier attempts at this game:\n{view['playbook']}\n" if view.get('playbook') else '')
-                + (f"Board you wrote before your last move:\n{view['board']}\n" if view.get('board') else '')
-                + (f"Your world model from your last move:\n{view['world']}\n" if view.get('world') else '')
-                + ('Named clicks measured this game, x y on the 0-999 grid (did the screen answer?):\n'
-                   + '\n'.join(view['clicks']) + '\n' if view.get('clicks') else '')
                 + (principles(view['note']) + '\n' if view.get('principles') and principles(view['note']) else '')
                 + (f"Playbook from a similar game ({view['template']['game']}; its positions differ here):\n"
                    f"{view['template']['playbook']}\n" if (view.get('template') or {}).get('playbook') else ''))
@@ -978,7 +1070,8 @@ class Agent(AutoPilot):
             THOUGHT.text = ''
             reply = '' if not thinking else self.ask(
                 obs, 'player', event, player_prompt(slow=True), text + 'Your reply:', out + SLOW_THINK_TOKENS, (),
-                lead=self.context(obs, view), think=True, zoom=box)
+                lead=self.context_static(obs, view), moves=self.context_moves(view), think=True,
+                zoom=box)
             cut = thinking and not reply.strip()   # thought until max_tokens
             thought = getattr(THOUGHT, 'text', '') if cut else ''
             if not reply.strip():   # thought until max_tokens: play without thinking rather than not at all
@@ -991,7 +1084,7 @@ class Agent(AutoPilot):
                     self.stats['cut thoughts carried'] += 1
                 reply = self.ask(obs, 'player', event + (' (cut thought carried)' if carried else ' (no thinking)'),
                                  player_prompt(slow=True), text.replace(BOARD, '') + carried + 'Your reply:', out, (),
-                                 lead=self.context(obs, view), zoom=box)
+                                 lead=self.context_static(obs, view), moves=self.context_moves(view), zoom=box)
             if thinking:   # a cut counts only if not even the carried thought gave a command
                 self.cut_thoughts = 0 if has_action(reply, obs) else self.cut_thoughts + 1
                 self.cuts_in_row = self.cuts_in_row + 1 if cut else 0
@@ -999,7 +1092,7 @@ class Agent(AutoPilot):
                     self.events.append((obs.elapsed_s, f'{THINK_CUTS} thoughts in a row gave no command: no more thinking this game'))
         else:
             reply = self.ask(obs, 'player', event, player_prompt(), text + 'Your reply:', 300, (),
-                             lead=self.context(obs, view), zoom=box)
+                             lead=self.context_static(obs, view), moves=self.context_moves(view), zoom=box)
         # F64 E1 (review v40: 45 re-asks, 53 s): a cut reply whose trimmed chain holds a command is played, not re-asked
         if getattr(self.local, 'end', '').startswith('length') and not has_action(trim_cut(reply)[0], obs):
             # F60: cut at max_tokens before any command (a runaway board or list): one short re-ask at once, without
@@ -1007,7 +1100,8 @@ class Agent(AutoPilot):
             self.stats['player cut re-asked'] += 1
             short = text.replace(BOARD, '').replace(WORLD, '')
             reply = self.ask(obs, 'player', event + ' (cut, asked again)', player_prompt(slow=bool(view.get('slow'))),
-                             short + RE_ASK + 'Your reply:', 300, (), lead=self.context(obs, view), zoom=box)
+                             short + RE_ASK + 'Your reply:', 300, (), lead=self.context_static(obs, view),
+                             moves=self.context_moves(view), zoom=box)
         if getattr(self.local, 'end', '').startswith('length'):   # F54 A2: cut at max_tokens: last command unfinished
             reply, dropped = trim_cut(reply)
             self.stats['player cut'] += 1
@@ -1024,9 +1118,13 @@ class Agent(AutoPilot):
         said = state_of(reply)
         on_menu = said in ('menu', 'game_over', 'level_end') if said else bool(view.get('menu'))
         # F69 (user): with the ruler C2 moved clicks ~15 px, without it ~75 px (v42); a test round turns it off
-        if targets and (view.get('slow') or on_menu) and VARIANT.get('refine', True):   # C2: there is time to place each named click exactly
+        # F70 4: in a real-time play field only after an input there did nothing (the effect check), and only the
+        # first named click, coarse then fine (2611.26904: objects gain most at 6-12x)
+        relook = bool(view.get('relook')) and not view.get('slow') and not on_menu
+        if targets and (view.get('slow') or on_menu or relook) and VARIANT.get('refine', True):   # C2: there is time to place each named click exactly
             menu = on_menu and not view.get('slow')   # F57: menus too, a wider crop, never the control arm
-            self.refine(obs, decision['params']['steps'], targets[:ZOOM_CLICKS], menu)
+            self.refine(obs, decision['params']['steps'], targets[:1] if relook else targets[:ZOOM_CLICKS], menu,
+                        fine=relook)
         if targets and decision.get('tool') == 'sequence':   # Z4: the conductor measures whether each click worked
             steps, w, h = decision['params']['steps'], obs.info['width'], obs.info['height']
             decision['named'] = [(name[:40], round(steps[i]['x'] * GRID / w), round(steps[i]['y'] * GRID / h))
@@ -1034,7 +1132,7 @@ class Agent(AutoPilot):
         decision['updates'] = {
             'state': state_of(reply),
             'log': f'[{event[:60]}] ' + ' '.join(' '.join(line for line in reply.splitlines()   # these are kept apart
-                                                          if not re.match(r'\s*(Progress|State|Note|' + '|'.join(WORLD_LABELS)
+                                                          if not re.match(r'\s*(Progress|State|Note|' + '|'.join(WORLD_LABELS + WORLD_OLD_LABELS)
                                                                           + r'):', line)).split())[:200],
             'progress': progress and (progress.group(1).strip()[:40], first_number(progress.group(1))),
             'note_fix': fix and fix.group(1).strip()[:200],
@@ -1044,17 +1142,20 @@ class Agent(AutoPilot):
         }
         return decision
 
-    def refine(self, obs, steps, targets, menu=False):
+    def refine(self, obs, steps, targets, menu=False, fine=False):
         """C2 (GUI-Lens, arXiv 2608.03270): v8, glitched_15: 'playbook coords were too low/right, so earlier
         clicks missed'. Each named click or drag start is looked for in an enlarged crop around it; Jeff checks a ring
         drawn at the spot. C2 check (v9: no visible gain): every other move keeps the player's spots (control arm);
         c2_outcome counts how often the screen answered a move, per arm."""
-        arm = 'menu' if menu else 'refined' if self.c2_moves % 2 == 0 else 'control'
-        self.c2_moves += not menu
+        arm = 'relook' if fine else 'menu' if menu else 'refined' if self.c2_moves % 2 == 0 else 'control'
+        self.c2_moves += not (menu or fine)
         found = []
         for i, name in targets:
             x, y = steps[i]['x'], steps[i]['y']
-            found.append((i, name, x, y, self.pinpoint(obs, x, y, name, ZOOM_MENU if menu else ZOOM)))
+            spot = self.pinpoint(obs, x, y, name, ZOOM_MENU if menu or fine else ZOOM)
+            if fine and spot:   # F70 4: the wide crop finds the thing, a narrow one around it places the click
+                spot = self.pinpoint(obs, *spot, name, ZOOM_FINE) or spot
+            found.append((i, name, x, y, spot))
         # F61: clicks the player put apart that the lookup puts on one spot lost their own target (v38 cavebots: ten
         # 'dig block' clicks 18 px apart all went to one spot 200-300 px away): those keep the player's spots
         width, height = Image.open(io.BytesIO(obs.image)).size
@@ -1076,7 +1177,7 @@ class Agent(AutoPilot):
             self.stats['clicks refined'] += 1
             self.stats['C2 shift px'] += shift
             self.events.append((obs.elapsed_s, f'C2 {arm}: {name[:40]} {x},{y} -> {spot[0]},{spot[1]} ({shift} px)'))
-            if arm in ('refined', 'menu'):
+            if arm in ('refined', 'menu', 'relook'):
                 for later in steps[i:i + 2]:   # the click and the release step after it
                     if (later.get('x'), later.get('y')) == (x, y):
                         later['x'], later['y'] = spot

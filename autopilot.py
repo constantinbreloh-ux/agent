@@ -63,6 +63,7 @@ NOTE_KEYS_TRIED = 4        # F64 B2: at most this many unused note keys pressed 
 SAME_LIVES = 3             # F66 1a: this many alike, short lives of one controller: written anew, not restarted
 SAME_SPREAD = 0.25         # ... alike: within this share of their mean
 SAME_SHORT = 0.8           # ... short: their mean below this share of the game's longest attempt
+RELOOK_S = 20              # F70 4: after an input in play did nothing (Jeff), named clicks are looked up this long
 DEATH_LOOP_LIVES = 2       # F68 3: lives a controller lost before the checker judges it by its best per life
 EFFECT_BIN = 60            # F66 2a: inputs aimed within the same cell of this many grid units count as one spot
 EFFECT_WAIT_S = 1.5        # ... Jeff compares the spot this long after the input
@@ -842,6 +843,7 @@ class Agent:
                 'metric': self.metric(), 'constraints': list(m['constraints']), 'prefer': self.prefer,
                 'stages': [dict(s) for s in m['stages']],
                 'board': m['board'], 'clicks': list(m['clicks']), 'world': m['world'],
+                'relook': getattr(self, 'relook_until', 0) > t,
                 'slow': self.slow(), 'menu': self._menu_now(), 'said menu': self._said_menu(), 'playbook': self.playbook, 'template': self.template,
                 'principles': self.principles,
                 'display box': m.get('display_box'),   # plan 31 a
@@ -1403,6 +1405,15 @@ class Agent:
         if decision.get('keep'):
             return None
         self.armed = None   # any new decision replaces an armed action
+        if decision.get('also_write'):   # F70 A/B: the player plays and orders a controller in one reply
+            source = decision.get('write_from', 'line')
+            self.stats['xml writes' if source == 'xml' else 'line writes with an action'] += 1
+            if self.writing is None:
+                self.writing = decision['also_write']
+                self._job('writer', 'writer', self.write, self._obs, self.writing)
+                self.events.append((t, f"writer asked ({source}, the action plays too): {self.writing[:80]}"))
+        if decision.get('from_xml'):
+            self.stats['xml commands'] += 1
         if 'when' in decision:
             self._stop(t, 'ok', 'replaced by an armed action')
             self.probes, self.queue = [], []
@@ -2256,6 +2267,7 @@ class Agent:
             self.effect_nos.pop(cell, None)
             return
         self.stats['effect none'] += 1
+        self.relook_until = t + RELOOK_S   # F70 4: the player's next named clicks in play are looked up again
         self.effect_nos[cell] = self.effect_nos.get(cell, 0) + 1
         if self.effect_nos[cell] >= EFFECT_NOS:
             self.effect_nos.pop(cell)
