@@ -583,6 +583,24 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   real case): an XML-only command under proto json (json proto is used by tests only); <function=click> with y
   before x would swap them; Hermes-style JSON-only <tool_call> bodies are not read (never in player replies).
 
+- F73 Test v43 (F68-F72; rounds 'default' = ruler + C2, 'no C2'; 1 play x 300 s, no submission). Estimate mean
+  default 0.182, no C2 0.132 (v42 default 0.114, ruler 0.174). Per game default / no C2: asteroid 0.137 / 0.172,
+  blarglike 0.054 / 0.001, cavebots 0.465 / 0.238, off_line 0.070 / 0.118. Videos: the differences are not play.
+  blarglike default reached the same Floor 2, score 2 on screen; its 'best reading 50' is a misread (the battery's
+  '/ 50' likely). cavebots: both rounds dig at the tunnel, build bots and keep the core alive to the end (298 s with no
+  game over in 'no C2'); 0.465 vs 0.238 comes from which number was read (Time 279 vs Survival Time 143). off_line:
+  both rounds sit on the line at the bottom and are hit by orange, lives 7-8 s, best 55 / 92. So: no play change
+  measured, and the estimate itself is unreliable where a role misreads the metric (survival games should use the
+  longest attempt; the reading needs a plausibility check). Counters: 'line writes with an action' 2-7 per game
+  (B works, the model now writes WRITE as a line; xml writes 0); 'helper names unshadowed' 6, no controller crashed;
+  'moves without thinking after cuts' blarglike 13 / 4, off_line default 5 (off_line was treated as slow there:
+  player 2.7 s per call, unsicher why); relook 0 everywhere (never triggered: few effect checks while the player
+  clicked); C2 menu moves 7 / 3 in default. Cache: player 768-1280 tokens cached of ~3500, as in v42 (1088). The
+  server's '#cached-token' values are multiples of 64 and never above ~1280: the prefix cache stops at about the
+  system prompt, the lead before the screen is not reused. Cause unsicher (lead not byte-identical between calls,
+  or the hybrid model's state cache only keeping branch points). New: asteroid controllers stopped 2x per round with
+  "hold_keys has no parameter 'buttons'".
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
