@@ -525,6 +525,14 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   without thinking, stat 'moves without thinking after cuts'). Not built: 5 (game overs come from 4 paths - state,
   pixels, start screen, scene; a filter there risks missing real early deaths for little time won). Test plan v43:
   the defaults twice (ROUNDS 'default', 'default again'), to see whether the system plays consistently.
+- F69 Ruler and pixel work (user). The ruler's labels are the 0-999 grid, so positions read off it go into commands
+  unchanged (RULER_TEXT: no pixel arithmetic; test: same click with and without the ruler). Of the pixel work only C2
+  click refinement places the model's clicks: v42 C2 moved clicks median ~15 px with the ruler, ~75 px without (cavebots,
+  up to 325 px). objects(), the effect check, the display zoom and the self search place nothing for the model.
+  Built: VARIANT['refine'] (default True) switches C2 off. Test plan v43 (user's choice, replaces 'default twice'):
+  ROUNDS 'default' (ruler + C2) and 'no C2' (ruler, C2 off). Read: score per game, C2 moves, dead spot refused,
+  effect none. A review-session build order (XML reader, ACTION+WRITE, prefix cache, half-size 2nd screenshot,
+  relook zoom, shorter WORLD) waits for the user's answer; its 5a is F68 4.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.

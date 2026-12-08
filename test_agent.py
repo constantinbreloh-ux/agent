@@ -1161,6 +1161,7 @@ qwen.VARIANT['ruler'] = True
 assert qwen.parse('ACTION: click 500 530', 1280, 720) == bare_click, bare_click
 qwen.VARIANT.clear(); qwen.VARIANT.update(variant_before)
 assert 'no pixel arithmetic' in qwen.RULER_TEXT
+assert "VARIANT.get('refine', True)" in open('qwen.py').read()   # F69: the 'no C2' round can switch C2 off
 # F67: a chain that ends in a bare 'keyup' releases what it holds (v42 off_line: 19 such replies failed)
 bare = qwen.commands('keydown ArrowUp; wait 1200; keyup')['params']['steps']
 assert bare[0]['keys'] == ['ArrowUp'] and bare[-1]['keys'] == [], bare

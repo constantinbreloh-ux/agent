@@ -1023,7 +1023,8 @@ class Agent(AutoPilot):
         # same click 4 % off the button for 20-30 s; the first 'State: menu' reply got it refined onto the button)
         said = state_of(reply)
         on_menu = said in ('menu', 'game_over', 'level_end') if said else bool(view.get('menu'))
-        if targets and (view.get('slow') or on_menu):   # C2: there is time to place each named click exactly
+        # F69 (user): with the ruler C2 moved clicks ~15 px, without it ~75 px (v42); a test round turns it off
+        if targets and (view.get('slow') or on_menu) and VARIANT.get('refine', True):   # C2: there is time to place each named click exactly
             menu = on_menu and not view.get('slow')   # F57: menus too, a wider crop, never the control arm
             self.refine(obs, decision['params']['steps'], targets[:ZOOM_CLICKS], menu)
         if targets and decision.get('tool') == 'sequence':   # Z4: the conductor measures whether each click worked
