@@ -136,6 +136,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 'F70 xml writes / line writes with an action / xml commands': (agent.stats['xml writes'], agent.stats['line writes with an action'], agent.stats['xml commands']),
                 'F74 controller actions repaired / readings held / confirmed / primer calls': (agent.stats['controller actions repaired'], agent.stats['readings held'], agent.stats['readings confirmed'], agent.stats['primer calls']),
                 'F74 player calls with the same system and lead as the one before (share, of calls)': lead_same(replies),
+                'F77 diagnostics': agent.diagnostics(obs.elapsed_s),
                 'F70 C2 relook moves / answered / half last screens': (agent.stats['C2 relook moves'], agent.stats['C2 relook answered'], agent.stats['half last screens']),
                 'ever played': agent.ever_played,
                 'jeff sensor calls': agent.stats['jeff sensor calls'], 'metric': specs[name]['scoring']['metric'], 'score': score,

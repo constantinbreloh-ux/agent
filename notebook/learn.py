@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 PHASE = 'B'
-MINUTES = {'A': 2, 'B': 1, 'C': 2}[PHASE]   # A as the dataset measured idle and reference; B: short attempts, as SIGame
+MINUTES = {'A': 2, 'B': 2, 'C': 2}[PHASE]   # A as the dataset measured idle and reference; B: 2 min (F77, user: overnight run, lives and lessons need time)
 ATTEMPTS = 3
 GAMES = SPLIT['train'] + SPLIT['val'][:7]   # v27 (user): 20 games x 3 attempts; val games give no template (phase C gates on val); None = all train
 USE_PRINCIPLES = False   # phase B: qwen.PRINCIPLES on (strategy: end each turn after 1-3 actions); not named PRINCIPLES: one notebook namespace (v17)
@@ -56,8 +56,19 @@ def rss_mb():
     return int(re.search(r'VmRSS:\s*(\d+)', open('/proc/self/status').read()).group(1)) // 1024
 
 
+def role_times(replies):
+    """F77 8: per role, how many model calls and how much time they took."""
+    out = {}
+    for role in sorted({r[5] for r in replies}):
+        mine = [r for r in replies if r[5] == role]
+        mid = lambda xs: sorted(xs)[len(xs) // 2] if xs else None
+        out[role] = (len(mine), round(sum(r[3] for r in mine)), round(mid([r[3] for r in mine]), 2),
+                     mid([r[7] for r in mine if r[7]]), mid([r[9] for r in mine if len(r) > 9 and r[9] is not None]))
+    return out
+
+
 def save(name, data):
-    json.dump(data, open(f'/kaggle/working/{name}', 'w'), indent=1)   # after every game: survives a crash
+    json.dump(data, open(f'/kaggle/working/{name}', 'w'), indent=1, default=str)   # after every game: survives a crash
 
 
 def replies_text(first):
@@ -149,8 +160,13 @@ def play(name, part, seed=None, playbook=None, templates=(), principles=False, s
            'screen px, play area': (agent.screen_size, agent.track_mem['_track'].get('area')),
            'note type': (re.findall(r'^\s*Type:\s*(.*)$', agent.memory.get('note') or '', re.M) or [None])[0],
            'self keys, own shots': (agent.track_mem['_track'].get('effects'), {str(b): n for b, n in (agent.track_mem['_track'].get('own_bins') or {}).items()}),
-           'wall s': round(time.time() - began), 'notebook RSS MB': rss_mb()}
-    print(json.dumps(row), flush=True)
+           'wall s': round(time.time() - began), 'notebook RSS MB': rss_mb(),
+           # F77 (user, overnight run): data for each open baustelle, and where the model time went per role
+           'F77 diagnostics': agent.diagnostics(end),
+           'F77 roles (calls, total s, median s, median tok in, median tok cached)': role_times(Agent.replies[first:])}
+    print(json.dumps(row, default=str), flush=True)
+    with open('/kaggle/working/events.jsonl', 'a') as out:   # F77: every event of every attempt, for the next day
+        out.write(json.dumps({'game': name, 'part': part, 'events': [(round(t, 1), e) for t, e in agent.events if e != 'ready']}) + '\n')
     developer = {'raw': game.best_value, 'timeline': timeline, 'frames': shots, 'motion': motion(seen, steps),
                  'events': [f'{t:.0f} s: {e[:120]}' for t, e in agent.events
                             if e != 'ready' and not e.startswith('start helper')],
@@ -166,7 +182,7 @@ def play(name, part, seed=None, playbook=None, templates=(), principles=False, s
 
 agent = Agent()
 Agent.replies.clear()
-results, templates, log = [], [], open('/kaggle/working/replies.txt', 'w')
+results, templates, rejected, log = [], [], [], open('/kaggle/working/replies.txt', 'w')
 if PHASE == 'A':
     for part in ('val', 'test'):
         for name in SPLIT[part]:
@@ -209,13 +225,23 @@ else:
         # a tie goes to the later attempt: attempt 1 has no developer code yet (v16: petty, sopwith got no template)
         best = max(range(ATTEMPTS), key=lambda i: (attempts[i]['raw'] is not None, attempts[i]['raw'] or 0, i))
         # a template only from an attempt something played, and only from a train game (v27 also learns on 7 val games)
+        # F77 (user: keep the usable ones): a template needs code or a playbook from an attempt that scored (raw > 0);
+        # the others go to templates_rejected.json with the reason, to read the next day
         if name in SPLIT['train'] and (attempts[best]['code'] or attempts[best]['playbook']):
             spec = extra.load_extra()[name]
-            templates.append({'game': name, 'genre': SPLIT['genre'][name], 'description': spec.description,
-                              'controls': spec.controls, 'raw': attempts[best]['raw'], 'attempt': best + 1,
-                              'raw per attempt': [a['raw'] for a in attempts], 'code': attempts[best]['code'],
-                              'playbook': attempts[best]['playbook']})
+            entry = {'game': name, 'genre': SPLIT['genre'][name], 'description': spec.description,
+                     'controls': spec.controls, 'raw': attempts[best]['raw'], 'attempt': best + 1,
+                     'raw per attempt': [a['raw'] for a in attempts], 'code': attempts[best]['code'],
+                     'playbook': attempts[best]['playbook'],
+                     'improved on attempt 1': (attempts[best]['raw'] or 0) > (attempts[0]['raw'] or 0)}
+            if (attempts[best]['raw'] or 0) > 0:
+                templates.append(entry)
+            else:
+                rejected.append({**entry, 'why': 'no attempt scored'})
+        elif name in SPLIT['train']:
+            rejected.append({'game': name, 'raw per attempt': [a['raw'] for a in attempts], 'why': 'no code or playbook'})
         save('templates.json', templates)
+        save('templates_rejected.json', rejected)
 log.close()
 for part in sorted({r['part'] for r in results}):
     rows = [r for r in results if r['part'] == part and r['normalized'] is not None]

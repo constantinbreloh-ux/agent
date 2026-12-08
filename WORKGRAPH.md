@@ -640,6 +640,18 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   at 1600. So the lead does not change - the server keeps no state at its end; 64 slots and the primer add
   ~200-300 tokens (~20-30 ms a call). Not worth more config work; the cause is inside SGLang's hybrid cache (unsicher).
 
+- F77 Overnight learning run (user: "20 Spiele mit je 3 Durchläufen ... brauchbare Vorlagen ... Datenerheber"). gga-learn
+  phase B, GAMES = 13 train + 7 val, ATTEMPTS 3, MINUTES B 1 -> 2 (lives and lessons need time). Templates: only from a
+  train game whose best attempt scored (raw > 0) -> templates.json; the rest -> templates_rejected.json with the
+  reason; each template says whether it improved on attempt 1. Data per attempt (learn.json 'F77 diagnostics',
+  also play.py's sheet): 1 first playing s / ever played / start helper inputs / menu stuck / back on start, failures
+  by kind; 3 slow moves / answered by the screen / median s between decisions, frozen s, cut thoughts; 4 every life
+  (end, length, cause, controller), seconds from a death to the next controller start, replies dropped, stops;
+  5 lessons with their time, distinct lessons, mean life before vs after the first lesson, first vs second half;
+  6 writes / repairs / repaired actions / stop reasons; 7 stages reached; 8 jeff calls / under a controller, per role
+  calls, total s, median s, tok in, tok cached ('F77 roles'); 9 controller actions refused; metric / held / best.
+  events.jsonl: every event of every attempt. kaggle_run fetches .jsonl too.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.

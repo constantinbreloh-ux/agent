@@ -821,6 +821,8 @@ class Agent:
         # F72 (review tests): one Agent plays every game and _reset starts each; a relook window opened late in one
         # game (t up to ~300 s) would otherwise stay open for most of the next, whose clock starts at 0
         self.relook_until = 0.0
+        self.life_log = []                    # F77: one entry per ended life, see diagnostics()
+        self.move_times, self.move_preview = [], None   # F77 3: when the player decided, the screen then
         self.outlier = None                   # F74 5b: a reading far above the best, waiting for a second one
         self.track_mem = {'_track': {}}       # objects() every step, shared with controllers
         self.facts = None                     # B1-B6: brief_facts() of this game, read at its first step
@@ -1403,6 +1405,7 @@ class Agent:
     def _got_analyst_lesson(self, job, result, here, obs, t):
         if result and result.get('lesson'):
             self.memory['lessons'].append(result['lesson'])
+            self.events.append((t, f"lesson: {result['lesson'][:150]}"))   # F77: when each lesson came
             resource = CONSTRAINTS and resource_of(result['lesson'])
             if resource:
                 self.resources[resource] += 1
@@ -2219,6 +2222,62 @@ class Agent:
             self.events.append((t, f'the model server does not answer ({error!r}): asking again every {SERVER_RETRY_S} s'))
         self.retry_t = t + SERVER_RETRY_S
 
+    def diagnostics(self, end_t):
+        """F77 (user, before the overnight run: data for every open baustelle, read from the logs the next day).
+        Plain numbers and short lists only; each key names the baustelle it serves (reviews/baustellen-v44.md)."""
+        ev = [(t, e) for t, e in self.events if e != 'ready']
+        def norm(e):
+            return re.sub(r'[0-9][0-9.,]*', '#', e)[:80]
+        states = self.memory['states']
+        first_play = next((t for t, s, _ in states if s == 'playing'), None)
+        failures = Counter(norm(e) for _, e in ev if e.startswith((
+            'refused', 'your last reply failed', 'controller crashed', 'jeff failed', 'the game refused'))
+            or ' failed: ' in e)
+        lives = self.life_log
+        restarts = []   # 4: from a life's end to the next controller or player input in play
+        for life in lives:
+            nxt = next((t for t, e in ev if t > life['t'] and e.startswith(('controller #', "writer's #", 'repaired #'))
+                        and ('plays again' in e or 'started' in e or "writer's" in e)), None)
+            restarts.append(None if nxt is None else round(nxt - life['t'], 1))
+        lessons = [(round(t), e[8:90]) for t, e in ev if e.startswith('lesson: ')]
+        half = len(lives) // 2
+        mean = lambda xs: round(sum(xs) / len(xs), 1) if xs else None
+        s = self.stats
+        return {
+            '1 start: first playing at s / ever played / start helper inputs / menu stuck tries / back on start':
+                (first_play, self.ever_played, sum(e.startswith('start helper') for _, e in ev), s['menu stuck tries'],
+                 sum('start screen shows again' in e for _, e in ev)),
+            '1 failures by kind': dict(failures.most_common(12)),
+            '3 slow moves / answered by the screen / seconds between player replies (median)':
+                (s['slow moves'], s['slow moves answered'], self._median_gap()),
+            '3 frozen s / cut thoughts carried / moves without thinking after cuts':
+                (s.get('frozen s', 0), s['cut thoughts carried'], s['moves without thinking after cuts']),
+            '4 lives (end s, length s, cause, controller)': [(l['t'], l['s'], l['why'], l['controller']) for l in lives][:60],
+            '4 seconds from a death to the next controller start': restarts[:60],
+            '4 player replies dropped / controller stops': (s.get('player replies dropped', 0), len(self.stops)),
+            '5 lessons (s, text)': lessons[:12],
+            '5 distinct lessons / mean life before vs after the first lesson': (
+                len({l for _, l in lessons}),
+                mean([l['s'] for l in lives if l['lessons before'] == 0]),
+                mean([l['s'] for l in lives if l['lessons before'] > 0])),
+            '5 mean life first half vs second half': (mean([l['s'] for l in lives[:half]]), mean([l['s'] for l in lives[half:]])),
+            '6 controller writes / repairs / repaired actions / stop reasons':
+                (sum(e.startswith("writer's #") for _, e in ev), sum(e.startswith('repaired #') for _, e in ev),
+                 s['controller actions repaired'], dict(Counter(norm(f'{st}: {r}')[:50] for _, st, r in self.stops).most_common(8))),
+            '7 stages reached at s / milestone checks': ([(st['text'][:40], st['t'] and round(st['t'])) for st in self.memory['stages']],
+                                                         s['stage checks']),
+            '8 jeff calls / under a controller / sensor calls': (s['jeff calls'], s['jeff calls under a controller'], s['jeff sensor calls']),
+            '9 controller actions refused (by the game)': sum('refused' in st for _, st, _ in self.stops),
+            'metric: model / readings held / confirmed / best': ((self.metric() or {}).get('metric'), s['readings held'],
+                                                                 s['readings confirmed'], self.best_reading()),
+        }
+
+    def _median_gap(self):
+        """F77 3: median seconds between the player's decisions (turn-based games: the pace of play)."""
+        ts = sorted(self.move_times)
+        gaps = sorted(b - a for a, b in zip(ts, ts[1:]))
+        return round(gaps[len(gaps) // 2], 1) if gaps else None
+
     def _end_attempt(self, t, why, source):
         if self.over_seen:                # one game over, however many signals report it, until play resumes
             self.events.append((t, f'game over already counted ({why})'))
@@ -2235,6 +2294,9 @@ class Agent:
         if LAYERS:
             self._layer_window(t, ended=True)
         self.over_times.append(t)
+        # F77 (data for baustellen 4-6): each life's end, length, cause and the controller that played it
+        self.life_log.append({'t': round(t, 1), 's': round(ended, 1), 'why': source,
+                              'controller': self.entry and self.entry['id'], 'lessons before': len(self.memory['lessons'])})
         self.attempt_t = self.restart_t = self.resume_t = t
         self.stats[f'game over by {source}'] += 1
         replay = self.exits.get(self.scene_id) or (self.start_exit if self.on_start else [])

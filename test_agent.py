@@ -3,6 +3,7 @@ import io
 import sys
 import time
 from collections import Counter
+import json
 import types
 from dataclasses import dataclass, field
 
@@ -448,6 +449,22 @@ agent._read(5.0, 50.0, 'playing')
 assert agent.best_reading() == 2.0 and agent.stats['readings held'] == 2   # a lone outlier again: still held
 agent._read(6.0, 40.0, 'playing')
 assert agent.best_reading() == 50.0 and agent.stats['readings confirmed'] == 1, agent.memory['numbers']
+# F77: the diagnostics of an attempt: lives with their controller, the gap to the next controller, lessons
+agent = Agent()
+agent._obs = obs(1.0)
+agent.memory['states'] = [(2.0, 'playing', 'player')]
+agent.entry, agent.controller_start = agent._new_entry(MOVE, 0.0), 2.0
+agent._end_attempt(10.0, 'test', 'state')
+agent.events += [(12.5, 'controller #1 plays again'), (13.0, 'lesson: dodge earlier'), (20.0, 'your last reply failed: x 12')]
+agent._got_analyst_lesson({}, {'lesson': 'dodge earlier'}, True, None, 13.0)
+agent.over_seen = False
+agent._end_attempt(30.0, 'test', 'state')
+d = agent.diagnostics(31.0)
+assert d['4 lives (end s, length s, cause, controller)'][0] == (10.0, 10.0, 'state', 1), d
+assert d['4 seconds from a death to the next controller start'][0] == 2.5, d
+assert d['5 distinct lessons / mean life before vs after the first lesson'][0] == 1 and d['1 start: first playing at s / ever played / start helper inputs / menu stuck tries / back on start'][0] == 2.0
+assert d['1 failures by kind'] == {'your last reply failed: x #': 1}, d['1 failures by kind']
+json.dumps(d, default=str)   # the notebooks print it as JSON
 # F70 4: an input that changed nothing opens RELOOK_S of looking named clicks up again
 agent = Agent()
 agent._got_jeff_effect({'cell': (1, 1), 'grid': (100, 100), 'name': ''}, False, True, None, 10.0)

@@ -1070,6 +1070,13 @@ class Agent(AutoPilot):
     # --- the roles ---
 
     def think(self, obs, event, view):
+        # F77 3: did the screen answer the player's last move (by the next decision)? Counted in games that wait
+        self.move_times.append(obs.elapsed_s)
+        if self.move_preview is not None and view.get('slow'):
+            self.stats['slow moves'] += 1
+            changed = (np.abs(preview(Image.open(io.BytesIO(obs.image))) - self.move_preview) > NOVEL_PIXEL).mean()
+            self.stats['slow moves answered'] += int(changed >= C2_CHANGED)
+        self.move_preview = preview(Image.open(io.BytesIO(obs.image)))
         playing = view['playing']
         box = view.get('display box') if view.get('metric') else None   # plan 31 a: the display, enlarged
         text = (f"Time left: {obs.info['remaining_s']:.0f} s.\n"
@@ -1282,6 +1289,8 @@ class Agent(AutoPilot):
                                    'ring changed (it moved, appeared, was removed, was built or was opened)')
 
     def trigger(self, obs, condition):
+        if self.controller is not None:
+            self.stats['jeff calls under a controller'] += 1   # F77 8
         reply, p = self.ask(obs, 'jeff', condition[:60], JEFF, 'Answer:', 1,
                             lead=self.brief(obs) + f'Condition: {condition}\n', yes=True)
         if p is None:   # the server sent no logprobs: the word decides
