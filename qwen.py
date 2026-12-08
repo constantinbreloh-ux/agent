@@ -10,6 +10,7 @@ import threading
 import time
 import types
 import urllib.request
+import zlib
 from collections import Counter
 
 import numpy as np
@@ -754,6 +755,17 @@ def first_number(text):
     return float(found.group(0).replace(',', '')) if found else None
 
 
+def metric_number(reply, line, metric):
+    """F74 5a (v43: 'Progress: 23' was the battery while the same reply said 'Score 1'): the number written right after
+    the metric's own name in the reply wins over the first number of its Progress line."""
+    name = ((metric or {}).get('metric') or '').strip()
+    if name and len(name.split()) <= 4:
+        named = re.search(rf'\b{re.escape(name)}\b\s*[:=]?\s*(-?\d[\d,]*\.?\d*)', reply, re.I)
+        if named:
+            return float(named.group(1).replace(',', '').rstrip('.'))
+    return first_number(line)
+
+
 def palette(jpegs, shown=20, least=0.0002):
     """The colors of the screens as control() gets them (frame: 0-999 grid, NEAREST), for the developer, who would
     otherwise guess them from small JPEG previews (run 4: a player color it never checked). Bins of 32 per channel."""
@@ -882,6 +894,11 @@ def yes_probability(top):
     return p['yes'] / (p['yes'] + p['no']) if p['yes'] + p['no'] else None
 
 
+def fingerprint(text):
+    """F74 4b: length and a short hash, to tell 'the lead changed' from 'the server kept no state' in the log."""
+    return f"{len(text)}/{zlib.crc32(text.encode()):08x}" if text else ''
+
+
 CACHED = threading.local()    # .tokens: this thread's last call's prompt tokens served from the prefix cache
 THOUGHT = threading.local()   # .text: this thread's last thinking (reasoning_content), '' without thinking
 
@@ -955,6 +972,18 @@ class Agent(AutoPilot):
         if role not in FULL_LAST_ROLES:
             last = picture(frame.resize((max(1, round(frame.width * LAST_SCALE)), max(1, round(frame.height * LAST_SCALE)))))
             self.stats['half last screens'] += 1
+        if VARIANT.get('primer') and role == 'player' and lead and fingerprint(lead) != getattr(self, 'primed', None):
+            # F74 4c, a test variant: a 1-token request with only the system prompt and the new lead, low priority, so
+            # the server holds a state where the next player calls branch off (Jeff hit to 704 where a request ended)
+            self.primed = fingerprint(lead)
+            self.stats['primer calls'] += 1
+            def prime():
+                try:
+                    chat([{'role': 'system', 'content': system},
+                          {'role': 'user', 'content': [{'type': 'text', 'text': lead}]}], 1, priority=2)
+                except Exception:
+                    pass   # a lost primer costs only the cache it would have made
+            threading.Thread(target=prime, daemon=True).start()
         enlarged = display_crop(obs.image, zoom) if zoom else None   # plan 31 a
         if enlarged:
             self.stats['display zoom sent'] += 1
@@ -978,7 +1007,7 @@ class Agent(AutoPilot):
         p = yes_probability(top) if yes else None
         Agent.replies.append((obs.elapsed_s, f'{role}: {event}', reply + (f' (p {p:.2f})' if p is not None else ''),
                               time.time() - began, tokens, role, together, prompt_tokens, end,
-                              getattr(CACHED, 'tokens', None)))
+                              getattr(CACHED, 'tokens', None), (fingerprint(system), fingerprint(lead))))
         return (reply, p) if yes else reply
 
     @staticmethod
@@ -1139,7 +1168,7 @@ class Agent(AutoPilot):
             'log': f'[{event[:60]}] ' + ' '.join(' '.join(line for line in reply.splitlines()   # these are kept apart
                                                           if not re.match(r'\s*(Progress|State|Note|' + '|'.join(WORLD_LABELS + WORLD_OLD_LABELS)
                                                                           + r'):', line)).split())[:200],
-            'progress': progress and (progress.group(1).strip()[:40], first_number(progress.group(1))),
+            'progress': progress and (progress.group(1).strip()[:40], metric_number(reply, progress.group(1), view.get('metric'))),
             'note_fix': fix and fix.group(1).strip()[:200],
             'board': board_of(reply),
             'world': view.get('slow') and world_of(reply),
@@ -1375,7 +1404,7 @@ class Agent(AutoPilot):
         reason = re.search(r'^\s*Reason:\s*(.+)$', reply, re.M)
         progress = re.search(r'^\s*Progress:\s*(.+)$', reply, re.M)
         return {'verdict': verdict.group(1) if verdict else 'KEEP', 'reason': reason.group(1).strip() if reason else '',
-                'reading': first_number(progress.group(1)) if progress else None,
+                'reading': metric_number(reply, progress.group(1), view.get('metric')) if progress else None,
                 'dead': bool(re.search(r'Dead:\s*yes', reply, re.I)), 'state': state_of(reply)}
 
     def pick_template(self, obs, view):

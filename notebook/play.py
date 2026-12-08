@@ -10,7 +10,14 @@ PLAY_SECONDS = 300             # per game and round: 5 minutes (user, after plan
 # Test rounds: one factor changed at a time against the defaults (qwen.py's VARIANT), each on every game.
 # Runs 32-33 compared 8 variants, run 34 the two best. Now: the default twice, with objects() and the start-phase
 # fix, to see the spread between two plays of the same agent (and their videos).
-ROUNDS = [('default', {}), ('no C2', {'refine': False})]   # F69 (user): with the ruler, is the C2 click refinement still needed?
+ROUNDS = [('default', {}), ('primer', {'primer': True})]   # F74: 4a (more cache slots) in both; does a primer request (4c) make the cache hit?
+
+
+def lead_same(replies):
+    """F74 4b: how often a player call's system prompt and lead equal the previous player call's (cacheable)."""
+    marks = [r[10] for r in replies if r[5] == 'player' and len(r) > 10]
+    same = sum(a == b for a, b in zip(marks, marks[1:]))
+    return (round(same / max(len(marks) - 1, 1), 2), len(marks))
 
 
 def rss_mb():
@@ -89,7 +96,10 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 sc = specs[name]['scoring']
                 best = agent.best_reading()
                 longest = max(agent.attempts + [obs.elapsed_s - agent.attempt_t])
-                value = longest if (agent.metric() or {}).get('direction') == 'survive' else best
+                # F74 2 (v43 cavebots: the model called the metric 'Time' with direction higher, 279 / 143 read instead of
+                # the longest life 283 / 298): the competition's own survival metric decides, not the model's wording
+                survive = 'survival' in str(sc.get('metric', '')).lower()
+                value = longest if survive or (agent.metric() or {}).get('direction') == 'survive' else best
                 floor = sc.get('floor', 0)
                 estimate = None if value is None else round(min(max((value - floor) / (sc['reference'] - floor), 0), 1), 3)
                 def median(values):
@@ -124,6 +134,8 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 'F68 helper names unshadowed / moves without thinking after cuts': (agent.stats['helper names unshadowed'], agent.stats['moves without thinking after cuts']),
                 'F57 C2 menu moves / answered': (agent.stats['C2 menu moves'], agent.stats['C2 menu answered']),
                 'F70 xml writes / line writes with an action / xml commands': (agent.stats['xml writes'], agent.stats['line writes with an action'], agent.stats['xml commands']),
+                'F74 controller actions repaired / readings held / confirmed / primer calls': (agent.stats['controller actions repaired'], agent.stats['readings held'], agent.stats['readings confirmed'], agent.stats['primer calls']),
+                'F74 player calls with the same system and lead as the one before (share, of calls)': lead_same(replies),
                 'F70 C2 relook moves / answered / half last screens': (agent.stats['C2 relook moves'], agent.stats['C2 relook answered'], agent.stats['half last screens']),
                 'ever played': agent.ever_played,
                 'jeff sensor calls': agent.stats['jeff sensor calls'], 'metric': specs[name]['scoring']['metric'], 'score': score,

@@ -57,7 +57,8 @@ CFG = dict(
     MEMFRAC=0.94,
     MAXREQ=4,                # player + Jeff + MAX_BACKGROUND (2): nobody waits for a slot
     CUDAGRAPH_MAXBS=4,
-    MAMBA_CACHE=32,          # 8 slots per request, as in the source notebook
+    MAMBA_CACHE=64,          # F74 4a: was 32 (8 slots per request, as in the source notebook); the prefix cache stopped
+                             # near the system prompt in v43, perhaps for want of slots to keep states (+1.8 GB, 6.75 free)
     CHUNK=8192,
     MAX_PREFILL=16384,
     SPEC=FLASH_DRAFT_DIR is not None,   # MTP drafter: ~2-3x decode speed with greedy decoding

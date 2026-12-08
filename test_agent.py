@@ -2,6 +2,7 @@
 import io
 import sys
 import time
+from collections import Counter
 import types
 from dataclasses import dataclass, field
 
@@ -416,6 +417,37 @@ assert agent.verdicts['KEEP when flat or falling'] == 1, agent.verdicts
 entry['readings'].append((26.5, 45.0))
 agent._got_checker({'entry': entry['id'], 't': 27.0}, {'verdict': 'KEEP', 'reason': 'ok', 'reading': None}, True, None, 27.0)
 assert agent.verdicts['KEEP when rising'] == 1, agent.verdicts
+# F74 1: a controller's hold_keys with a mouse button and a position plays as the sequence it means
+choice = {'tool': 'hold_keys', 'params': {'keys': [], 'buttons': ['left', 'Space'], 'x': 40, 'y': 30, 'duration_ms': 200}}
+stats = Counter()
+params = autopilot.held_as_sequence(choice, stats)
+assert choice['tool'] == 'sequence' and params['steps'][0] == {'keys': ['Space'], 'buttons': ['left'], 'x': 40, 'y': 30, 'duration_ms': 200}, params
+assert params['steps'][-1] == {'keys': [], 'buttons': [], 'duration_ms': 50} and stats['controller actions repaired'] == 1
+plain = {'tool': 'hold_keys', 'params': {'keys': ['ArrowUp'], 'duration_ms': 300}}
+assert autopilot.held_as_sequence(plain) == {'keys': ['ArrowUp'], 'duration_ms': 300} and plain['tool'] == 'hold_keys'
+# F74 3: a note revised while a menu or result screen showed does not lock thinking
+agent = Agent()
+agent.memory['states'] = [(1.0, 'playing', 'player'), (24.0, 'game_over', 'player')]
+agent._obs = obs(25.0)
+agent._job('analyst:note', 'analyst', lambda *a: None, obs(25.0), why='time')
+job = agent.jobs[-1]
+assert job['off_play'] is True
+agent.memory['states'].append((28.0, 'playing', 'player'))
+agent._got_analyst_note(job, {'note': 'Type: x\nWaits: yes', 'waits': True}, True, obs(30.0), 30.0)
+assert agent.locked is None and agent.lock_retry, agent.locked
+agent._got_analyst_note({**job, 'off_play': False}, {'note': 'Type: x\nWaits: yes', 'waits': True}, True, obs(40.0), 40.0)
+assert agent.locked is True   # a note written in play locks as before (F44)
+# F74 5b: a reading far above the best waits for a second one near it
+agent = Agent()
+for s_, v in ((1.0, 1.0), (2.0, 2.0)):
+    agent._read(s_, v, 'playing')
+agent._read(3.0, 50.0, 'playing')
+assert agent.best_reading() == 2.0 and agent.stats['readings held'] == 1
+agent._read(4.0, 2.0, 'playing')
+agent._read(5.0, 50.0, 'playing')
+assert agent.best_reading() == 2.0 and agent.stats['readings held'] == 2   # a lone outlier again: still held
+agent._read(6.0, 40.0, 'playing')
+assert agent.best_reading() == 50.0 and agent.stats['readings confirmed'] == 1, agent.memory['numbers']
 # F70 4: an input that changed nothing opens RELOOK_S of looking named clicks up again
 agent = Agent()
 agent._got_jeff_effect({'cell': (1, 1), 'grid': (100, 100), 'name': ''}, False, True, None, 10.0)
@@ -1206,6 +1238,10 @@ assert qwen.parse('<tool_call><function=write><parameter=goal>dodge orange</para
 d = qwen.parse('ACTION: press Space\n<tool_call>\n<function=call>\n<parameter=cmd>\nmove up the line\n</parameter></function></tool_call>', 1000, 1000)
 assert d['params']['steps'][0]['keys'] == ['Space'] and 'from_xml' not in d, d
 qwen.VARIANT.clear(); qwen.VARIANT.update(variant_before)
+# F74 5a: the number after the metric's own name wins over the Progress line's first number
+reply = 'Progress: 23\nNote: Progress display: Battery 23/50, Nutrients 1, Floor 1, Score 1'
+assert qwen.metric_number(reply, '23', {'metric': 'Score'}) == 1.0
+assert qwen.metric_number('Progress: 120', '120', {'metric': 'Score'}) == 120.0 and qwen.metric_number('x', '7 s', None) == 7.0
 # F67: a chain that ends in a bare 'keyup' releases what it holds (v42 off_line: 19 such replies failed)
 bare = qwen.commands('keydown ArrowUp; wait 1200; keyup')['params']['steps']
 assert bare[0]['keys'] == ['ArrowUp'] and bare[-1]['keys'] == [], bare
@@ -1245,6 +1281,14 @@ assert user[1]['image_url']['url'].startswith('data:image/jpeg;base64,') and use
 assert user[0]['text'].startswith('Brief: d') and 'ready' in user[2]['text'] and 'Brief' not in user[2]['text'], user
 assert agent.replies[-1][5] == 'player' and agent.replies[-1][6] == 1 and agent.replies[-1][7] == 700, agent.replies[-1]
 assert agent.replies[-1][9] == 300, agent.replies[-1]   # F70 2: the tokens the prefix cache served
+assert agent.replies[-1][10][1] == qwen.fingerprint(user[0]['text']) and '/' in agent.replies[-1][10][0]   # F74 4b
+qwen.VARIANT['primer'] = True   # F74 4c: one primer per new lead, not per call
+primed_before = agent.stats['primer calls']
+agent.think(o, 'ready', agent._view(5.0))
+agent.think(o, 'ready', agent._view(5.0))
+assert agent.stats['primer calls'] == primed_before + 1, agent.stats['primer calls']
+qwen.VARIANT.pop('primer')
+time.sleep(0.3)   # the primer thread's request to the fake server ends
 assert decision['updates']['log'] == '[ready] {"tool":"click","params":{"x":0,"y":999}}', decision['updates']['log']
 assert 'Controller library' in user[2]['text'] and FakeServer.body['max_tokens'] == 300
 agent.entry = {'id': 1, 'readings': []}

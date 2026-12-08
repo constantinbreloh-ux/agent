@@ -615,6 +615,19 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   shows Score 2. Prefer the number next to the metric's name, count outliers only when seen twice. Side: relook never
   triggered; the analyst sometimes answers the control check with XML only.
 
+- F75 Built review v43's five fixes (user: "Mach alles"). 1: autopilot.held_as_sequence turns a controller's hold_keys
+  with buttons or x/y into a held-then-released sequence (mouse words -> buttons, other names -> keys; stat
+  'controller actions repaired'). 2: play.py's estimate takes the longest life when the competition metric names
+  survival. 3: _job records 'off_play' (last state menu/game_over/level_end when the job started); a note revised
+  then puts the thinking lock off. Not built: the review's 'a measured real-time screen overrules Waits: yes' - it
+  breaks F44 (the Waits line beats the screen, for animated turn-based games; test D1/F44). 4a: MAMBA_CACHE 32 -> 64.
+  4b: each call logs length/crc32 of system prompt and lead (replies[..][10]); sheet row 'player calls with the same
+  system and lead as the one before'. 4c: VARIANT primer (test round 'primer'): after a new player lead, a 1-token
+  request with system + lead only at low priority (stat 'primer calls'). 5a: qwen.metric_number: the number after
+  the metric's name in the reply wins over the Progress line's first number (player and checker). 5b: a reading > 5x
+  the best and >= 10 above it waits for a second one >= half of it (best 0 exempt: every score starts there; stats
+  'readings held' / 'confirmed'). Next test: ROUNDS 'default' vs 'primer'.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.

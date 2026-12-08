@@ -64,6 +64,8 @@ SAME_LIVES = 3             # F66 1a: this many alike, short lives of one control
 SAME_SPREAD = 0.25         # ... alike: within this share of their mean
 SAME_SHORT = 0.8           # ... short: their mean below this share of the game's longest attempt
 RELOOK_S = 20              # F70 4: after an input in play did nothing (Jeff), named clicks are looked up this long
+OUTLIER_X, OUTLIER_MIN = 5, 10   # F74 5b: a reading this many times the best and this far above it waits
+OUTLIER_CONFIRM = 0.5      # ... for a second one at least this share of it
 DEATH_LOOP_LIVES = 2       # F68 3: lives a controller lost before the checker judges it by its best per life
 EFFECT_BIN = 60            # F66 2a: inputs aimed within the same cell of this many grid units count as one spot
 EFFECT_WAIT_S = 1.5        # ... Jeff compares the spot this long after the input
@@ -553,6 +555,26 @@ def start_candidates(controls, width, height):
             + [Action('click', c) for c in clicks])
 
 
+def held_as_sequence(choice, stats=None):
+    """F74 1 (v43 asteroid: 4 controllers stopped on "hold_keys has no parameter 'buttons'"): a hold_keys with mouse
+    buttons or a position becomes the sequence it means, held then released (a sequence's last step stays held, as
+    qwen.commands knows). Returns the params; choice['tool'] is changed in place. Other actions pass unchanged."""
+    params = choice.get('params') or {}
+    if choice.get('tool') != 'hold_keys' or not ({'buttons', 'x', 'y'} & set(params)):
+        return params
+    step = {'keys': list(params.get('keys') or []), 'buttons': list(params.get('buttons') or []),
+            'duration_ms': params.get('duration_ms') or 100,
+            **{k: params[k] for k in ('x', 'y') if k in params}}
+    named = [str(b) for b in step['buttons']]   # 'left', 'MouseLeft', 'rmb' ... are buttons; anything else a key
+    step['buttons'] = ['right' if re.search(r'right|rmb|2$', b, re.I) else 'middle' if re.search(r'middle', b, re.I)
+                       else 'left' for b in named if re.search(r'left|right|middle|mouse|lmb|rmb|click|^[12]$', b, re.I)]
+    step['keys'] += [b for b in named if not re.search(r'left|right|middle|mouse|lmb|rmb|click|^[12]$', b, re.I)]
+    choice['tool'] = 'sequence'
+    if stats is not None:
+        stats['controller actions repaired'] += 1
+    return {'steps': [step, {'keys': [], 'buttons': [], 'duration_ms': 50}]}
+
+
 def unshadow(code, helpers):
     """F68 2 (v42: 'threats = threats(mem, horizon=1.5)' crashed 2 controllers with UnboundLocalError): a local
     variable in a function that takes a helper's name is renamed name_, so the helper stays callable there.
@@ -799,6 +821,7 @@ class Agent:
         # F72 (review tests): one Agent plays every game and _reset starts each; a relook window opened late in one
         # game (t up to ~300 s) would otherwise stay open for most of the next, whose clock starts at 0
         self.relook_until = 0.0
+        self.outlier = None                   # F74 5b: a reading far above the best, waiting for a second one
         self.track_mem = {'_track': {}}       # objects() every step, shared with controllers
         self.facts = None                     # B1-B6: brief_facts() of this game, read at its first step
         self.template, self.picked = None, False   # phase C: the template the agent picked for this game
@@ -1146,7 +1169,10 @@ class Agent:
             return False
         t = obs.elapsed_s
         future = self.background.submit(fn, obs, *args, self._view(t))
-        self.jobs.append({'key': key, 'role': role, 'scene': self.scene_id, 'future': future, 't': t, **info})
+        states = self.memory['states']   # F74 3: what the screen was when the job looked at it, not when it answers
+        off_play = bool(states) and states[-1][1] in ('menu', 'game_over', 'level_end')
+        self.jobs.append({'key': key, 'role': role, 'scene': self.scene_id, 'future': future, 't': t,
+                          'off_play': off_play, **info})
         return True
 
     def _schedule(self, obs, t):
@@ -1298,11 +1324,13 @@ class Agent:
         if self.templates and not self.picked:   # phase C: chosen from what this game is, not from a fixed list
             self.picked = True
             self._job('picker', 'analyst', self.pick_template, obs)
-        if job['why'] != 'start' and self.locked is None and self._said_menu():
+        # F74 3 (v43 off_line: a note revised on the start screen after a death said 'Waits: yes' and locked a
+        # real-time game into thinking, 2.2 s a move): a note written on a menu or result screen does not lock
+        if job['why'] != 'start' and self.locked is None and (self._said_menu() or job.get('off_play')):
             self.lock_retry = True   # v24, rainbow: a menu always waits; lock from the note revised once play shows
             self.events.append((t, 'thinking lock put off: a menu shows'))
         elif job['why'] != 'start' and self.locked is None:
-            waits = result.get('waits')
+            waits = result.get('waits')   # F44 stays: the Waits line beats the screen (animated turn-based games)
             self.locked = waits if waits is not None else self._screen_slow()
             self.stats['thinking locked'] = int(self.locked)
             self.events.append((t, f"thinking game locked: {'yes' if self.locked else 'no'} "
@@ -1731,6 +1759,18 @@ class Agent:
         progress event for the change since the last play reading of this attempt. Up to the game's best so far
         (EARN's frontier) a change counts REPEAT_W, past it fully; scaled by the larger of that best and the new
         number, so units do not matter (a doubling past the best counts half a stage)."""
+        # F74 5b (v43: a full battery read as the score, 50 after a best of 2): a number far above the best so far counts
+        # only once a second reading near it confirms it; a first climb from 0 is not held (every score starts there)
+        known = [v for _, v in self.memory['numbers']]
+        top = max(known) if known else None
+        if self.sign() > 0 and top is not None and top > 0 and number > OUTLIER_X * top and number >= top + OUTLIER_MIN:
+            held, self.outlier = self.outlier, (seen, number)
+            if held is None or number < OUTLIER_CONFIRM * held[1]:
+                self.stats['readings held'] += 1
+                return
+            self.memory['numbers'].append(held)   # confirmed: the held reading counts too
+            self.stats['readings confirmed'] += 1
+        self.outlier = None
         self.memory['numbers'].append((seen, number))
         if state not in ('playing', 'paused', None):
             return   # a menu's number is no play
@@ -1856,7 +1896,8 @@ class Agent:
             reason = self.controller_mem.get('handoff', 'controller handed control back')
             self._stop(t, 'ok', reason, wake=reason)
             return None
-        return Action(choice['tool'], choice.get('params') or {})
+        params = held_as_sequence(choice, self.stats)   # may turn the tool into a sequence
+        return Action(choice['tool'], params)
 
     def _settled(self, entry, t):
         """Whether what shows at t is the doing of `entry`: SETTLE_S after its latest start."""
