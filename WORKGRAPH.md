@@ -520,6 +520,18 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   best per life; (4) blarglike 16/17 thoughts cut at 1300, THINK_CUTS never fires because carried replies act;
   (5) menu changes counted as game overs (cavebots attempts 3, 3, 5 s). F67 keyup fix checked offline: ok.
 
+- F69 Cost check (reviews/kosten-tokens-bilder.md, v42 data, user asked). Per call: ~0.13 s + 0.067 s per 1000 tokens
+  in + 0.57 s per 100 tokens out (1 out token = 5.7 ms = ~85 in tokens). Screenshot = ~338-402 tokens (patch 16,
+  merge 2); the current screen is already sent twice (ask(): first and last), the copy costs ~0.02-0.05 s a call,
+  0.5-3 s per 300-s game on the player path. Prefix cache only 14 % (screen first ends the cache at the system
+  prompt): ~0.13-0.18 s a player call. Out tokens: real-time player replies are 66-91 % commands; off_line ruler 26 %
+  is Qwen's appended <tool_call> XML (~17 s a run); blarglike thinking 64-79 % (150-190 s) + WORLD lines 18-31 %
+  (43-74 s). Lit: SLP 2611.30909 (V,T,V,T +0.8, Qwen3.8 +2-3, half-res copy as good, grounding -1.1), 2612.08138
+  (same full image again adds nothing, a target crop +7-26 points, by enlargement), 2611.26904 (upsampled seen pixels
+  fix 47-73 %, 6-12x objects, 4x text); Anthropic docs: image before text; for clicks instruction before screenshot;
+  zoom action for small text. Proposals: stop at <tool_call>; static context before the first image; half-res copy;
+  targeted zoom for named play-field clicks.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
