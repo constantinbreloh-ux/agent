@@ -1136,6 +1136,9 @@ assert autopilot.note_keys('A click selects. Press X to sell; P to pause.') == [
 # F66 2b: the ruler adds a margin on the top and left; only in the ruler variant, only for the big roles
 ruled = qwen.with_ruler(Image.new('RGB', (768, 432)))
 assert ruled.size == (768 + qwen.RULER_PX, 432 + qwen.RULER_PX) and ruled.getpixel((qwen.RULER_PX + 5, qwen.RULER_PX + 5)) == (0, 0, 0)
+# F67: a chain that ends in a bare 'keyup' releases what it holds (v42 off_line: 19 such replies failed)
+bare = qwen.commands('keydown ArrowUp; wait 1200; keyup')['params']['steps']
+assert bare[0]['keys'] == ['ArrowUp'] and bare[-1]['keys'] == [], bare
 print('parse ok')
 
 # 14. Qwen's requests to the SGLang server, against a fake one: roles, priorities, images, the log, Jeff.

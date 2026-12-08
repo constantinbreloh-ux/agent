@@ -534,6 +534,8 @@ def commands(text):
                     {'buttons': ['left'], 'x': round(x1 + (x2 - x1) * k / DRAG_MOVES),
                      'y': round(y1 + (y2 - y1) * k / DRAG_MOVES), 'duration_ms': 50} for k in range(1, DRAG_MOVES)] + [
                     {'buttons': ['left'], 'x': x2, 'y': y2, 'duration_ms': 200}]
+            elif v == 'keyup' and not args:   # F67: v42 off_line, 19 chains ending in a bare 'keyup' all failed
+                down = []                     # it releases every key this chain still holds
             elif v in ('keydown', 'keyup'):   # K1: v9 failed 56x on 'keyup ArrowLeft; press ArrowRight'
                 key = key_name(args[0])
                 down = [k for k in down if k.lower() != key.lower()] + ([key] if v == 'keydown' else [])

@@ -501,6 +501,17 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   68.3 %, editing 21.4 %), 2611.34152 (Qwen3-VL-8B-Thinking localisation 23.3 % -> 75.4 % with a coordinate ruler),
   2610.25768 (decision reader on the last ~1k tokens of a cut thought +8.6 pp vs forced answer), 2610.36831
   (grade a click by its effect).
+- F67 Test v42 (Plan 34, 4 sample games, 1 play x 300 s per round, no submission). Mean default 0.114, ruler
+  0.174, v41 0.083. Per game default / ruler / v41: asteroid 0.156 / 0.151 / 0.148; blarglike 0.001 / 0.001 / 0.001;
+  cavebots 0.198 / 0.440 / 0.163; off_line 0.102 / 0.105 / 0.019. n = 1 per cell: the ruler's edge rests on one
+  cavebots game. Videos: cavebots default clicks blocks far off the tunnel ("Error: can't dig here", "Unreachable
+  block"; 12 dead-spot refusals, 18 of 27 effect checks none), core lost at 110 s; ruler digs at the tunnel, builds
+  patrol bots, core alive at 298 s (mutants barely came; survival partly luck, unsicher). off_line: both rounds best
+  ~80; default lives 7-8 s under 7 controllers (same-lives rewrite fired 2x, lives stayed 7-8 s); ruler round has
+  almost no controller (share 0.04), the player holds ArrowUp to the top edge, every life 13 s. 19 ruler replies
+  failed on a chain ending in a bare `keyup` (the model's own ACTION line, not a max_tokens cut): fixed, a bare
+  `keyup` in a chain now releases what the chain holds. A model-written controller crashed twice (UnboundLocalError
+  'threats'), repaired each time. blarglike unchanged (one floor, battery out).
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
