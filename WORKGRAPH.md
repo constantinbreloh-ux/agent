@@ -480,6 +480,17 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   (4) blarglike 15 thoughts cut at 1700 tokens = 144 s. (5) re-ask checks has_action before trim_cut: 45
   needless re-asks, 53 s. Unsure: off_line controller dropped by layers at 53.6 s; display box from start screen.
 
+- F65 Run v41 (gga-autopilot 41 = plan 33; 4 sample games x 1 play x 300 s), SUBMITTED (ref 59517972, score pending).
+  Estimated score: asteroid 0.148 (850; v40 0.09), blarglike 0.001 (2; =), cavebots 0.163 (98 s; v40 0.15),
+  off_line 0.019 (no reading; v40 0.1); mean 0.083 (v40 0.085).
+  Results screens fixed: asteroid back in play ~2 s after each level end (v40 29 s and 120 s), cavebots 14 s, then 3 s
+  by the learned exit (v40 34 s each). B2: cavebots pressed w, e, r at 76.8 s; q used 483x (v40: no build key).
+  A1 'same input refused' 0 (not needed: C2 menu now hit the button). blarglike 20 cut thoughts carried.
+  New loss: off_line controller #1 died every ~4 s, 63 attempts, 'plays again' after each; the checker judged it
+  only at 21.8 and 23.4 s, then never: each restart reset controller_t, lives (4 s) < CHECK_S (10 s). In v40 the
+  player took over at 53.6 s. Metric switched to Highscore at 93.8 s and back at 155 s: best reading None.
+  Fixed (F65 fix, after the submission): _restart_controller keeps the checker's clock. Not in v41.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.

@@ -203,6 +203,10 @@ agent._obs = obs(1.0)
 short = agent._new_entry(MOVE, 1.0)
 short.update(status='ok', runtime=0.6)
 assert agent._restart_controller(2.0) is short and 'controller #1 plays again' in texts(agent), texts(agent)
+# F65: a restart keeps the checker's clock: a controller that dies every few seconds is still judged
+agent._stop(3.0, 'ok', 'died')
+agent._restart_controller(5.0)
+assert agent.controller_t == 2.0, agent.controller_t
 # F61: a supply the game uses up is never the first metric guess, unless more of it is the aim
 battery = {'metric': 'Battery', 'direction': 'survive', 'prediction': ''}
 floor = {'metric': 'Floor', 'direction': 'higher', 'prediction': ''}

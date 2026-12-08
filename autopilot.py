@@ -2149,6 +2149,11 @@ class Agent:
             (e for e in reversed(self.library) if e['scene'] == self.scene_id and e['status'] == 'ok'
              and 'fn' in e), None)
         if best:
+            checked = getattr(self, "controller_t", None)
             self._start(best, t)
+            # F65 (v41 off_line: #1 died every 4 s, 60 times; each restart reset the checker's clock, so after 23 s
+            # it never looked again): a restart keeps the checker's clock running
+            if checked is not None:
+                self.controller_t = min(self.controller_t, checked)
             self.events.append((t, f"controller #{best['id']} plays again"))
         return best
