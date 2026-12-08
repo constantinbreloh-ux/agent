@@ -63,6 +63,7 @@ NOTE_KEYS_TRIED = 4        # F64 B2: at most this many unused note keys pressed 
 SAME_LIVES = 3             # F66 1a: this many alike, short lives of one controller: written anew, not restarted
 SAME_SPREAD = 0.25         # ... alike: within this share of their mean
 SAME_SHORT = 0.8           # ... short: their mean below this share of the game's longest attempt
+DEATH_LOOP_LIVES = 2       # F68 3: lives a controller lost before the checker judges it by its best per life
 EFFECT_BIN = 60            # F66 2a: inputs aimed within the same cell of this many grid units count as one spot
 EFFECT_WAIT_S = 1.5        # ... Jeff compares the spot this long after the input
 EFFECT_EVERY_S = 4         # ... at most one check this often
@@ -551,6 +552,25 @@ def start_candidates(controls, width, height):
             + [Action('click', c) for c in clicks])
 
 
+def unshadow(code, helpers):
+    """F68 2 (v42: 'threats = threats(mem, horizon=1.5)' crashed 2 controllers with UnboundLocalError): a local
+    variable in a function that takes a helper's name is renamed name_, so the helper stays callable there."""
+    try:
+        tree = ast.parse(code)
+    except SyntaxError:
+        return code   # exec reports it as before
+    changed = False
+    for fn in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
+        stored = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)} & set(helpers)
+        if not stored:
+            continue
+        called = {id(c.func) for c in ast.walk(fn) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
+        for n in ast.walk(fn):
+            if isinstance(n, ast.Name) and n.id in stored and id(n) not in called:
+                n.id, changed = n.id + '_', True
+    return ast.unparse(tree) if changed else code
+
+
 def pointer_spot(action):
     """F66 2a: where an input acts: the click's spot, or the last pointer spot of a sequence step that presses a
     button or key there. None for inputs without one."""
@@ -759,6 +779,7 @@ class Agent:
         self.self_tests, self.self_test_t = 0, 0.0   # S1: steering wiggles done; when the last one began
         self.c2_moves, self.c2_open = 0, None  # C2 check in qwen.refine: move count, (arm, preview) awaiting its answer
         self.cut_thoughts = 0                 # qwen.think: slow thoughts cut at max_tokens in a row (THINK_CUTS)
+        self.cuts_in_row = 0                  # ... cut, whether or not the carried thought gave a command (F68 4)
         self.restart_t, self.restart_delays = None, []
         self.over_times = []                  # when attempts ended
         self.stops = []                       # (game time, status, reason) whenever a controller stopped
@@ -1168,6 +1189,14 @@ class Agent:
             since, entry['check_t'] = entry.get('check_t'), job['t']
             if since is not None and (self.memory['numbers'] or self.memory['stages']):
                 trend = 'rising' if self.gain_between(since, job['t']) > 0 else 'flat or falling'
+            # F68 3 (v42 off_line: 7 REPLACE overruled, every 7 s life rises until it ends): once this controller has
+            # lost DEATH_LOOP_LIVES lives, only a reading above its earlier lives' best counts as rising
+            overs = [o for o in self.over_times if o >= entry.get('made', 0.0)]
+            if since is not None and len(overs) >= DEATH_LOOP_LIVES and entry['readings']:
+                before = [self.sign() * v for s, v in entry['readings'] if s <= overs[-1]]
+                now = [self.sign() * v for s, v in entry['readings'] if s > overs[-1]]
+                if before:
+                    trend = 'rising' if now and max(now) > max(before) else 'flat or falling'
         # REPLACE only if no progress came since the last check, or on a visible death
         flat = trend == 'flat or falling'
         self._state(t, verdict.get('state'), 'checker')
@@ -1598,6 +1627,9 @@ class Agent:
         self.library.append(entry)
         namespace = {'np': np, 'objects': objects, 'ahead': ahead, 'threats': threats, 'best_move': best_move}
         try:
+            fixed = unshadow(code, namespace)
+            self.stats['helper names unshadowed'] += fixed != code
+            code = fixed
             exec(code, namespace)   # trusted: only our own model writes this code
             entry['fn'] = namespace['control']
             ask = namespace.get('ASK')

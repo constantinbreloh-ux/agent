@@ -405,6 +405,17 @@ agent.verdict = lambda view: {'verdict': 'REPLACE', 'reason': 'try harder', 'rea
 play(agent, 3.4)
 assert agent.entry is agent.library[0] and agent.writing is None, texts(agent)
 assert not agent.verdicts['REPLACE when rising'] and agent.verdicts['KEEP when rising'] >= 1, agent.verdicts
+# F68 3: after DEATH_LOOP_LIVES lost lives, a rise within this life is not 'rising' unless it beats the earlier best
+agent = Agent()
+entry = agent._new_entry(MOVE, 0.0)
+agent.over_times, agent.memory['numbers'] = [10.0, 20.0], [(25.0, 20.0)]
+agent.gains = [(22.0, 25.0, 0.3, 'number 20')]
+entry['readings'], entry['check_t'] = [(5.0, 30.0), (15.0, 40.0), (25.0, 20.0)], 22.0
+agent._got_checker({'entry': entry['id'], 't': 26.0}, {'verdict': 'KEEP', 'reason': 'ok', 'reading': None}, True, None, 26.0)
+assert agent.verdicts['KEEP when flat or falling'] == 1, agent.verdicts
+entry['readings'].append((26.5, 45.0))
+agent._got_checker({'entry': entry['id'], 't': 27.0}, {'verdict': 'KEEP', 'reason': 'ok', 'reading': None}, True, None, 27.0)
+assert agent.verdicts['KEEP when rising'] == 1, agent.verdicts
 agent = FakeModel([{'controller': MOVE}])
 agent.verdict = {'verdict': 'REPLACE', 'reason': 'no idea', 'reading': None}
 play(agent, 2.4)
@@ -1011,7 +1022,7 @@ print('jeff ok')
 # 13. Qwen: parsing.
 import http.server, json, math, threading  # noqa: E401,E402
 import qwen  # noqa: E402
-assert qwen.VARIANT == {'proto': 'line'}   # the submission's default
+assert qwen.VARIANT == {'proto': 'line', 'ruler': True}   # the submission's default (F68: with the ruler)
 # plan 31 a: the progress display, cut from the full-size screen and enlarged; no crop for a box too large
 big = Image.new('RGB', (1600, 1000), (0, 0, 0))
 buf = io.BytesIO(); big.save(buf, 'JPEG')
@@ -1136,6 +1147,12 @@ assert autopilot.note_keys('A click selects. Press X to sell; P to pause.') == [
 # F66 2b: the ruler adds a margin on the top and left; only in the ruler variant, only for the big roles
 ruled = qwen.with_ruler(Image.new('RGB', (768, 432)))
 assert ruled.size == (768 + qwen.RULER_PX, 432 + qwen.RULER_PX) and ruled.getpixel((qwen.RULER_PX + 5, qwen.RULER_PX + 5)) == (0, 0, 0)
+# F68 2: a local variable named like a helper is renamed, the helper call stays
+code = autopilot.unshadow('def control(mem):\n    threats = threats(mem, horizon=1.5)\n    return len(threats)\n',
+                          {'threats': None})
+assert 'threats_ = threats(mem' in code and 'len(threats_)' in code, code
+plain = 'def control(mem):\n    # keep\n    return threats(mem)\n'
+assert autopilot.unshadow(plain, {'threats': None}) == plain
 # F67: a chain that ends in a bare 'keyup' releases what it holds (v42 off_line: 19 such replies failed)
 bare = qwen.commands('keydown ArrowUp; wait 1200; keyup')['params']['steps']
 assert bare[0]['keys'] == ['ArrowUp'] and bare[-1]['keys'] == [], bare
@@ -1528,6 +1545,11 @@ asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['cont
 assert 'The stairs are left of me' in asked and 'cut short by the time limit' in asked, asked
 assert agent.replies[-1][1].endswith('(cut thought carried)') and agent.stats['cut thoughts carried'] >= 2
 assert agent.cut_thoughts == 0, agent.cut_thoughts
+# F68 4: THINK_CUTS thoughts cut in a row, even with commands: the next move goes without thinking, then thinking again
+assert agent.cuts_in_row == qwen.THINK_CUTS, agent.cuts_in_row
+agent.think(o, 'ready', agent._view(5.0))
+assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': False} and agent.cuts_in_row == 0
+assert agent.stats['moves without thinking after cuts'] == 1
 # shorter thinking: 2 thoughts cut in a row whose replies give no command end thinking
 FakeServer.thought, played = '', FakeServer.reply
 FakeServer.reply = 'Progress: 1\nState: playing'   # no command

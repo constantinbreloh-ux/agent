@@ -10,7 +10,7 @@ PLAY_SECONDS = 300             # per game and round: 5 minutes (user, after plan
 # Test rounds: one factor changed at a time against the defaults (qwen.py's VARIANT), each on every game.
 # Runs 32-33 compared 8 variants, run 34 the two best. Now: the default twice, with objects() and the start-phase
 # fix, to see the spread between two plays of the same agent (and their videos).
-ROUNDS = [('default', {}), ('ruler', {'ruler': True})]   # plan 34: one play per game each, without and with the 2b ruler (user: "Starte")
+ROUNDS = [('default', {}), ('default again', {})]   # F68: the defaults (ruler on) twice: does the system play consistently?
 
 
 def rss_mb():
@@ -120,6 +120,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 'F62 server down replies / s': (agent.stats['server down replies'], agent.stats['server down s']),
                 'F64 same input refused / note keys tried / menu stuck tries': (agent.stats['same input refused'], agent.stats['note keys tried'], agent.stats['menu stuck tries']),
                 'F66 same lives rewrites / effect checks / effect none / dead spot refused / ruler images': (agent.stats['same lives rewrites'], agent.stats['effect checks'], agent.stats['effect none'], agent.stats['dead spot refused'], agent.stats['ruler images']),
+                'F68 helper names unshadowed / moves without thinking after cuts': (agent.stats['helper names unshadowed'], agent.stats['moves without thinking after cuts']),
                 'F57 C2 menu moves / answered': (agent.stats['C2 menu moves'], agent.stats['C2 menu answered']),
                 'ever played': agent.ever_played,
                 'jeff sensor calls': agent.stats['jeff sensor calls'], 'metric': specs[name]['scoring']['metric'], 'score': score,

@@ -519,6 +519,12 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   (3) checker REPLACE overruled 7x in off_line: 'rising' counts the rise inside a 7-s life; in a death loop use the
   best per life; (4) blarglike 16/17 thoughts cut at 1300, THINK_CUTS never fires because carried replies act;
   (5) menu changes counted as game overs (cavebots attempts 3, 3, 5 s). F67 keyup fix checked offline: ok.
+  Built (user: get the current system running consistently before bigger changes): 1 (VARIANT ruler True), 2
+  (autopilot.unshadow, stat 'helper names unshadowed'), 3 (DEATH_LOOP_LIVES = 2: after 2 lives of a controller only a
+  reading above its earlier lives' best is 'rising'), 4 (cuts_in_row: after THINK_CUTS cut thoughts in a row one move
+  without thinking, stat 'moves without thinking after cuts'). Not built: 5 (game overs come from 4 paths - state,
+  pixels, start screen, scene; a filter there risks missing real early deaths for little time won). Test plan v43:
+  the defaults twice (ROUNDS 'default', 'default again'), to see whether the system plays consistently.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.

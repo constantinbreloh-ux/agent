@@ -40,7 +40,7 @@ Shift, Escape. Every reply except skip replaces what is still playing.
 # format errors, the shortest replies) or json (one tool call; most tests speak it). play.py can switch it per round.
 SURVIVE = ('Staying alive comes first in every game: a lost life or run costs more than any points it could '
            'win. Work on progress whenever nothing threatens.')
-VARIANT = {'proto': 'line'}
+VARIANT = {'proto': 'line', 'ruler': True}   # F68 1: the ruler is a default since v42 (cavebots 0.198 -> 0.440)
 STATE_LINE = '''State: <what this screen shows: menu, playing, paused, game_over, level_end or loading>
   (a screen with a result but no "game over" - "you earned", "level complete", a score summary - is level_end:
   the round ended, nobody died; so is a menu that shows the result of the run just played)'''
@@ -846,7 +846,7 @@ class Agent(AutoPilot):
         self.jeff_samples, self.jeff_seen = {}, Counter()   # Jeff check: p band -> kept (t, image, brief, condition, p)
 
     def ask(self, obs, role, event, system, text, max_tokens, images=(), lead='', think=False, yes=False, zoom=None):
-        ruled = VARIANT.get('ruler') and role in RULED_ROLES   # F66 2b, a test variant: off in the defaults
+        ruled = VARIANT.get('ruler') and role in RULED_ROLES   # F66 2b; on in the defaults since F68
         if ruled:
             self.stats['ruler images'] += 1
             text = RULER_TEXT + text
@@ -965,12 +965,19 @@ class Agent(AutoPilot):
         if view.get('slow'):   # D1: petty_kingdoms, glitched_15 never thought and spammed one click 30 times
             text += SLOW + WORLD
             out = 300 + WORLD_TOKENS
-            thinking = self.cut_thoughts < THINK_CUTS
+            # F68 4 (v42 blarglike: 16 of 17 thoughts cut at 1300 tokens, ~10 s each; the carried thought nearly always
+            # gave a command, so the rule below never held): after THINK_CUTS cut in a row, one move without thinking
+            rest = self.cuts_in_row >= THINK_CUTS
+            if rest:
+                self.cuts_in_row = 0
+                self.stats['moves without thinking after cuts'] += 1
+            thinking = self.cut_thoughts < THINK_CUTS and not rest
             THOUGHT.text = ''
             reply = '' if not thinking else self.ask(
                 obs, 'player', event, player_prompt(slow=True), text + 'Your reply:', out + SLOW_THINK_TOKENS, (),
                 lead=self.context(obs, view), think=True, zoom=box)
-            thought = getattr(THOUGHT, 'text', '') if thinking and not reply.strip() else ''
+            cut = thinking and not reply.strip()   # thought until max_tokens
+            thought = getattr(THOUGHT, 'text', '') if cut else ''
             if not reply.strip():   # thought until max_tokens: play without thinking rather than not at all
                 # F60: v38 blarglike, 205 of 207 failed replies were these, the board written without thinking ran
                 # away ('_ _ _' rows until max_tokens, no ACTION line): no board here
@@ -984,6 +991,7 @@ class Agent(AutoPilot):
                                  lead=self.context(obs, view), zoom=box)
             if thinking:   # a cut counts only if not even the carried thought gave a command
                 self.cut_thoughts = 0 if has_action(reply, obs) else self.cut_thoughts + 1
+                self.cuts_in_row = self.cuts_in_row + 1 if cut else 0
                 if self.cut_thoughts == THINK_CUTS:
                     self.events.append((obs.elapsed_s, f'{THINK_CUTS} thoughts in a row gave no command: no more thinking this game'))
         else:
