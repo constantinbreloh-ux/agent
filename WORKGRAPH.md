@@ -513,6 +513,13 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   `keyup` in a chain now releases what the chain holds. A model-written controller crashed twice (UnboundLocalError
   'threats'), repaired each time. blarglike unchanged (one floor, battery out).
 
+- F68 Review v42 (reviews/review-v42.md, review session, no game code changed). Small fixes by effect per effort:
+  (1) ruler on by default (cavebots 0.198 -> 0.44, video: digs at the tunnel, Stone 3, bots; others equal);
+  (2) model code `threats = threats(...)` shadows the helper -> 2 crashes: rename such locals at load (AST);
+  (3) checker REPLACE overruled 7x in off_line: 'rising' counts the rise inside a 7-s life; in a death loop use the
+  best per life; (4) blarglike 16/17 thoughts cut at 1300, THINK_CUTS never fires because carried replies act;
+  (5) menu changes counted as game overs (cavebots attempts 3, 3, 5 s). F67 keyup fix checked offline: ok.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.

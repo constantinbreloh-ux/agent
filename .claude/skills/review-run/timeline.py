@@ -23,8 +23,18 @@ from pathlib import Path
 HEAD = re.compile(r'^=== ([\d.]+) s, (\w+): (.*)$')
 
 
+def key(g):
+    """'game' or 'round/game' when a run plays several rounds (variants)."""
+    return g['game'] if g.get('round', 'default') == 'default' and not ROUNDS[0] else f"{g.get('round')}/{g['game']}"
+
+
+ROUNDS = [False]
+
+
 def events(run):
-    games = [g['game'] for g in json.loads((run / 'sheet.json').read_text())]
+    sheet = json.loads((run / 'sheet.json').read_text())
+    ROUNDS[0] = len({g.get('round') for g in sheet}) > 1
+    games = [key(g) for g in sheet]
     out, i = {}, 0
     for line in json.loads((run / 'log.txt').read_text()):
         d = line.get('data', '')
@@ -36,12 +46,14 @@ def events(run):
 
 def replies(run):
     """{game: [(t, role, label, text)]} from replies.txt ('##### game' starts a game)."""
-    out, game, cur = collections.defaultdict(list), None, None
+    out, game, cur, rnd = collections.defaultdict(list), None, None, 'default'
     for line in (run / 'replies.txt').read_text(errors='replace').splitlines():
         if line.startswith('##### '):
             name = line[6:].strip()
-            if not name.startswith('round'):
-                game = name
+            if name.startswith('round '):
+                rnd = name[6:].strip()
+            else:
+                game = f'{rnd}/{name}' if ROUNDS[0] else name
             continue
         m = HEAD.match(line)
         if m and game:
@@ -78,8 +90,8 @@ def main():
         e = ev.get(g, [])
         pl = [r for r in rep.get(g, []) if r[1] == 'player']
         if out:
-            (out / f'{g}.events').write_text(''.join(f'{t:7.1f} {x}\n' for t, x in e))
-            (out / f'{g}.player').write_text(''.join(
+            (out / f'{g.replace("/", "__")}.events').write_text(''.join(f'{t:7.1f} {x}\n' for t, x in e))
+            (out / f'{g.replace("/", "__")}.player').write_text(''.join(
                 f'{t:7.1f} [{lab}] P={field(x, "Progress")} S={field(x, "State")} | {field(x, "ACTION")}\n'
                 for t, _, lab, x in pl))
         end = max([t for t, _ in e] + [r[0] for r in pl] + [0])
