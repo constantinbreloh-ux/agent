@@ -651,6 +651,9 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   6 writes / repairs / repaired actions / stop reasons; 7 stages reached; 8 jeff calls / under a controller, per role
   calls, total s, median s, tok in, tok cached ('F77 roles'); 9 controller actions refused; metric / held / best.
   events.jsonl: every event of every attempt. kaggle_run fetches .jsonl too.
+  learn v28 died after 24 min in blast_13kb's 3rd attempt: Playwright's node driver threw an unhandled EPIPE, the
+  kernel died (2 rows kept; diagnostics printed fine). v27 had played blast_13kb at 1 min without it; cause unsicher
+  (browser crash in a longer attempt?). blast_13kb now goes last; relaunched as learn v29 (the user's overnight run).
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
