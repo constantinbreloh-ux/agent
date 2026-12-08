@@ -522,9 +522,9 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
 
 - F69 Cost check (reviews/kosten-tokens-bilder.md, v42 data, user asked). Per call: ~0.13 s + 0.067 s per 1000 tokens
   in + 0.57 s per 100 tokens out (1 out token = 5.7 ms = ~85 in tokens). Screenshot = ~338-402 tokens (patch 16,
-  merge 2); the current screen is already sent twice (ask(): first and last), the copy costs ~0.02-0.05 s a call,
+  merge 2); the current screen is already sent twice (ask(): first and last), the copy costs ~0.03 s a call,
   0.5-3 s per 300-s game on the player path. Prefix cache only 14 % (screen first ends the cache at the system
-  prompt): ~0.13-0.18 s a player call. Out tokens: real-time player replies are 66-91 % commands; off_line ruler 26 %
+  prompt): ~0.10-0.13 s a player call (ReqTimeStats: prefill 73 ms + 87 ms per 1000 new tokens; player calls 3686 in, 1088 cached). Out tokens: real-time player replies are 66-91 % commands; off_line ruler 26 %
   is Qwen's appended <tool_call> XML (~17 s a run); blarglike thinking 64-79 % (150-190 s) + WORLD lines 18-31 %
   (43-74 s). Lit: SLP 2611.30909 (V,T,V,T +0.8, Qwen3.8 +2-3, half-res copy as good, grounding -1.1), 2612.08138
   (same full image again adds nothing, a target crop +7-26 points, by enlargement), 2611.26904 (upsampled seen pixels

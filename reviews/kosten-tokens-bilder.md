@@ -9,6 +9,9 @@
 - **Bild-Tokens** (Modellkarte `Qwen/Qwen3.8-Flash-Next`: Patch 16, Merge 2 → 1 Token je 32 × 32 px):
   Screenshot 768 × 480 ≈ **362 Tokens**, 16:9 (768 × 432) ≈ **338**, mit Lineal (790 × 502) ≈ **402**.
 - **Prefix-Cache**: laut `serve.log` sind nur **14 %** der Prompt-Tokens gecacht (4,59 Mio. neu, 0,72 Mio. gecacht).
+- **Nachgemessen** (`ReqTimeStats` im `serve.log`, 3 311 Anfragen): **Prefill = 73 ms + 87 ms je 1 000 neue Tokens**
+  (Bild-Encoder eingeschlossen), Decode 5,4 ms je Ausgabe-Token. Spieler-große Anfragen: 3 686 Tokens, davon im Median
+  1 088 gecacht (≈ System-Prompt), 2 691 neu, Prefill 264 ms. Jeff: 904 Tokens, 0 gecacht, Prefill 139 ms.
 
 ## 1. Wie viele Ausgabe-Tokens gehen in Kommentare?
 
@@ -43,9 +46,9 @@ Das gilt für alle Rollen, auch für Jeff.
 
 | Posten | Tokens | Zeit je Aufruf | Anteil am Spieler-Aufruf (0,9 s) |
 |---|---|---|---|
-| zweite Kopie des Screenshots | +338–402 Eingabe | **≈ 0,02–0,03 s** Prefill (+ Encoder, nicht getrennt messbar; ≤ ~0,05 s) | ≈ 3–5 % |
+| zweite Kopie des Screenshots | +338–402 Eingabe | **≈ 0,03 s** (87 ms je 1 000 Tokens, Encoder eingeschlossen) | ≈ 3–4 % |
 | zum Vergleich: 5 Ausgabe-Tokens | 5 | ≈ 0,03 s | – |
-| ungenutzter Prefix-Cache (Bild steht vor dem festen Kontext) | ≈ 2 000–2 700 Kontext-Tokens je Spieler-Aufruf neu (geschätzt) | **≈ 0,13–0,18 s** | ≈ 15–20 % |
+| ungenutzter Prefix-Cache (Bild steht vor dem festen Kontext) | ≈ 1 100–1 500 feste Kontext-Tokens je Spieler-Aufruf neu (2 691 neu − 2 Bilder − Anzeige-Zoom − Frage; Schätzung) | **≈ 0,10–0,13 s** | ≈ 11–14 % |
 
 - Auf dem kritischen Pfad (Spieler-Aufrufe, 17–90 je Spiel in v42) kostet die zweite Kopie **≈ 0,5–3 s je
   300-s-Spiel**. Jeff (2 698 Aufrufe, läuft parallel) ≈ 80 s Rechenzeit über den ganzen Lauf.
@@ -70,7 +73,7 @@ Das gilt für alle Rollen, auch für Jeff.
 
 1. **`stop: ["<tool_call>"]` im `chat()`-Aufruf** (`qwen.py:822`): spart das angehängte XML (≈ 17 s je Lauf, steigend). Eine Zeile, kein Risiko für das Parsen (die ACTION-Zeile steht davor).
 2. **Festen Kontext vor das erste Bild** (System → Brief/Notiz/Lektionen → Bild → Frage → Bild): macht den Kontext
-   cachebar, geschätzt 0,1–0,15 s je Spieler-Aufruf. Bild-vor-Frage bleibt erhalten (Anthropic, SLP). Risiko: Verhalten
+   cachebar, ≈ 0,10–0,13 s je Spieler-Aufruf. Bild-vor-Frage bleibt erhalten (Anthropic, SLP). Risiko: Verhalten
    ändert sich; vorher messen, ob der Cache bei diesem Hybridmodell greift (`#cached-token` im `serve.log`).
 3. **Zweite Kopie in halber Auflösung** (SLP-half): spart ~170–200 Tokens je Aufruf, laut Paper gleich gut oder besser. Klein.
 4. **Für Klicks gezielt zoomen statt doppelt laden**: Locate/C2 mit Vergrößerung ≥ 4× (Objekte bis 6–12×) auch für
@@ -79,6 +82,6 @@ Das gilt für alle Rollen, auch für Jeff.
 5. **blarglike**: Die großen Posten sind Denken (150–190 s) und die World-Zeilen (43–74 s) – nicht die Bilder.
 
 ## Unsicher / nicht gemessen
-- Encoder-Zeit je Bild ist nicht von der Gesamtzeit trennbar; die 0,02–0,05 s sind eine Spanne.
+- Encoder-Zeit steckt in den 87 ms je 1 000 Tokens; getrennt ist sie nicht messbar.
 - Zeichen→Token-Umrechnung ist geschätzt (4,3 Zeichen/Token, kalibriert an Analyst/Prüfer); Ziffern in Befehlen zerfallen in mehr Tokens.
 - Ob das Doppelbild in *unseren* Spielen hilft, ist nicht A/B-getestet; die Paper messen Benchmarks, nicht Spiele.
