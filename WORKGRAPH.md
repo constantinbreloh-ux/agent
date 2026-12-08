@@ -491,6 +491,17 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   player took over at 53.6 s. Metric switched to Highscore at 93.8 s and back at 155 s: best reading None.
   Fixed (F65 fix, after the submission): _restart_controller keeps the checker's clock. Not in v41.
 
+- F66 Review v41 + build session (reviews/review-v41.md, no code changed). Build session: v41 was submitted
+  automatically before its test was compared with v40; only events read, no videos. Videos show: off_line controller
+  #1 steps right off the line after ~2 s, lives in the 120-136 s sample all end at score 13 (62 lives, mean 4.0 s;
+  the checker-clock fix 35578c2 only lets the checker look); cavebots builds nothing (Iron 0, Stone 0, no bot) while
+  pressing q 483x at grid y ~248, the tunnel is at y ~520-590 (same play-field y error as F61/F64; menus are hit
+  right; cause unsicher); blarglike 24 thoughts cut at 1300 tokens (185 s). Metric switch empties best reading.
+  Results screens fixed (~200 s back vs v40). Lit read: 2611.06863 (fresh code + short guidance 85.3 % vs resample
+  68.3 %, editing 21.4 %), 2611.34152 (Qwen3-VL-8B-Thinking localisation 23.3 % -> 75.4 % with a coordinate ruler),
+  2610.25768 (decision reader on the last ~1k tokens of a cut thought +8.6 pp vs forced answer), 2610.36831
+  (grade a click by its effect).
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
@@ -789,6 +800,12 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    message after an input means it failed). D1 SLOW_THINK_TOKENS 1200 -> 800. E1 re-ask only if the trimmed cut
    reply has no command. E2 the command help asks for at most 12 commands per chain. kaggle_run.py --submit
    submits a COMPLETE version (create_code_submission, competition generalist-gaming-agent); status poll 60 s.
+
+34. [open, after F66] 1a identical lives -> no restart, writer writes anew with lives + last frames; 1b start-screen
+   rule text in the writer prompt from the start; 2a effect check (Jeff) of named play-field actions in every mode;
+   2b coordinate ruler (0-999 marks) added outside the model's screenshot; 3a Jeff picks the move from a cut thought's
+   last ~1k tokens instead of a second generation; 4a best reading kept per metric. Process: test first, submit only
+   if the test beats the last submission; look at videos before naming a cause.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.
