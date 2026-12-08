@@ -207,6 +207,53 @@ assert agent._restart_controller(2.0) is short and 'controller #1 plays again' i
 agent._stop(3.0, 'ok', 'died')
 agent._restart_controller(5.0)
 assert agent.controller_t == 2.0, agent.controller_t
+# F66 1a: lives alike and short since the controller was made: no restart, the writer writes anew
+agent = FakeModel([])
+agent._obs = obs(1.0)
+same = agent._new_entry(MOVE, 1.0)
+same.update(status='ok', runtime=4.0)
+agent.attempts, agent.over_times = [15.0, 4.0, 4.2, 3.9], [16.0, 21.0, 26.0, 31.0]
+assert agent._same_lives(same) and agent._restart_controller(32.0) is None and same['status'] == 'same lives'
+assert any('not restarted' in e for e in texts(agent)) and agent.writing.startswith('anew, not an edit of #1'), agent.writing
+agent.attempts = [4.0, 4.0, 4.2, 3.9]   # every life alike from the start (a timer): no failure
+assert not agent._same_lives(same)
+agent.attempts, agent.over_times = [15.0, 4.0, 9.0, 3.9], [16.0, 21.0, 26.0, 31.0]
+assert not agent._same_lives(same)
+# F66 1b: the rules the first screen shows are kept for every role
+agent = FakeModel([])
+agent._obs = obs(1.0)
+agent._got_analyst_note({'key': 'analyst:note', 'why': 'start'}, {'note': 'Type: arcade\nRules shown: Stay on the line. Avoid orange.'}, True, None, 1.0)
+agent._got_analyst_note({'key': 'analyst:note', 'why': 'start'}, {'note': 'Type: arcade\nRules shown: none'}, True, None, 2.0)
+assert agent.memory['rules'] == 'Stay on the line. Avoid orange.' and agent._view(2.0)['rules'] == agent.memory['rules']
+# F66 2a: an input aimed at the same spot again in play is checked; two checks without change refuse the spot
+assert autopilot.pointer_spot(autopilot.Action('click', {'x': 5, 'y': 6})) == (5, 6)
+assert autopilot.pointer_spot(autopilot.Action('sequence', {'steps': [{'x': 7, 'y': 8, 'buttons': [], 'keys': []},
+                                                                       {'keys': ['q'], 'duration_ms': 50}]})) == (7, 8)
+assert autopilot.pointer_spot(autopilot.Action('press_key', {'key': 'q'})) is None
+agent = FakeModel([])
+agent._obs, agent._menu_now = obs(1.0), lambda: False
+img = Image.new('RGB', (1000, 1000))
+act = autopilot.Action('click', {'x': 470, 'y': 248})
+assert not agent._dead_spot({}, act, 1.0, img) and agent.effect_due is None
+assert not agent._dead_spot({'named': [('dig block', 470, 248)]}, act, 2.0, img) and agent.effect_due['name'] == 'dig block'
+job = {'cell': agent.effect_due['cell'], 'grid': agent.effect_due['grid'], 'name': 'dig block'}
+agent._got_jeff_effect(job, False, True, None, 4.0)
+agent._got_jeff_effect(job, True, True, None, 8.0)    # a change in between: counted anew
+agent._got_jeff_effect(job, False, True, None, 12.0)
+assert not agent.dead_spots
+agent._got_jeff_effect(job, False, True, None, 16.0)
+assert agent.dead_spots and agent._dead_spot({}, act, 17.0, img) and agent.stats['dead spot refused'] == 1
+assert not agent._dead_spot({}, act, 50.0, img)        # DEAD_SPOT_S later the spot is open again
+# F66 4a: the best of a metric is kept when the metric switches away and back
+agent = FakeModel([])
+agent.memory['metrics'] = [{'metric': 'Score', 'direction': 'higher', 'prediction': ''},
+                           {'metric': 'Highscore', 'direction': 'higher', 'prediction': ''}]
+agent.memory['numbers'] = [(1.0, 5.0), (2.0, 13.0)]
+agent._keep_best('Score')
+agent.memory['numbers'], agent.memory['metric_i'] = [(3.0, 43.0)], 1
+assert agent.best_reading() == 43.0
+agent.memory['numbers'], agent.memory['metric_i'] = [(4.0, 2.0)], 0
+assert agent.best_reading() == 13.0, agent.best_reading()
 # F61: a supply the game uses up is never the first metric guess, unless more of it is the aim
 battery = {'metric': 'Battery', 'direction': 'survive', 'prediction': ''}
 floor = {'metric': 'Floor', 'direction': 'higher', 'prediction': ''}
@@ -1086,6 +1133,9 @@ qwen.VARIANT.update(proto=proto_before)
 assert autopilot.note_keys('Click PLAY to start. Press Q, W, E, or R to build structures. Use Arrow keys to scroll.') == ['q', 'w', 'e', 'r']
 assert autopilot.note_keys('Press any key to begin; use the arrow keys. Press R to restart after a run ends.') == []
 assert autopilot.note_keys('A click selects. Press X to sell; P to pause.') == ['x']
+# F66 2b: the ruler adds a margin on the top and left; only in the ruler variant, only for the big roles
+ruled = qwen.with_ruler(Image.new('RGB', (768, 432)))
+assert ruled.size == (768 + qwen.RULER_PX, 432 + qwen.RULER_PX) and ruled.getpixel((qwen.RULER_PX + 5, qwen.RULER_PX + 5)) == (0, 0, 0)
 print('parse ok')
 
 # 14. Qwen's requests to the SGLang server, against a fake one: roles, priorities, images, the log, Jeff.

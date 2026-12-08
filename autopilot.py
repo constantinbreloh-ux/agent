@@ -60,6 +60,15 @@ SAME_ACTIONS = 3           # the player's same input this often on a still menu:
 MENU_STUCK_S = 10          # the same menu scene this long despite input: the conductor tries other inputs ...
 MENU_TRY_S = 1.5           # ... one every this many seconds
 NOTE_KEYS_TRIED = 4        # F64 B2: at most this many unused note keys pressed per no-progress wake
+SAME_LIVES = 3             # F66 1a: this many alike, short lives of one controller: written anew, not restarted
+SAME_SPREAD = 0.25         # ... alike: within this share of their mean
+SAME_SHORT = 0.8           # ... short: their mean below this share of the game's longest attempt
+EFFECT_BIN = 60            # F66 2a: inputs aimed within the same cell of this many grid units count as one spot
+EFFECT_WAIT_S = 1.5        # ... Jeff compares the spot this long after the input
+EFFECT_EVERY_S = 4         # ... at most one check this often
+EFFECT_NOS = 2             # ... this many checks in a row saw no change: the spot is refused for DEAD_SPOT_S
+DEAD_SPOT_S = 30
+RULES_CHARS = 400          # F66 1b: the screen's rule text kept for every role
 OVER_RECENT_S = 30         # F64 A2: this soon after a game over a stuck menu gets help after MENU_STUCK_S / 2
 KIND_AGE = 5               # a thing tracked this many calls without moving is static
 COLORS = {'black': (0, 0, 0), 'white': (255, 255, 255), 'gray': (128, 128, 128), 'red': (220, 40, 40),
@@ -542,6 +551,21 @@ def start_candidates(controls, width, height):
             + [Action('click', c) for c in clicks])
 
 
+def pointer_spot(action):
+    """F66 2a: where an input acts: the click's spot, or the last pointer spot of a sequence step that presses a
+    button or key there. None for inputs without one."""
+    p = action.params if action else {}
+    if action is not None and action.tool == 'click' and 'x' in p:
+        return p['x'], p['y']
+    spot, pressed = None, False
+    for st in p.get('steps') or []:
+        if 'x' in st:
+            spot = (st['x'], st['y'])
+        if spot and (st.get('buttons') or st.get('keys')):
+            pressed = True
+    return spot if pressed else None
+
+
 def note_keys(controls):
     """F64 B2 (review v40: cavebots' note says 'Press Q, W, E, or R to build structures', none pressed in 300 s):
     single letter and digit keys the Controls text names, not in a clause about starting, pausing or menus."""
@@ -680,6 +704,11 @@ class Agent:
         m = self.memory
         return m['mode'] == 'turn-based' or (m['mode'] != 'real-time' and self.wants_plan(m['note']))
 
+    def effect_check(self, obs, before, x, y, name, view):
+        """F66 2a: whether something at (x, y) changed between the jpeg before and this screen after an input aimed
+        there (named name, or ''). True, False, or None without a model."""
+        return None
+
     def analyse(self, obs, task, view):
         """The analyst. task 'note' -> {"note": str, "display_box": (x0, y0, x1, y1) or None};
         'probe' -> {"probe": [(label, action or None, (x, y) target in pixels or None)]};
@@ -717,6 +746,8 @@ class Agent:
         self.recent = deque(maxlen=10)        # the player's last actions, as (tool, key) patterns
         self.same = (None, None, 0)           # the player's last input (rounded), its screen, how often in a row
         self.stuck_menu = None                # C1: since when this menu scene shows despite input
+        self.recent_cells, self.effect_due, self.effect_t = [], None, -float('inf')   # F66 2a: effect checks
+        self.effect_nos, self.dead_spots = {}, {}
         self.track_mem = {'_track': {}}       # objects() every step, shared with controllers
         self.facts = None                     # B1-B6: brief_facts() of this game, read at its first step
         self.template, self.picked = None, False   # phase C: the template the agent picked for this game
@@ -781,7 +812,7 @@ class Agent:
         m = self.memory
         e = self.entry
         return {'note': m['note'], 'fixes': list(m['fixes']), 'probes': list(m['probes']),
-                'lessons': list(m['lessons']), 'numbers': list(m['numbers'][-10:]), 'log': list(m['log']),
+                'lessons': list(m['lessons']), 'rules': m.get('rules'), 'numbers': list(m['numbers'][-10:]), 'log': list(m['log']),
                 'signals': m['signals'], 'library': self.library_text(t), 'writing': self.writing,
                 'playing': e and {'id': e['id'], 'desc': e['desc'], 'code': e['code'],
                                   'seconds': t - self.controller_start, 'readings': list(e['readings'])},
@@ -1067,6 +1098,11 @@ class Agent:
 
     def _schedule(self, obs, t):
         m = self.memory
+        due = self.effect_due
+        if due and t >= due['t']:
+            self.effect_due, self.effect_t = None, t
+            self._job('jeff:effect', 'jeff', self.effect_check, obs, due['before'], due['x'], due['y'], due['name'],
+                      cell=due['cell'], grid=due['grid'], name=due['name'])
         if m['note'] is None and 'start' not in self.notes_done:
             self.notes_done.add('start')
             self._job('analyst:note', 'analyst', self.analyse, obs, 'note', why='start')
@@ -1174,6 +1210,9 @@ class Agent:
         if not result:
             return
         self.memory['note'], self.memory['fixes'] = result['note'], []
+        rules = re.search(r'^\s*Rules shown:\s*(.+)$', result['note'], re.M)
+        if rules and not self.memory.get('rules') and not re.fullmatch(r'\W*none\W*', rules.group(1), re.I):
+            self.memory['rules'] = rules.group(1).strip()[:RULES_CHARS]   # F66 1b: the first rules seen are kept
         self.memory['display_box'], self.box = result.get('display_box'), None
         brief = (self.facts or {}).get('metric')
         if brief:   # B2: the brief's 'Score is ...' as one more guess, after the analyst's own
@@ -1186,6 +1225,7 @@ class Agent:
             if old is not None and old.strip().lower() == new.strip().lower():
                 self.stats['metric kept'] += 1   # F54 A4: the same metric again keeps its numbers, frontier and tests
             else:
+                self._keep_best(old)
                 self.verify_t, self.memory['numbers'], self.verify_fails = t + VERIFY_S, [], 0
                 self.record = self.last_read = None   # a new metric: a new frontier
                 self.stats['metric reset'] += 1
@@ -1262,6 +1302,7 @@ class Agent:
         elif following['direction'] == 'survive' and recent:
             self.events.append((t, 'metric prediction failed; kept: a number is readable, survival would drop it'))
         else:   # the next assumption takes over
+            self._keep_best((self.metric() or {}).get('metric'))
             m['metric_i'] += 1
             if m.get('note'):   # F62: the one in force first in the note too, the failed ones after it
                 m['note'] = with_metrics(m['note'], m['metrics'][m['metric_i']:] + m['metrics'][:m['metric_i']])
@@ -1367,6 +1408,8 @@ class Agent:
         if self.slow() and self._repeat(decision, action, t, image):
             return None
         if self._resets_run(decision, t, image):
+            return None
+        if self._dead_spot(decision, action, t, image):
             return None
         if action.tool == 'sequence' and (self.facts or {}).get('step_gap'):
             steps = action.params.get('steps') or []
@@ -2039,9 +2082,18 @@ class Agent:
             self.resume_t = None
 
     def best_reading(self):
-        """The best number read for the metric in force (lowest if lower is better), or None."""
-        values = [v for _, v in self.memory['numbers']]
+        """The best number read for the metric in force (lowest if lower is better), or None. F66 4a: with the best
+        kept from earlier spells of that metric (v41 off_line switched away and back: 'best reading None')."""
+        name = ((self.metric() or {}).get('metric') or '').strip().lower()
+        values = [v for _, v in self.memory['numbers']] + ([self.memory['bests'][name]] if name in self.memory.get('bests', {}) else [])
         return (min if self.sign() < 0 else max)(values) if values else None
+
+    def _keep_best(self, metric):
+        """F66 4a: before the numbers of a metric are reset, its best is kept by name."""
+        bests, name = self.memory.setdefault('bests', {}), (metric or '').strip().lower()
+        values = [v for _, v in self.memory['numbers']] + ([bests[name]] if name in bests else [])
+        if name and values:   # by the numbers alone: the metric in force may already be the next one here
+            bests[name] = (min if self.sign() < 0 else max)(values)
 
     def _server_down(self, t, error):
         """plan 31 d (F60 2, F62 1: Qwen not up for the first 48 / 83 s of the first game, 218 / 390 failed replies,
@@ -2138,6 +2190,65 @@ class Agent:
         self._wake(t, f"the scene changed (screen #{new}, {'seen before' if known else 'new'})"
                       + (f"; your best controller for it, #{best['id']}, is playing again" if best else ''))
 
+    def _dead_spot(self, decision, action, t, image):
+        """F66 2a (v41 cavebots: 'move 470 248; press Q' 483x, the tunnel at y ~527, nothing built; only slow games
+        and menus measured whether an input worked): in play, an input aimed again at a spot it was aimed at just
+        before is checked by Jeff, before against after (Right Click, Wrong Box, 2610.36831: judge a click by its
+        effect). EFFECT_NOS checks without change: the spot is refused for DEAD_SPOT_S. True if refused now."""
+        spot = pointer_spot(action)
+        if spot is None or self._menu_now() or image is None:
+            return False
+        w, h = image.size
+        gx, gy = round(spot[0] * GRID / w), round(spot[1] * GRID / h)
+        cell = (gx // EFFECT_BIN, gy // EFFECT_BIN)
+        if self.dead_spots.get(cell, -1.0) > t:
+            self.stats['dead spot refused'] += 1
+            self._wake(t, f'refused: the input at {gx} {gy} went to a spot where {EFFECT_NOS} checks saw nothing '
+                          'change after it; aim at another spot (look again where the thing you mean really is) '
+                          'or do something else')
+            return True
+        name = next((n for n, _, _ in decision.get('named') or []), '')
+        again = cell in self.recent_cells
+        self.recent_cells = (self.recent_cells + [cell])[-6:]
+        if again and self.effect_due is None and t - self.effect_t >= EFFECT_EVERY_S and getattr(self, '_obs', None) is not None:
+            self.effect_due = {'t': t + EFFECT_WAIT_S, 'cell': cell, 'x': spot[0], 'y': spot[1], 'grid': (gx, gy),
+                               'name': name, 'before': self._obs.image}
+        return False
+
+    def _got_jeff_effect(self, job, changed, here, obs, t):
+        if changed is None:
+            return
+        cell, gx, gy = job['cell'], *job['grid']
+        self.stats['effect checks'] += 1
+        if changed:
+            self.effect_nos.pop(cell, None)
+            return
+        self.stats['effect none'] += 1
+        self.effect_nos[cell] = self.effect_nos.get(cell, 0) + 1
+        if self.effect_nos[cell] >= EFFECT_NOS:
+            self.effect_nos.pop(cell)
+            self.dead_spots[cell] = t + DEAD_SPOT_S
+            self.events.append((t, f'inputs at {gx} {gy} changed nothing there {EFFECT_NOS}x (Jeff): spot refused '
+                                   f'for {DEAD_SPOT_S} s'))
+            self._wake(t, f"your inputs at {gx} {gy}{' (' + job['name'][:40] + ')' if job['name'] else ''} changed "
+                          f'nothing there {EFFECT_NOS} times: that spot is wrong or the input does nothing there. '
+                          'Look again where the thing you mean is, or try another input')
+
+    def _lives(self, entry):
+        """Lengths of the attempts that ended since this controller was made."""
+        return [length for at, length in zip(self.over_times, self.attempts) if at >= entry.get('made', 0.0)]
+
+    def _same_lives(self, entry):
+        """F66 1a: the last SAME_LIVES lives since this controller was made are alike (within SAME_SPREAD of their
+        mean, or 1 s) and shorter than SAME_SHORT of the longest attempt of this game (a timer that ends every life
+        alike is no failure)."""
+        lives = self._lives(entry)[-SAME_LIVES:]
+        if len(lives) < SAME_LIVES:
+            return False
+        mean = sum(lives) / len(lives)
+        return (all(abs(x - mean) <= max(SAME_SPREAD * mean, 1.0) for x in lives)
+                and mean < SAME_SHORT * max(self.attempts))
+
     def _restart_controller(self, t):
         """The best controller of this screen by the number read, else the last one that played here without
         failing, however short: a short life still deserves the controller that played it."""
@@ -2148,6 +2259,19 @@ class Agent:
         best = self._best(self.scene_id, t) or next(
             (e for e in reversed(self.library) if e['scene'] == self.scene_id and e['status'] == 'ok'
              and 'fn' in e), None)
+        if best and self._same_lives(best):
+            # F66 1a (v41 off_line: #1 restarted after 60 deaths, every life ended at score 13 after ~4 s): lives this
+            # alike and short say the controller fails the same way: no restart; one written anew instead
+            best['status'] = 'same lives'
+            lives = self._lives(best)[-SAME_LIVES:]
+            self.stats['same lives rewrites'] += 1
+            self.events.append((t, f"controller #{best['id']} not restarted: its last lives lasted "
+                                   f"{', '.join(f'{x:.0f}' for x in lives)} s, all alike and short"))
+            if self.writing is None:
+                self.writing = (f"anew, not an edit of #{best['id']}: it ended {len(lives)} lives in a row the same "
+                                f"way after {', '.join(f'{x:.0f}' for x in lives)} s; " + (best.get('goal') or ''))
+                self._job('writer', 'writer', self.write, self._obs, self.writing)
+            return None
         if best:
             checked = getattr(self, "controller_t", None)
             self._start(best, t)

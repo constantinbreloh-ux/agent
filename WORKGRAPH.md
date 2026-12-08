@@ -801,11 +801,28 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    reply has no command. E2 the command help asks for at most 12 commands per chain. kaggle_run.py --submit
    submits a COMPLETE version (create_code_submission, competition generalist-gaming-agent); status poll 60 s.
 
-34. [open, after F66] 1a identical lives -> no restart, writer writes anew with lives + last frames; 1b start-screen
+34. [built 1a, 1b, 2a, 2b (variant, off), 4a; not 3a (user: "ja" to the weighing after the review session's request)] 1a identical lives -> no restart, writer writes anew with lives + last frames; 1b start-screen
    rule text in the writer prompt from the start; 2a effect check (Jeff) of named play-field actions in every mode;
    2b coordinate ruler (0-999 marks) added outside the model's screenshot; 3a Jeff picks the move from a cut thought's
    last ~1k tokens instead of a second generation; 4a best reading kept per metric. Process: test first, submit only
    if the test beats the last submission; look at videos before naming a cause.
+   Checked first: off_line video 128-136 s (the square leaves the line, it turns purple, every life ends at 13);
+   cavebots 70 s (tunnel at grid y ~530, the aim marker at ~262). Both review findings hold.
+   Built: 1a _same_lives: the last SAME_LIVES (3) lives since a controller was made within SAME_SPREAD (25 %) of
+   their mean (or 1 s) and below SAME_SHORT (0.8) of the game's longest attempt -> _restart_controller does not
+   restart it (status 'same lives') and asks the writer 'anew, not an edit of #n' with the life lengths; qwen.write
+   leaves the old code out for 'anew' goals (2611.06863: editing 21.4 % vs fresh 85.3 %). 1b NOTE has a tenth line
+   'Rules shown:'; the first non-none one is kept in memory['rules'] (RULES_CHARS) and every context shows it.
+   2a pointer_spot (click spot, or the sequence step that presses there); in play (not a menu) an input aimed at a
+   cell (EFFECT_BIN 60 grid units) used just before is checked EFFECT_WAIT_S later, at most every EFFECT_EVERY_S:
+   qwen.effect_check sends Jeff before|after crops with a ring; EFFECT_NOS (2) no's in a row -> the cell is refused
+   for DEAD_SPOT_S (30 s), the player hears why (stats 'effect checks', 'effect none', 'dead spot refused'). 2b
+   with_ruler: a 22 px top/left margin, ticks every 50, labels every 100 of the 0-999 grid, for player, checker
+   and analyst images, plus RULER_TEXT; only with VARIANT['ruler'] (off in the defaults and the submission: it
+   changes every image, so a test round first). 4a _keep_best stores a metric's best by name before its numbers
+   reset; best_reading adds the kept best of the metric in force.
+   Not built: 3a (Jeff picks the move from a cut thought): transfer from multiple-choice (2610.25768) to moves
+   unsicher; 2b may fix the board reading that keeps thoughts from ending. 2c not built (2a covers it).
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

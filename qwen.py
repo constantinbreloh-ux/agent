@@ -203,7 +203,7 @@ the game uses up and you refill (battery, fuel, energy, health, ammo, oxygen) is
 metric. Not every game shows a score. Then pick what shows getting better: resources, production, population, money,
 level, distance, items, or with nothing else, time alive.'''
 
-NOTE = '''Look at the screen and the brief, then write a short game note, exactly these nine lines:
+NOTE = '''Look at the screen and the brief, then write a short game note, exactly these ten lines:
 Type: <the kind of game, e.g. shooter, platformer, puzzle, racing, strategy, idle, card>
 Goal: <what you must do to win or do well>
 Controls: <the keys and mouse actions that matter, and what each does>
@@ -217,6 +217,7 @@ Metric: <the NAME of the number on screen that measures it, not its value> | dir
 Metric 2: <a second guess at the metric, in the same form, in case the prediction of the first fails>
 Strategy: <from the direction: survive -> take few risks, never restart on purpose; higher or lower -> try
   many approaches, a restart is cheap; and your first plan>
+Rules shown: <the instructions this screen itself shows about how to play or score, word for word; or none>
 ''' + SURVIVE
 
 REVISE = NOTE + '''
@@ -753,6 +754,32 @@ def has_action(reply, obs):
         return False
 
 
+# F66 2b (v41 cavebots aimed ~280 grid units above the tunnel; Lost in the Grid, 2611.34152: Qwen3-VL-8B-Thinking
+# placed positions right 23.3 % of the time, 75.4 % with a ruler printed on the image, no training): a 0-999 ruler on
+# the top and left edges, outside the screen so it hides nothing. Not on the zoomed crops (locate, Jeff).
+RULER_PX = 22
+RULED_ROLES = ('player', 'checker', 'analyst')
+RULER_TEXT = ('The screenshots carry a ruler on their top and left edges: the 0-999 grid numbers every 100. Read '
+              'positions off it.\n')
+
+
+def with_ruler(frame):
+    """The frame with a white margin on the top and left, ticks every 50 and labels every 100 of the 0-999 grid."""
+    w, h = frame.size
+    out = Image.new('RGB', (w + RULER_PX, h + RULER_PX), (255, 255, 255))
+    out.paste(frame, (RULER_PX, RULER_PX))
+    draw = ImageDraw.Draw(out)
+    for g in range(0, GRID, 50):
+        x, y = RULER_PX + g * (w - 1) // (GRID - 1), RULER_PX + g * (h - 1) // (GRID - 1)
+        long = g % 100 == 0
+        draw.line((x, RULER_PX - (10 if long else 5), x, RULER_PX - 1), fill=(0, 0, 0))
+        draw.line((RULER_PX - (10 if long else 5), y, RULER_PX - 1, y), fill=(0, 0, 0))
+        if long and g:
+            draw.text((x + 2, 0), str(g), fill=(0, 0, 0))
+            draw.text((0, y + 1), str(g), fill=(0, 0, 0))
+    return out
+
+
 def trim_cut(reply):
     """F54 A2: a player reply cut at max_tokens. Its ACTION line, if last, loses the unfinished command after its last
     ';' (v25 rainbow: '...; wait 500; press' failed the whole line, the PLAY NOW click first in it included).
@@ -817,6 +844,10 @@ class Agent(AutoPilot):
         self.jeff_samples, self.jeff_seen = {}, Counter()   # Jeff check: p band -> kept (t, image, brief, condition, p)
 
     def ask(self, obs, role, event, system, text, max_tokens, images=(), lead='', think=False, yes=False, zoom=None):
+        ruled = VARIANT.get('ruler') and role in RULED_ROLES   # F66 2b, a test variant: off in the defaults
+        if ruled:
+            self.stats['ruler images'] += 1
+            text = RULER_TEXT + text
         """lead: text that changes seldom (brief, note, checks, lessons); text: this call's question; images: older
         screens, oldest first. The current screen goes both first and last, so the model reads everything with it in
         view and answers right after seeing it again. Cost: its image tokens twice, and the prefix cache ends at the
@@ -825,6 +856,8 @@ class Agent(AutoPilot):
         for jpeg in [*images, obs.image]:
             frame = Image.open(io.BytesIO(jpeg)).convert('RGB')
             frame.thumbnail((768, 768))
+            if ruled:
+                frame = with_ruler(frame)
             out = io.BytesIO()
             frame.save(out, 'JPEG', quality=90)
             pictures.append({'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,'
@@ -875,6 +908,9 @@ class Agent(AutoPilot):
                 + ('Control check, what each control changed on screen:\n' + '\n'.join(view['probes']) + '\n'
                    if view['probes'] else '')
                 + self.stages_text(view)
+                # F66 1b (2611.06863: a fixed task hint from the start lifts first success 19.3 -> 36.9 %): the rules the
+                # game's own screen showed, kept from the first note on (later screens in play rarely show them)
+                + (f"Rules the game's screen showed: {view['rules']}\n" if view.get('rules') else '')
                 + ('Lessons from earlier runs: ' + ' | '.join(view['lessons'][-3:]) + '\n' if view['lessons'] else '')
                 + ''.join(c + '\n' for c in view.get('constraints') or [])
                 + ('Measured: you play this game better yourself than the controllers so far: play with actions and '
@@ -1073,6 +1109,29 @@ class Agent(AutoPilot):
             return None
         return x0 + gx * (cw - 1) // (GRID - 1), y0 + gy * (ch - 1) // (GRID - 1)
 
+    def effect_check(self, obs, before, x, y, name, view):
+        """F66 2a: the crops around (x, y) before and after an input there, side by side with a ring on the spot;
+        Jeff says whether something there changed."""
+        crops = []
+        for jpeg in (before, obs.image):
+            screen = Image.open(io.BytesIO(jpeg)).convert('RGB')
+            width, height = screen.size
+            cw, ch = max(2, int(width * ZOOM)), max(2, int(height * ZOOM))
+            x0, y0 = min(max(x - cw // 2, 0), width - cw), min(max(y - ch // 2, 0), height - ch)
+            crop = screen.crop((x0, y0, x0 + cw, y0 + ch))
+            r = max(6, cw // 30)
+            ImageDraw.Draw(crop).ellipse((x - x0 - r, y - y0 - r, x - x0 + r, y - y0 + r), outline=(255, 0, 255),
+                                         width=max(2, r // 3))
+            crops.append(crop)
+        pair = Image.new('RGB', (crops[0].width * 2 + 8, crops[0].height), (255, 255, 255))
+        pair.paste(crops[0], (0, 0))
+        pair.paste(crops[1], (crops[0].width + 8, 0))
+        check = types.SimpleNamespace(elapsed_s=obs.elapsed_s, image=to_jpeg(pair), info=obs.info)
+        self.stats['effect checks asked'] += 1
+        what = f'the input meant for {name}' if name else 'the input'
+        return self.trigger(check, f'left is before, right is after {what} at the magenta ring: the thing at the '
+                                   'ring changed (it moved, appeared, was removed, was built or was opened)')
+
     def trigger(self, obs, condition):
         reply, p = self.ask(obs, 'jeff', condition[:60], JEFF, 'Answer:', 1,
                             lead=self.brief(obs) + f'Condition: {condition}\n', yes=True)
@@ -1113,7 +1172,9 @@ class Agent(AutoPilot):
         return out
 
     def write(self, obs, goal, view):
-        playing = view['playing']
+        # F66 1a: 'anew' writes from the goal, without the old code (2611.06863: editing the failing program recovers
+        # 21.4 % of failures, writing fresh with a short task hint 85.3 %)
+        playing = None if goal.startswith('anew') else view['playing']
         text = ((f"The controller playing now, #{playing['id']}:\n```python\n{playing['code']}```\n"
                  if playing and goal.startswith('replace') else '')
                 + (f"A controller that scored well on a similar game ({view['template']['game']}); take what fits, its "
