@@ -243,3 +243,40 @@ Spiel**. **Risiko.** Geringer; die nachweislich nützliche Zeile bleibt.
 1 (XML-Auftrag lesen) und 5a zuerst (klein, sicher, sofort messbar), dann 2 mit „tok cached“, 4 und 5b zuletzt. Ein Testlauf mit den
 Zählern „xml writes“, „tok cached“, „C2 relook moves / answered“, „moves rested from thinking“ zeigt, ob jeder Punkt
 greift. `python test_agent.py` muss grün bleiben; die neuen Tests gehören dazu.
+
+---
+
+## Abwägung: alle Befehle im nativen XML-Tool-Format?
+
+| | Daten / Quelle | Bedeutung |
+|---|---|---|
+| Fehlerquote heute (Textformat) | v40 6/429, v41 3/250, v42 27/585, davon 24 der behobene `keyup`-Fehler → ≈ 0,5–1,4 % | wenig zu gewinnen |
+| Mehrkosten XML | Median +82 Zeichen je Antwort (21 XML-Kopien in v42) ≈ 25–30 Tokens ≈ **0,13–0,16 s je Spieler-Aufruf** (≈ 15 % von 0,9 s); ≈ 85 s je Lauf | spürbar in Echtzeitspielen |
+| Lange Ketten | cavebots-Ketten mit bis zu 48 Schritten; nativ wären das 48 Aufrufe oder ein `act(cmd)` | Ketten sind unsere Stärke (2608.06370: Skript-/Code-Aktionen ≥ JSON-Aufrufe bei 11/14 Modellen, JSON verliert Aufrufe bei großer Zahl) |
+| Schema-Wahl | 2609.34971: dieselbe Aufgabe 0–97 % je nach Werkzeug-Schema, modellabhängig; „alles in ein Werkzeug“ (merged) −19 Punkte im Median, bei Qwen3.5-27B bis −0,67 | ein Umstieg ist ein unbekanntes Risiko, nur per A/B-Lauf zu klären |
+| Format an sich | 2610.12056: der „Struktur-Aufschlag“ kommt von Antwort-vor-Begründung, nicht von XML; Begründung zuerst, dann XML ist so gut wie frei | unser Aufbau (Progress/State, dann ACTION) ist schon richtig herum |
+| Abgeschnittene Antworten | `trim_cut` rettet heute die gültigen Kettenteile; ein abgeschnittenes XML ist ganz verloren | Rückschritt |
+| Was das Modell wirklich wollte | 9 der 39 XML-Fälle: spielen *und* Controller bestellen – das Textformat erlaubt nur eins | das ist die eigentliche Lücke |
+
+**Empfehlung:** nicht umstellen, sondern (a) XML als gleichwertige Eingabe *lesen* (toleranter Leser, kostet nichts) und
+(b) im Textformat `ACTION` + `WRITE` zusammen erlauben. Ein natives Tool-Format nur als eigene Variante in einem Testlauf
+(Zähler: Formatfehler, Ausgabe-Tokens je Aufruf, Antwortzeit, Score), falls die XML-Ausweichfälle weiter steigen.
+
+```python
+XML_CALL = re.compile(r'<tool_call>\s*<function=([^>\s]+)>(.*?)(?:</function>|</tool_call>|$)', re.S)
+XML_PARAM = re.compile(r'<parameter=([^>\s]+)>\s*(.*?)\s*(?:</parameter>|(?=<parameter=)|$)', re.S)
+
+def xml_calls(reply):
+    """Qwen's own tool format -> [(function, {parameter: value})] (v42: 39 player replies used it)."""
+    return [(f.lower(), dict(XML_PARAM.findall(body)) or {'text': body.strip()}) for f, body in XML_CALL.findall(reply)]
+
+# parse(): (b) WRITE next to an ACTION line no longer drops the action
+write = re.search(r'^\s*WRITE:\s*(.+)$', reply, re.M)
+if write and re.search(r'^\s*ACTION:\s*(?!WRITE)', reply, re.M):
+    also_write = write.group(1).strip()        # play the action, ask the writer too
+# ... am Ende, Aktion gebaut:
+for fn, params in xml_calls(reply):
+    if fn == 'write' and not also_write:
+        also_write = (params.get('goal') or params.get('text') or '')[:400]
+# kein ACTION/WHEN/WRITE gefunden, aber XML da: den ersten Befehl daraus nehmen (cmd/action/text), sonst wie bisher Fehler
+```

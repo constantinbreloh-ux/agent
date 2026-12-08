@@ -532,6 +532,13 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   zoom action for small text. Correction: the XML is 30x a copy of the ACTION line but 9x (all ruler round: off_line 6, asteroid 2, cavebots 1) a writer request next to an action, ignored by parse() (no tools list sent, so the server leaves it as text) -> read it as also_write, do not stop at it. Proposals: static context before the first image; half-res copy;
   targeted zoom for named play-field clicks.
 
+- F70 Weighed: all commands in Qwen's native XML tool format? No (reviews/umsetzung-kosten-vorschlaege.md). Text-format
+  failures are 0.5-1.4 % of player replies (v40-v42, keyup fix aside); the XML wrapper costs a median 82 chars
+  (~25-30 tokens, ~0.13-0.16 s a player call); chains of up to 48 steps fit the text form (2608.06370: script/code
+  actions >= JSON calls, JSON drops calls at large fan-out); schema choice alone moves success 0-97 % (2609.34971,
+  merged tools -19 points median); the structure tax is answer-first ordering, not XML (2610.12056). Instead: read XML
+  as an equal input (tolerant reader) and allow ACTION + WRITE together; native tools only as an A/B variant.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
