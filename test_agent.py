@@ -1153,6 +1153,14 @@ code = autopilot.unshadow('def control(mem):\n    threats = threats(mem, horizon
 assert 'threats_ = threats(mem' in code and 'len(threats_)' in code, code
 plain = 'def control(mem):\n    # keep\n    return threats(mem)\n'
 assert autopilot.unshadow(plain, {'threats': None}) == plain
+# user after F68: a position read off the ruler goes into the command as it is: the same screen point with or without it
+variant_before = dict(qwen.VARIANT)
+qwen.VARIANT.update(proto='line', ruler=False)
+bare_click = qwen.parse('ACTION: click 500 530', 1280, 720)
+qwen.VARIANT['ruler'] = True
+assert qwen.parse('ACTION: click 500 530', 1280, 720) == bare_click, bare_click
+qwen.VARIANT.clear(); qwen.VARIANT.update(variant_before)
+assert 'no pixel arithmetic' in qwen.RULER_TEXT
 # F67: a chain that ends in a bare 'keyup' releases what it holds (v42 off_line: 19 such replies failed)
 bare = qwen.commands('keydown ArrowUp; wait 1200; keyup')['params']['steps']
 assert bare[0]['keys'] == ['ArrowUp'] and bare[-1]['keys'] == [], bare

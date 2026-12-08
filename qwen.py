@@ -762,7 +762,8 @@ def has_action(reply, obs):
 RULER_PX = 22
 RULED_ROLES = ('player', 'checker', 'analyst')
 RULER_TEXT = ('The screenshots carry a ruler on their top and left edges: the 0-999 grid numbers every 100. Read '
-              'positions off it.\n')
+              'positions off it and write them as it shows them: no pixel arithmetic, the white margin is not part '
+              'of the screen.\n')   # user after F68: the ruler's numbers are the commands' numbers, nothing to convert
 
 
 def with_ruler(frame):
@@ -846,14 +847,16 @@ class Agent(AutoPilot):
         self.jeff_samples, self.jeff_seen = {}, Counter()   # Jeff check: p band -> kept (t, image, brief, condition, p)
 
     def ask(self, obs, role, event, system, text, max_tokens, images=(), lead='', think=False, yes=False, zoom=None):
-        ruled = VARIANT.get('ruler') and role in RULED_ROLES   # F66 2b; on in the defaults since F68
-        if ruled:
-            self.stats['ruler images'] += 1
-            text = RULER_TEXT + text
         """lead: text that changes seldom (brief, note, checks, lessons); text: this call's question; images: older
         screens, oldest first. The current screen goes both first and last, so the model reads everything with it in
         view and answers right after seeing it again. Cost: its image tokens twice, and the prefix cache ends at the
         system prompt, since the screen changes every call. yes=True: returns (reply, P(Yes) or None)."""
+        # F66 2b, on in the defaults since F68. The ruler's labels are the 0-999 grid of the screen itself, so a
+        # position read off it goes into the command as it is; parse() maps grid to screen pixels as without it.
+        ruled = VARIANT.get('ruler') and role in RULED_ROLES
+        if ruled:
+            self.stats['ruler images'] += 1
+            text = RULER_TEXT + text
         pictures = []
         for jpeg in [*images, obs.image]:
             frame = Image.open(io.BytesIO(jpeg)).convert('RGB')
