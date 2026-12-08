@@ -628,6 +628,18 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   the best and >= 10 above it waits for a second one >= half of it (best 0 exempt: every score starts there; stats
   'readings held' / 'confirmed'). Next test: ROUNDS 'default' vs 'primer'.
 
+- F76 Test v44 (F75; rounds 'default' = 64 mamba slots, 'primer' = plus 4c; 1 play x 300 s; no submission). Estimate
+  mean default 0.145, primer 0.177; asteroid 0.108 / 0.151, blarglike 0.001 / 0.001, cavebots 0.361 / 0.496 (now the
+  longest life: 217 / 298 s), off_line 0.111 / 0.059. Videos: same play as v42-v43 (asteroid $30-$870 a life with
+  controllers that now fire, cavebots digs at the tunnel and keeps the core, blarglike Floor 2 score 2, off_line
+  sits at the bottom of the line and is hit, lives 2-15 s); round differences are noise. Fixes work: 'controller
+  actions repaired' 243 / 1031 in asteroid, no hold_keys/buttons stop (two new controller refusals: hold_keys with
+  no keys, 'MouseLeft' as a key in a sequence); off_line player 0.7 s a call, its notes on the start screen put the
+  lock off (no thinking there); blarglike reads 2, not 50. Cache: the player's lead equals the previous call's in
+  62-95 % of calls, yet cached tokens stay 1088-1600 (default) and 1344-1664 (primer) of ~3500; '#cached-token' tops
+  at 1600. So the lead does not change - the server keeps no state at its end; 64 slots and the primer add
+  ~200-300 tokens (~20-30 ms a call). Not worth more config work; the cause is inside SGLang's hybrid cache (unsicher).
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
