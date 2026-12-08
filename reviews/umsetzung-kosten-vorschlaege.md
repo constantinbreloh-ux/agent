@@ -7,47 +7,61 @@ Lauf zeigt, ob er wirkt.
 
 ---
 
-## 1. Stopp bei `<tool_call>` (Spieler)
+## 1. Das `<tool_call>`-XML lesen statt abschneiden (korrigiert)
 
-**Grund.** Qwen hängt nach der ACTION-Zeile manchmal sein eigenes Werkzeug-Format an
-(`<tool_call><function=submit><parameter=goal>…`). Der Parser liest nur die ACTION-Zeile; alles danach ist bezahlte,
-ungenutzte Ausgabe (5,4 ms je Token). v42: 37 Spieler-Antworten, ≈ 3 000 Tokens, ≈ 17 s; v40 → v41 → v42: 1 s → 3 s → 17 s.
+**Was das XML ist.** Qwen ist darauf trainiert, Werkzeuge in einem eigenen Format aufzurufen:
+`<tool_call><function=NAME><parameter=KEY>WERT</parameter></function></tool_call>`. Der Server könnte das in
+strukturierte `tool_calls` umwandeln (`--tool-call-parser qwen3_coder`), aber nur, wenn eine Anfrage eine `tools`-Liste
+mitschickt. Wir schicken keine, also bleibt das XML Text in der Antwort, und `parse()` liest nur ACTION-/WRITE-Zeilen:
+**das XML wird heute komplett ignoriert.** Die Funktionsnamen erfindet das Modell (`submit`, `call`, `click`, `write`).
 
-**Warum es sicher ist.** `<tool_call>` ist Token 248058 und laut `tokenizer_config.json` *kein* Sondertoken
-(`"special": false`), steht also als Text in der Antwort; ein Stopp-String greift. In allen 41 Spieler-Fällen (v40–v42)
-stand der Befehl *vor* dem XML. Beim Analysten gab es 2 Antworten *nur* aus XML – darum nur für den Spieler.
-Beim Denken (`think=True`) nicht setzen: Qwens Reasoning-Parser schließt den Gedanken auch bei `<tool_call>`.
+**Was drinsteht** (v42, 39 Spieler-Antworten mit XML):
+- 30-mal eine **Kopie der ACTION-Zeile** (`<function=call><parameter=cmd> press ArrowLeft; wait 300`) – harmlos, nur Tokens.
+- **9-mal ein Auftrag an den Schreiber** (`<function=write><parameter=goal> Stay on the green line …`), während die
+  ACTION-Zeile eine Aktion spielt. Das Modell wollte beides: jetzt spielen *und* einen Controller bestellen. Alle 9 in der
+  Lineal-Runde: off_line 6 (23,6 / 31,2 / 33,4 / 52,8 / 279,0 s, einer bei 0,2 s), asteroid 2, cavebots 1. Danach kam kein
+  „writer asked“ – **die Aufträge gingen verloren**. In off_line hatte der Dirigent bei 33,6 s sogar selbst gesagt „ask the
+  writer for a controller“; der Spieler tat es, im XML. off_line ruler hatte Controller-Anteil 0,04 (plausibel ein Grund,
+  nicht bewiesen).
+- Warum das XML-Format? Ein `WRITE:`-Zeile gewinnt in `parse()` gegen die Aktion (`qwen.py`, `parse`: WRITE wird zuerst
+  geprüft und allein zurückgegeben). „Spielen *und* bestellen“ geht im Textformat nicht – das XML ist der Ausweg des Modells.
 
-**Code** (`qwen.py`):
+**Darum: nicht bei `<tool_call>` stoppen** (das würde die 9 Aufträge endgültig wegschneiden), sondern einen
+Schreib-Auftrag im XML *zusätzlich* zur Aktion ausführen.
 
-```python
-PLAYER_STOP = ['<tool_call>']   # F69: Qwen's own tool format after the ACTION line (v42: 37 replies, ~3000 tokens)
-
-def chat(messages, max_tokens, priority=0, think=False, top=0, stop=None):
-    body = json.dumps({'model': 'qwen', 'messages': messages, 'max_tokens': max_tokens, 'temperature': 0,
-                       'priority': priority, 'chat_template_kwargs': {'enable_thinking': think},
-                       **({'stop': stop} if stop else {}),
-                       **({'logprobs': True, 'top_logprobs': top} if top else {})}).encode()
-    ...
-    end = choice.get('finish_reason') or '?'
-    if choice.get('matched_stop') in (stop or []):   # SGLang names the stop string it hit (unsicher: Feldname prüfen)
-        end += ', tool_call cut'
-```
-
-In `Agent.ask(...)`:
+`qwen.py`, in `parse()` vor dem `return` der Aktion:
 
 ```python
-reply, tokens, prompt_tokens, end, top = chat(
-    [{'role': 'system', 'content': system}, {'role': 'user', 'content': content}], max_tokens,
-    priority=0 if role in ('player', 'jeff', 'locate') else 1, think=think, top=5 if yes else 0,
-    stop=PLAYER_STOP if role == 'player' and not think else None)
-if 'tool_call cut' in end:
-    self.stats['tool_call cut'] += 1
+XML_WRITE = re.compile(r'<tool_call>\s*<function=write>\s*<parameter=goal>\s*(.+?)\s*</parameter>', re.S | re.I)
+
+    params = to_pixels(params, width, height)
+    targets = named(params)
+    decision = {'tool': choice['tool'], 'params': params, **({'targets': targets} if targets else {})}
+    # F69: v42 ruler, 9 replies played an action and asked the writer in Qwen's own tool format; it was ignored
+    extra = XML_WRITE.search(reply)
+    if extra:
+        decision['also_write'] = extra.group(1).strip()[:400]
+    return decision
 ```
 
-**Test** (`test_agent.py`): `urllib.request.urlopen` durch eine Attrappe ersetzen, die den Body mitschreibt; prüfen,
-dass ein Spieler-Aufruf `"stop": ["<tool_call>"]` sendet und ein Denk- oder Jeff-Aufruf nicht.
-**Wirkung.** ≈ 17 s je Lauf (steigend), etwas weniger GPU-Last für parallele Rollen. **Risiko.** Sehr gering.
+`autopilot.py`, bei der Entscheidungs-Verarbeitung (neben dem `'write' in decision`-Zweig, `autopilot.py:1385`), bevor die
+Aktion zurückgegeben wird:
+
+```python
+if decision.get('also_write') and self.writing is None:
+    self.writing = decision['also_write']
+    self._job('writer', 'writer', self.write, self._obs, self.writing)
+    self.events.append((t, f'writer asked (tool_call XML, the action plays too): {self.writing[:80]}'))
+    self.stats['xml writes'] += 1
+```
+
+Optional zusätzlich im Spieler-Prompt eine Zeile: „You may add `WRITE: <goal>` on its own line after the ACTION line to play
+now and ask for a controller.“ – dann muss `parse()` WRITE + ACTION gemeinsam annehmen (gleiches `also_write`).
+
+**Test**: eine gespeicherte v42-Antwort (ruler/off_line 23,6 s) durch `parse()` schicken → Aktion *und* `also_write`.
+**Wirkung**: verlorene Controller-Bestellungen kommen an (v42: 9). Die 30 Kopien kosten weiter ≈ 80 Tokens je Stück
+(≈ 13 s je Lauf) – das ist es nicht wert, sie mit einem Stopp zu riskieren. **Risiko**: gering; ein Schreib-Auftrag startet
+nur, wenn gerade keiner läuft.
 
 ---
 
@@ -226,6 +240,6 @@ Spiel**. **Risiko.** Geringer; die nachweislich nützliche Zeile bleibt.
 
 ## Reihenfolge und Prüfung
 
-1 und 5a zuerst (klein, sicher, sofort messbar), dann 2 mit „tok cached“, 4 und 5b zuletzt. Ein Testlauf mit den
-Zählern „tool_call cut“, „tok cached“, „C2 relook moves / answered“, „moves rested from thinking“ zeigt, ob jeder Punkt
+1 (XML-Auftrag lesen) und 5a zuerst (klein, sicher, sofort messbar), dann 2 mit „tok cached“, 4 und 5b zuletzt. Ein Testlauf mit den
+Zählern „xml writes“, „tok cached“, „C2 relook moves / answered“, „moves rested from thinking“ zeigt, ob jeder Punkt
 greift. `python test_agent.py` muss grün bleiben; die neuen Tests gehören dazu.

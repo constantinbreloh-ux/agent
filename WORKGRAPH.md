@@ -529,7 +529,7 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   (43-74 s). Lit: SLP 2611.30909 (V,T,V,T +0.8, Qwen3.8 +2-3, half-res copy as good, grounding -1.1), 2612.08138
   (same full image again adds nothing, a target crop +7-26 points, by enlargement), 2611.26904 (upsampled seen pixels
   fix 47-73 %, 6-12x objects, 4x text); Anthropic docs: image before text; for clicks instruction before screenshot;
-  zoom action for small text. Proposals: stop at <tool_call>; static context before the first image; half-res copy;
+  zoom action for small text. Correction: the XML is 30x a copy of the ACTION line but 9x (all ruler round: off_line 6, asteroid 2, cavebots 1) a writer request next to an action, ignored by parse() (no tools list sent, so the server leaves it as text) -> read it as also_write, do not stop at it. Proposals: static context before the first image; half-res copy;
   targeted zoom for named play-field clicks.
 
 ## Hypotheses

@@ -71,7 +71,7 @@ Das gilt für alle Rollen, auch für Jeff.
 
 ## Empfehlungen (nach Wirkung pro Aufwand)
 
-1. **`stop: ["<tool_call>"]` im `chat()`-Aufruf** (`qwen.py:822`): spart das angehängte XML (≈ 17 s je Lauf, steigend). Eine Zeile, kein Risiko für das Parsen (die ACTION-Zeile steht davor).
+1. **`<tool_call>`-XML lesen statt abschneiden** (korrigiert, siehe `umsetzung-kosten-vorschlaege.md`): 30 von 39 sind Kopien der ACTION-Zeile, aber 9 enthalten einen Schreiber-Auftrag, der heute verloren geht. Ein Stopp würde ≈ 17 s sparen und diese Aufträge endgültig abschneiden.
 2. **Festen Kontext vor das erste Bild** (System → Brief/Notiz/Lektionen → Bild → Frage → Bild): macht den Kontext
    cachebar, ≈ 0,10–0,13 s je Spieler-Aufruf. Bild-vor-Frage bleibt erhalten (Anthropic, SLP). Risiko: Verhalten
    ändert sich; vorher messen, ob der Cache bei diesem Hybridmodell greift (`#cached-token` im `serve.log`).
