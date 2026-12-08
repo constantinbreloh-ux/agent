@@ -600,6 +600,20 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   system prompt, the lead before the screen is not reused. Cause unsicher (lead not byte-identical between calls,
   or the hybrid model's state cache only keeping branch points). New: asteroid controllers stopped 2x per round with
   "hold_keys has no parameter 'buttons'".
+- **F74 Review v43 (reviews/review-v43.md, skill review-run)**: five fixes, ordered by effect per effort. (1) asteroid
+  controllers return `hold_keys` with `buttons`/`x`/`y` (4 refusals: default 18.0 / 25.8 s, no C2 12.0 / 247.8 s), each
+  stops the controller: convert to a `sequence` (hold step + release step) in `_run_controller` after `to_pixels`.
+  (2) cavebots estimate used the model's metric ("Time" / "Survival Time", direction higher): best reading 279 / 143
+  instead of longest life 283 / 298; videos show the core alive at the end in both rounds. Fix in `play.py:92`: survive
+  when the games.json metric names survival (evaluation only). (3) off_line default locked as a thinking game at
+  30.8 s from a note revised at 25.8 s on the start screen ("Waits: yes"), although 9.4 s said real-time; player 2.2 s
+  per call vs 0.8 s in no C2. Fix: record menu/game-over state at job start; refuse "Waits: yes" while
+  `_screen_slow()` is False. (4) prefix cache: player depth fixed per game (768-1280), about the system prompt
+  (real-time ~1052, slow ~658 tokens) + 150-350; Jeff-heavy games often 0; Jeff's identical requests reach 704.
+  32 mamba slots = 4 requests x 8, 6.75 GB free. Proposal: MAMBA_CACHE 32 -> 64 and log length/hash of system prompt
+  and lead per call; cause unsicher. (5) blarglike "best reading 50" = battery after the restart (150.6 s); video
+  shows Score 2. Prefer the number next to the metric's name, count outliers only when seen twice. Side: relook never
+  triggered; the analyst sometimes answers the control check with XML only.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
