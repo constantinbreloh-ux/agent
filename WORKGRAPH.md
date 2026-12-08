@@ -568,6 +568,21 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   merged tools -19 points median); the structure tax is answer-first ordering, not XML (2610.12056). Instead: read XML
   as an equal input (tolerant reader) and allow ACTION + WRITE together; native tools only as an A/B variant.
 
+- F72 Review session's checker tests of F68/F70 (test_review.py, imported by test_agent.py; user via the build
+  session: "Tests von der Review Loop schreiben lassen bis diese alle grün sind"). 3 bugs found and fixed:
+  (1) relook_until was not reset in _reset: one Agent plays every game, so a window opened at t ~290 s stayed open
+  for most of the next game; (2) unshadow renamed a parameter's uses but not the parameter ('def dodge(threats):
+  threats = [...]' -> UnboundLocalError on valid code) and walked into nested functions; now scope by scope,
+  parameters kept, closures share the rename; (3) xml_calls failed on JSON closed by a stray </invoke> or
+  </parameter> (4 of 37 real XML bodies in v40-v42; now 1 left, which holds no command). Checked and fine: cut
+  XML, several calls, any case, goal with a command word, ACTION + XML copy played once, broken ACTION + good copy,
+  WHEN/KEEP/REUSE + WRITE, has_action on XML-only, prompt order of locate/player/Jeff, ruler outside, last copy at
+  LAST_SCALE (locate full), no empty text part, cache report None when the server omits it, context_static
+  unchanged by board/notes/clicks/numbers, refine(fine) wide then narrow, no narrow look when the wide one finds
+  nothing, checker death loop (game overs before the controller ignored; lower-is-better). Gaps, not fixed (no
+  real case): an XML-only command under proto json (json proto is used by tests only); <function=click> with y
+  before x would swap them; Hermes-style JSON-only <tool_call> bodies are not read (never in player replies).
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.

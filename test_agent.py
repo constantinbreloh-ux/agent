@@ -2028,6 +2028,10 @@ print('qwen ok')
 
 # The notebooks run setup.py, qwen.py and learn.py/play.py in one namespace: a cell must not rebind the agent's names
 # (v17: learn.py's PRINCIPLES = True replaced qwen.PRINCIPLES, and every player reply failed)
+# F72: the review session's checker tests (test_review.py, written as a checker of F68/F70), run here so one
+# command covers both; it starts its own fake server and restores qwen.SERVER and qwen.VARIANT
+import test_review  # noqa: E402,F401
+
 import ast
 
 

@@ -407,7 +407,12 @@ def xml_calls(reply):
                 try:
                     inner = json.loads(v)
                 except ValueError:
-                    continue
+                    # F72 (review tests; v42: '{"action": "..."}' closed by a stray </invoke> or </parameter>, 4 of 37
+                    # real bodies): the JSON object alone, from its first { to its last }
+                    try:
+                        inner = json.loads(v[v.find('{'):v.rfind('}') + 1])
+                    except ValueError:
+                        continue
                 if isinstance(inner, dict):
                     params.pop(k)
                     params.update({str(a).lower(): str(b) for a, b in inner.items()})

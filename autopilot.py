@@ -555,20 +555,47 @@ def start_candidates(controls, width, height):
 
 def unshadow(code, helpers):
     """F68 2 (v42: 'threats = threats(mem, horizon=1.5)' crashed 2 controllers with UnboundLocalError): a local
-    variable in a function that takes a helper's name is renamed name_, so the helper stays callable there."""
+    variable in a function that takes a helper's name is renamed name_, so the helper stays callable there.
+    F72 (review tests): scope by scope. A parameter with a helper's name is a plain local and keeps its name (the
+    rename broke 'def dodge(threats): threats = [...]' with UnboundLocalError), a nested function is renamed in its own
+    pass, and it shares a renamed name of the enclosing function unless it binds the name itself."""
     try:
         tree = ast.parse(code)
     except SyntaxError:
         return code   # exec reports it as before
+    scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
     changed = False
-    for fn in [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]:
-        stored = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)} & set(helpers)
-        if not stored:
-            continue
-        called = {id(c.func) for c in ast.walk(fn) if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
-        for n in ast.walk(fn):
-            if isinstance(n, ast.Name) and n.id in stored and id(n) not in called:
+
+    def own(node):
+        """The nodes of this function's own scope; nested functions and classes are left to their own pass."""
+        for child in ast.iter_child_nodes(node):
+            yield child
+            if not isinstance(child, scopes + (ast.ClassDef,)):
+                yield from own(child)
+
+    def fix(fn, inherited):
+        nonlocal changed
+        a = fn.args
+        params = {x.arg for x in [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg] if x}
+        nodes = list(own(fn))
+        stored = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)} & set(helpers)
+        names = (stored | inherited) - params
+        called = {id(c.func) for c in nodes if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
+        for n in nodes:
+            if isinstance(n, ast.Name) and n.id in names and id(n) not in called:
                 n.id, changed = n.id + '_', True
+        for n in nodes:
+            if isinstance(n, scopes):
+                fix(n, names)
+
+    def top(node):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, scopes):
+                fix(child, set())
+            else:
+                top(child)
+
+    top(tree)
     return ast.unparse(tree) if changed else code
 
 
@@ -769,6 +796,9 @@ class Agent:
         self.stuck_menu = None                # C1: since when this menu scene shows despite input
         self.recent_cells, self.effect_due, self.effect_t = [], None, -float('inf')   # F66 2a: effect checks
         self.effect_nos, self.dead_spots = {}, {}
+        # F72 (review tests): one Agent plays every game and _reset starts each; a relook window opened late in one
+        # game (t up to ~300 s) would otherwise stay open for most of the next, whose clock starts at 0
+        self.relook_until = 0.0
         self.track_mem = {'_track': {}}       # objects() every step, shared with controllers
         self.facts = None                     # B1-B6: brief_facts() of this game, read at its first step
         self.template, self.picked = None, False   # phase C: the template the agent picked for this game
