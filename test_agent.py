@@ -1069,6 +1069,19 @@ assert len(steps) == 20 * 3 + 1 and steps[0]['keys'] == ['2'] and steps[2]['dura
 assert len(qwen.parse('ACTION: repeat 500 press 2', 1000, 1000)['params']['steps']) <= 200   # a sequence holds 200 steps
 assert 'never only wait' in qwen.player_prompt() and 'repeat N' in qwen.player_prompt()
 qwen.VARIANT.update(proto='json')
+# F64 A3: commands before REUSE/KEEP play; a WHEN with REUSE yields to an ACTION line
+proto_before = qwen.VARIANT['proto']
+qwen.VARIANT.update(proto='line')
+d = qwen.parse('State: level_end\nACTION: click 498 627 Play; wait 1500; REUSE #1\nWHEN: an enemy | REUSE #1', 1000, 1000)
+assert d['tool'] == 'sequence' and d['params']['steps'][0]['y'] == 627 and 'when' not in d, d
+assert qwen.parse('ACTION: REUSE #2', 1000, 1000) == {'reuse': 2}
+assert qwen.parse('ACTION: click 5 5; KEEP', 1000, 1000)['tool'] == 'sequence'
+assert qwen.parse('WHEN: x | press Space', 1000, 1000)['when'] == 'x'
+qwen.VARIANT.update(proto=proto_before)
+# F64 B2: keys the note names, not those to start, restart or pause
+assert autopilot.note_keys('Click PLAY to start. Press Q, W, E, or R to build structures. Use Arrow keys to scroll.') == ['q', 'w', 'e', 'r']
+assert autopilot.note_keys('Press any key to begin; use the arrow keys. Press R to restart after a run ends.') == []
+assert autopilot.note_keys('A click selects. Press X to sell; P to pause.') == ['x']
 print('parse ok')
 
 # 14. Qwen's requests to the SGLang server, against a fake one: roles, priorities, images, the log, Jeff.
@@ -1301,7 +1314,7 @@ agent.memory['note'], agent.memory['mode'], agent.locked = 'Type: shooter', 'tur
 qwen.Agent.playbook = 'Recruit first, then attack the weakest neighbour.'
 FakeServer.reply = '{"tool":"click","params":{"x":0,"y":999}}'
 agent.think(o, 'ready', agent._view(5.0))
-assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and FakeServer.body['max_tokens'] == 300 + qwen.WORLD_TOKENS + qwen.SLOW_THINK_TOKENS == 1700
+assert FakeServer.body['chat_template_kwargs'] == {'enable_thinking': True} and FakeServer.body['max_tokens'] == 300 + qwen.WORLD_TOKENS + qwen.SLOW_THINK_TOKENS == 1300
 assert 'waits for your input' in FakeServer.body['messages'][0]['content'] and 'never only wait' not in FakeServer.body['messages'][0]['content']
 asked = ' '.join(c.get('text', '') for c in FakeServer.body['messages'][1]['content'])
 assert 'there is time to think' in asked and 'Playbook from earlier attempts at this game:\nRecruit first' in asked, asked
@@ -1748,6 +1761,22 @@ other_agent = FakeModel(lambda a, event: {'tool': 'click', 'params': {'x': 10, '
 play(other_agent, 2.0)
 assert any('changed nothing' in e for e in texts(other_agent)), texts(other_agent)
 autopilot.MENU_STUCK_S = 10
+# F64 A1: the same click on a still menu after the warning is refused: the conductor tries another input
+other_agent = FakeModel(lambda a, event: {'tool': 'wait', 'params': {'duration_ms': 100}})
+other_agent._obs, other_agent._menu_now, other_agent.over_times = None, lambda: True, [0.0]
+img = Image.new('RGB', (100, 80))
+same = [other_agent._same_again(0.1 * i, autopilot.Action('click', {'x': 10, 'y': 10}), img) for i in range(5)]
+assert [a.tool for a in same[:3]] == ['click'] * 3 and same[3].params == {'key': 'Escape', 'hold_ms': 100}, same
+assert other_agent.stats['same input refused'] == 2
+# ... but not where the screen changes with each input (a dialogue paging on)
+other_agent.same = (None, None, 0)
+same = [other_agent._same_again(0.1 * i, autopilot.Action('press_key', {'key': 'Enter'}), Image.new('RGB', (100, 80), (60 * i,) * 3))
+        for i in range(5)]
+assert all(a.params == {'key': 'Enter'} for a in same), same
+# F64 A2: an exit learned earlier is tried first
+other_agent.exits = {7: [autopilot.Action('click', {'x': 50, 'y': 60})]}
+other_agent.stuck_menu = None
+assert other_agent._menu_other(1.0, img, 'test').params == {'x': 50, 'y': 60}
 # F63: under a controller the conductor helps too, once a role said game_over after that controller started
 other_agent = FakeModel(lambda a, event: {'tool': 'wait', 'params': {'duration_ms': 100}})
 other_agent.controller, other_agent.controller_start, other_agent._obs = (lambda *a: None), 0.5, None

@@ -760,11 +760,24 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
    fall back from the 429 status call to the output list after a long 429 streak; flush the log lines.
    (d) Re-run v41 with the F63 fix to see whether the results-screen loss (up to 120 s per game) is gone.
 
-33. [open, after F64; see reviews/review-v40.md] A1 refuse repeats on non-playing screens in every mode; A2 learn
+33. [built A1, A2 (part), A3, B1 (prompt), B2, C1 (hint only), D1, E1, E2 (user: "Setze die vorgeschlagenen Ansaetze um ... submitte das und starte auch einen Test"); run v41 = test + submission] A1 refuse repeats on non-playing screens in every mode; A2 learn
    exits (scene is play only once 'playing' was said; helper tries known exits first, middle-out column); A3 parser
    plays commands before REUSE/KEEP/WRITE; B1 conditional lessons (Sentry 2610.02994) + demand a different first
    move after 2 equal lessons; B2 try note controls never used; C1 failure text as a failed move; D1 thinking
    budget ~800 with a planned stop; E1 has_action after trim_cut.
+   Built: A1 _same_again refuses the same input on a still menu after the warning (only after a game over in this
+   game, only if the screen preview did not change; stats 'same input refused') and plays _menu_other instead.
+   A2 _menu_other tries inputs that left a menu earlier (exits, start_exit) before Escape and the column; help after
+   MENU_STUCK_S / 2 within OVER_RECENT_S of a game over; a screen whose last State was menu/game_over/level_end is
+   no play scene however long it stayed, so its exit is learned. Not built: the middle-out column. A3 parse: a
+   WHEN whose action is REUSE/KEEP yields to an ACTION line; commands before '; REUSE #n' or '; KEEP' play.
+   B1 LESSON asks for a different action when earlier lessons named the same cause, and ends with 'first: <the
+   first commands of the next run>' (prompt only, no Sentry-style check). B2 note_keys: single keys the note's
+   Controls names outside start/pause/menu clauses; on a no-progress wake without controller the conductor presses
+   up to NOTE_KEYS_TRIED never-used ones (stats 'note keys tried'). C1 only a line in the no-progress wake (a game
+   message after an input means it failed). D1 SLOW_THINK_TOKENS 1200 -> 800. E1 re-ask only if the trimmed cut
+   reply has no command. E2 the command help asks for at most 12 commands per chain. kaggle_run.py --submit
+   submits a COMPLETE version (create_code_submission, competition generalist-gaming-agent); status poll 60 s.
 
 ## Uncommitted changes (need approval)
 - Committed 7154963: D1/D2, scroll/keydown/keyup, digit keys, ACTION-prefixed WRITE/WHEN, WORKGRAPH.md.

@@ -3,6 +3,7 @@
 python kaggle_run.py           build, push as a new version, wait, download output to runs/<version>/
 python kaggle_run.py --fetch   only wait for and download the latest version
 python kaggle_run.py --learn   the same for the learning notebook gga-learn (jam games attached), output to runs/gga-learn-<v>/
+python kaggle_run.py --submit  as the first, then submit that version to the competition if it completed
 
 Auth: the session proxy injects the real Kaggle token; the token below is only a placeholder.
 """
@@ -20,6 +21,7 @@ from kagglesdk.kernels.types.kernels_api_service import (
 
 USER = 'constantinbreloh'
 SLUG = 'gga-autopilot'
+COMPETITION = 'generalist-gaming-agent'
 LEARN = 'gga-learn'                                   # learning runs on the jam games; never submitted
 JAM = 'alexchilton/gga-open-jam-games-test-set'       # 54 js13k games, 33 with score readers (learn/split.json)
 # copy inputs (Qwen3.8-Flash-Next, its drafter, the Pennyroyal wheelhouse), GPU and image from this public notebook:
@@ -49,7 +51,7 @@ def push(slug=SLUG):
         dataset_data_sources=[*t.dataset_data_sources, *([JAM] if learn else [])], kernel_data_sources=[]))
     if r.error or r.invalid_model_sources or r.invalid_competition_sources or r.invalid_kernel_sources:
         sys.exit(f'push failed: {r.error} {r.invalid_model_sources} {r.invalid_competition_sources} {r.invalid_kernel_sources}')
-    print(f'pushed version {r.version_number}: {r.url}')
+    print(f'pushed version {r.version_number}: {r.url}', flush=True)
     return r.version_number
 
 
@@ -69,7 +71,7 @@ def wait(slug=SLUG):
             last = status
         if status not in ('QUEUED', 'RUNNING', 'NEW_SCRIPT'):
             return status
-        time.sleep(30)
+        time.sleep(60)   # F63: a 30 s poll ran into 429 for hours
 
 
 def fetch(version, slug=SLUG):
@@ -84,8 +86,23 @@ def fetch(version, slug=SLUG):
     print(f'output in {out}: {sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_file())}')
 
 
+def submit(version, slug=SLUG):
+    """Submits a completed version of the notebook to the competition (its submission.parquet)."""
+    from kagglesdk.competitions.types.competition_api_service import ApiCreateCodeSubmissionRequest
+    competitions = KaggleClient(api_token=os.getenv('KAGGLE_API_TOKEN', 'KGAT_proxyinjected00000000000000')).competitions.competition_api_client
+    r = competitions.create_code_submission(request(
+        ApiCreateCodeSubmissionRequest, competition_name=COMPETITION, kernel_owner=USER, kernel_slug=slug,
+        kernel_version=int(version), file_name='submission.parquet', submission_description=f'{slug} v{version}'))
+    print(f'submitted {slug} v{version}: {r.message} (ref {r.ref})', flush=True)
+
+
 if __name__ == '__main__':
     slug = LEARN if '--learn' in sys.argv else SLUG
     version = 'latest' if '--fetch' in sys.argv else push(slug)
-    wait(slug)
+    status = wait(slug)
     fetch(version, slug)
+    if '--submit' in sys.argv and slug == SLUG and version != 'latest':
+        if status == 'COMPLETE':
+            submit(version, slug)
+        else:
+            print(f'not submitted: the run ended {status}', flush=True)

@@ -118,6 +118,7 @@ if not os.getenv('KAGGLE_IS_COMPETITION_RERUN'):
                 'F62 display zoom sent / cut thoughts carried': (agent.stats['display zoom sent'], agent.stats['cut thoughts carried']),
                 'F62 start screen between signals': agent.stats['start screen between signals'],
                 'F62 server down replies / s': (agent.stats['server down replies'], agent.stats['server down s']),
+                'F64 same input refused / note keys tried / menu stuck tries': (agent.stats['same input refused'], agent.stats['note keys tried'], agent.stats['menu stuck tries']),
                 'F57 C2 menu moves / answered': (agent.stats['C2 menu moves'], agent.stats['C2 menu answered']),
                 'ever played': agent.ever_played,
                 'jeff sensor calls': agent.stats['jeff sensor calls'], 'metric': specs[name]['scoring']['metric'], 'score': score,

@@ -59,6 +59,7 @@ keydown KEY           press KEY and keep it held while the chain plays and you t
 keyup KEY             release a key held by keydown, e.g. keyup ArrowLeft; keydown ArrowRight; wait 300
 Commands joined with ; play one after another while you think, e.g. hold ArrowRight 500; press Space.
 repeat N first on the line plays the whole chain N times, e.g. repeat 20 press 2; wait 250 (instead of writing it 20 times)
+Keep a chain to at most 12 commands; a longer one is cut off (use repeat N, or send the rest next time).
 scroll stands alone: one per ACTION line, not joined with ;'''
 WHEN_EXAMPLES = [   # condition, then the action as json, as commands and as a sentence
     ('the player stands at the edge of the platform', '{"tool":"press_key","params":{"key":"Space"}}', 'press Space',
@@ -251,7 +252,13 @@ Holds: yes or no - whether the screen and the numbers read agree with the predic
 
 LESSON = '''A run of a real-time browser game just ended (or a level changed). The images show the last seconds
 before it, oldest first; the last image is now. Reply in one line:
-Lesson: <what ended the run - a death, or the round or level simply ending - and what would score more next time>'''
+Lesson: <what ended the run - a death, or the round or level simply ending - and what would score more next time>; first: <the concrete commands to play in the first 5 s of the next run>
+If the lessons from earlier runs already named this cause, their advice did not change the outcome: name a
+different concrete action, not the same advice again (a strategy or control not yet used, or rules shown on
+the screen).'''
+# F64 B1 (review v40: off_line 31 of 32 lessons said the same, cavebots dug the same row after its lesson; Sentry
+# 2610.02994, Experience Rot 2611.20922: advice in context that does not change behavior): a repeated cause asks for
+# a different action, and each lesson ends with the first commands of the next run
 
 DEVELOP = '''You develop the controller for this game between short attempts; the next attempt starts it the moment play
 shows, and the score above is the only measure that counts. ''' + SURVIVE + ''' Keep what raised the score, change what lost it or did
@@ -321,7 +328,9 @@ SLOW = ('This game waits for your input: there is time to think, but keep it sho
         'after its coordinates, e.g. click 700 505 Send army button: a helper then places it exactly.\n')
 # v7: 1500 cut 22 of 60 thoughts; v16 at 2200: glitched cut 18 of 43, losing 138 of its 240 s: a cut thought costs
 # its whole time and is thrown away, so cap it low and let the no-thinking reply come sooner (~7 s at most)
-SLOW_THINK_TOKENS = 1200
+# F64 D1 (review v40: blarglike 15 thoughts at the cap, 144 s): since plan 31 c a cut thought is carried, not lost,
+# so a lower cap costs less thinking than before and gives ~4 s back per cut
+SLOW_THINK_TOKENS = 800
 # plan 31 c: the end of a cut thought (its last part holds the newest conclusions) goes into the no-thinking reply
 THOUGHT_KEPT = 3000   # characters, ~750 tokens
 CUT_THOUGHT = ("Your thinking about this move so far (cut short by the time limit):\n{thought}\n"
@@ -385,11 +394,20 @@ def parse(reply, width, height):
     # P5, v12: 'ACTION: wait 2000; WHEN: <condition> | press Space' failed 8x: waits before WHEN are dropped (the
     # condition waits anyway); other commands before it still fail, as they would be lost
     when = re.search(r'^\s*(?:ACTION:\s*)?(?:wait\s+\d+\s*;\s*)*WHEN:\s*(.+?)\s*\|\s*(.+)$', reply, re.M)
+    # F64 A3 (review v40, asteroid 85.8 s: 'ACTION: click 498 627 Play; wait 1500; REUSE #1' plus 'WHEN: ... | REUSE #1'
+    # failed as 'no ACTION line', the right click lost): a WHEN whose action is REUSE/KEEP yields to an ACTION line
+    if when and re.match(r'\s*(REUSE|KEEP)\b', when.group(2)) and re.search(r'^\s*ACTION:', reply, re.M):
+        when = None
     if when:
         choice = action_of(when.group(2), VARIANT['proto'])
         params = to_pixels(choice.get('params') or {}, width, height)
         named(params)   # a WHEN action plays later, on another screen: its names are not looked up
         return {'when': when.group(1)[:200], 'tool': choice['tool'], 'params': params}
+    # F64 A3: commands before a REUSE/KEEP in one chain play first; the REUSE/KEEP itself is dropped (it follows
+    # anyway once the screen is back to play)
+    chain = re.search(r'^(\s*ACTION:.*?)\s*;\s*(?:REUSE\s*#?\d+|KEEP)\b.*$', reply, re.M)
+    if chain:
+        reply = reply[:chain.start()] + chain.group(1) + reply[chain.end():]
     try:
         choice = action_of(reply, VARIANT['proto'])
     except ValueError:
@@ -933,7 +951,8 @@ class Agent(AutoPilot):
         else:
             reply = self.ask(obs, 'player', event, player_prompt(), text + 'Your reply:', 300, (),
                              lead=self.context(obs, view), zoom=box)
-        if getattr(self.local, 'end', '').startswith('length') and not has_action(reply, obs):
+        # F64 E1 (review v40: 45 re-asks, 53 s): a cut reply whose trimmed chain holds a command is played, not re-asked
+        if getattr(self.local, 'end', '').startswith('length') and not has_action(trim_cut(reply)[0], obs):
             # F60: cut at max_tokens before any command (a runaway board or list): one short re-ask at once, without
             # the board and the world model, instead of a lost turn (~2 s each in v38)
             self.stats['player cut re-asked'] += 1
@@ -1213,8 +1232,8 @@ class Agent(AutoPilot):
                              lead=self.brief(obs))
             return {'holds': bool(re.search(r'Holds:\s*yes', reply, re.I))}
         if task == 'lesson':
-            reply = self.ask(obs, 'analyst', 'lesson', LESSON, 'Your reply:', 150, view['frames'][-6:-1],
+            reply = self.ask(obs, 'analyst', 'lesson', LESSON, 'Your reply:', 200, view['frames'][-6:-1],
                              lead=self.context(obs, view))
             lesson = re.search(r'Lesson:\s*(.+)', reply)
-            return {'lesson': (lesson.group(1) if lesson else reply).strip()[:200]}
+            return {'lesson': (lesson.group(1) if lesson else reply).strip()[:300]}
         return None

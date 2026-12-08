@@ -59,6 +59,8 @@ STUCK_S = 15               # no progress signal this long: wake the player
 SAME_ACTIONS = 3           # the player's same input this often on a still menu: tell it
 MENU_STUCK_S = 10          # the same menu scene this long despite input: the conductor tries other inputs ...
 MENU_TRY_S = 1.5           # ... one every this many seconds
+NOTE_KEYS_TRIED = 4        # F64 B2: at most this many unused note keys pressed per no-progress wake
+OVER_RECENT_S = 30         # F64 A2: this soon after a game over a stuck menu gets help after MENU_STUCK_S / 2
 KIND_AGE = 5               # a thing tracked this many calls without moving is static
 COLORS = {'black': (0, 0, 0), 'white': (255, 255, 255), 'gray': (128, 128, 128), 'red': (220, 40, 40),
           'orange': (250, 150, 30), 'yellow': (240, 220, 40), 'green': (60, 190, 60), 'cyan': (40, 200, 220),
@@ -538,6 +540,20 @@ def start_candidates(controls, width, height):
     clicks = [to_pixels({'x': 500, 'y': y}, width, height) for y in START_YS]
     return ([Action('press_key', {'key': k, 'hold_ms': 100}) for k in keys]
             + [Action('click', c) for c in clicks])
+
+
+def note_keys(controls):
+    """F64 B2 (review v40: cavebots' note says 'Press Q, W, E, or R to build structures', none pressed in 300 s):
+    single letter and digit keys the Controls text names, not in a clause about starting, pausing or menus."""
+    keys = []
+    for clause in re.split(r'[.;]', controls):
+        if re.search(START_WORDS + r'|reset|pause|quit|exit|menu|mute|sound|fullscreen', clause, re.I):
+            continue
+        for m in re.finditer(r'(?<![\w-])([A-Z0-9])(?![\w-])', clause):
+            if m.group(1) in 'AI' and re.match(r'\s+[a-z]', clause[m.end():]):   # the article or the pronoun
+                continue
+            keys.append(m.group(1).lower())
+    return list(dict.fromkeys(keys))
 
 
 NOT_RESOURCES = {'the', 'a', 'an', 'my', 'its', 'his', 'time', 'lives', 'life', 'bounds', 'screen', 'control', 'it',
@@ -1390,6 +1406,15 @@ class Agent:
             self._wake(t, f'{action.tool} {json.dumps(action.params)[:80]} went in {n} times on this screen and '
                           'changed nothing: it does not hit what you mean. Aim at the middle of the button you mean, '
                           'or use other input (a key, Escape, another button)')
+        now = preview(image) if image is not None and n >= SAME_ACTIONS and self.over_times else None
+        before, self.same_preview = getattr(self, 'same_preview', None), now
+        still = now is not None and before is not None and (np.abs(now - before) > NOVEL_PIXEL).mean() < C2_CHANGED
+        # only after a game over (the results screens of v40); a dialogue that pages on with each Enter changes the screen
+        if n > SAME_ACTIONS and still and self.over_times:
+            # F64 A1 (review v40: asteroid 40x and cavebots 26x the same click after that warning): refused, the
+            # conductor tries another input instead ('Feedback That Backfires', 2610.30205: a warning alone is ignored)
+            self.stats['same input refused'] += 1
+            return self._menu_other(t, image, f'the same {action.tool} again on this menu')
         return action
 
     def _menu_now(self):
@@ -1421,15 +1446,29 @@ class Agent:
             s = self.stuck_menu = {'screen': self._screen(), 't': t, 'inputs': 0, 'tried': 0, 'last': -float('inf')}
         if action is not None and action.tool not in ('skip', 'wait'):
             s['inputs'] += 1
-        if t - s['t'] < MENU_STUCK_S or s['inputs'] < SAME_ACTIONS or t - s['last'] < MENU_TRY_S:
+        # F64 A2: right after a game over the results screen is the likely menu: help after half the time
+        stuck_s = MENU_STUCK_S / 2 if self.over_times and t - self.over_times[-1] < OVER_RECENT_S else MENU_STUCK_S
+        if t - s['t'] < stuck_s or s['inputs'] < SAME_ACTIONS or t - s['last'] < MENU_TRY_S:
             return action
-        tries = [Action('press_key', {'key': 'Escape', 'hold_ms': 100})] + start_candidates(
+        return self._menu_other(t, image, f'menu screen unchanged {t - s["t"]:.0f} s despite input')
+
+    def _menu_other(self, t, image, why):
+        """The next input the conductor tries on a stuck menu. F64 A2 (review v40): first the inputs that left a menu
+        earlier in this game (asteroid's results screen took 28 s down the column to its PLAY), then Escape and the
+        likely start inputs."""
+        s = self.stuck_menu
+        if s is None or s['screen'] != self._screen():
+            s = self.stuck_menu = {'screen': self._screen(), 't': t, 'inputs': 0, 'tried': 0, 'last': -float('inf')}
+        learned = [a for exit in [*self.exits.values(), self.start_exit] for a in exit
+                   if a is not None and a.tool in ('click', 'press_key')]
+        tries = list({json.dumps([a.tool, a.params], sort_keys=True): a for a in learned}.values())
+        tries += [Action('press_key', {'key': 'Escape', 'hold_ms': 100})] + start_candidates(
             (getattr(self._obs, 'info', None) or {}).get('controls', ''), *image.size)
         other = tries[s['tried'] % len(tries)]
         s['tried'] += 1
         s['last'] = t
         self.stats['menu stuck tries'] += 1
-        self.events.append((t, f'menu screen unchanged {t - s["t"]:.0f} s despite input: trying {other.tool} {other.params}'))
+        self.events.append((t, f'{why}: trying {other.tool} {other.params}'))
         return other
 
     def _repeat(self, decision, action, t, image):
@@ -1819,9 +1858,21 @@ class Agent:
                 self.controller_t = -float('inf')
                 self.events.append((t, f"no progress signal for #{self.entry['id']}: the checker looks now"))
             else:
+                note = ' '.join(re.findall(r'^\s*Controls:\s*(.*)$', self.memory.get('note') or '', re.M))
+                fresh = [k for k in note_keys(note) if k not in self.used_keys][:NOTE_KEYS_TRIED]
+                if fresh and not self.queue and not self._menu_now():   # F64 B2: the conductor tries them itself
+                    self.queue, self.queue_t = [Action('press_key', {'key': k, 'hold_ms': 100}) for k in fresh], t
+                    self.used_keys.update(fresh)
+                    self.stats['note keys tried'] += len(fresh)
+                    self.events.append((t, f"no progress: pressing the note's unused keys {', '.join(fresh)}"))
+                    unused = [*unused, *(f'{k} (just pressed once, look what changed)' for k in fresh)]
                 self._wake(t, f"no progress signal: {self.memory['signals']}. Try something fundamentally different"
                               + (f", e.g. these controls you have not used yet: {', '.join(unused)}" if unused
-                                 else ', e.g. controls from your note you have not used yet'))
+                                 else ', e.g. controls from your note you have not used yet')
+                              # F64 C1 (review v40: cavebots 'can't dig here', blarglike 'run into a wall' never
+                              # counted as failed): a game message about the last input is read as a failure
+                              + '. A message the game shows after your input (an error, "can\'t", "unreachable", '
+                                '"blocked", a wall) means that input failed: do not send it again')
 
     def _unstick(self, t, small, image):
         """E: a screen that has not changed at all for UNSTICK_S although inputs went in, with nothing else
@@ -2064,7 +2115,11 @@ class Agent:
         if self.first_scene_t is None:
             self.first_scene_t = t
             self.notes_due.append('scene')    # the game itself likely shows now: revise the note
-        played = old in self.play_scenes or t - self.scene_entered_t >= PLAY_S
+        # F64 A2: a screen a role last called menu, game_over or level_end is no play scene however long it stayed
+        # (v40 cavebots: the Defeat screen, 33 s, counted as play, so its exit was never learned)
+        said = [st for when, st, _ in self.memory['states'] if when >= self.scene_entered_t]
+        long_menu = bool(said) and said[-1] in ('menu', 'game_over', 'level_end')
+        played = old in self.play_scenes or (t - self.scene_entered_t >= PLAY_S and not long_menu)
         if played:
             self.play_scenes.add(old)
         elif self.scene_actions:          # a menu our actions led off: replay them when it shows again
