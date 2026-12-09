@@ -79,12 +79,17 @@ def wait(slug=SLUG):
 def fetch(version, slug=SLUG):
     out = here / 'runs' / (str(version) if slug == SLUG else f'{slug}-{version}')
     out.mkdir(parents=True, exist_ok=True)
-    r = api.list_kernel_session_output(request(ApiListKernelSessionOutputRequest, user_name=USER, kernel_slug=slug))
-    (out / 'log.txt').write_text(r.log or '')
-    for f in r.files:
-        if f.file_name.endswith(('.txt', '.parquet', '.json', '.jsonl', '.py', '.webm', '.log', '.jpg')):
-            (out / f.file_name).parent.mkdir(parents=True, exist_ok=True)   # videos sit in one folder per game
-            urllib.request.urlretrieve(f.url, out / f.file_name)
+    token, first = None, True
+    while first or token:   # F78: the listing comes in pages (learn v30: 497 pictures hid learn.json)
+        r = api.list_kernel_session_output(request(ApiListKernelSessionOutputRequest, user_name=USER, kernel_slug=slug,
+                                                   page_size=500, **({'page_token': token} if token else {})))
+        if first:
+            (out / 'log.txt').write_text(r.log or '')
+        first, token = False, getattr(r, 'next_page_token', None) or None
+        for f in r.files:
+            if f.file_name.endswith(('.txt', '.parquet', '.json', '.jsonl', '.py', '.webm', '.log', '.jpg')):
+                (out / f.file_name).parent.mkdir(parents=True, exist_ok=True)   # videos sit in one folder per game
+                urllib.request.urlretrieve(f.url, out / f.file_name)
     print(f'output in {out}: {sorted(str(p.relative_to(out)) for p in out.rglob("*") if p.is_file())}')
 
 

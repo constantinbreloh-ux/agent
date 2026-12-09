@@ -674,6 +674,18 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   Check run (learn PHASE 'J'): falling_down, hyperspace, sopwith_back, goblin_tower, pulse, glitched_15 x 2 x 30 s,
   videos on, judge/<game>_<n>/NNN_<t>s_<verdict>_<state>.jpg, learn.json 'F78 judge' and verdict lists.
 
+- F79 Judge check run learn v30 (6 games x 2 x 30 s; judge pictures and videos checked). Right: pulse (menu -> play at
+  2.0 s, game over at 15.4 s), sopwith_back (menu with 5 options -> play at 2.6 s), goblin_tower (title -> play at
+  0.6 s), glitched_15 (a still puzzle stays playing for 30 s). Wrong: falling_down both runs: 'playing' p 0.96-0.98 on
+  a waiting screen (platforms still, only background bubbles move; video: nothing moves until ~28 s in run 2, raw 0 /
+  33). The measurement let it pass: the bubbles alone move 0.016-0.07 of the preview per look, more than C2_CHANGED
+  (0.005), so 'an input the screen answered' was true for any input. hyperspace run 1: GAME OVER overlay with a
+  blinking GO: the verdict flips game_over / playing 7 times in 8 s (p 0.41-0.9). So: (a) 'answered' must mean a
+  change after the input above the screen's own motion without input; (b) entering play needs that evidence, not p
+  alone; (c) hysteresis against flips. Cost: 34-66 judge calls per 30 s (input-driven), ~770-970 tokens in, cache 64
+  tokens; its seconds were not logged (bug: 0.0 written). kaggle_run now pages the output listing (497 pictures had
+  hidden learn.json).
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
