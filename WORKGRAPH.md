@@ -715,6 +715,16 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   play x3, game over x3: no agent error, seed and helper stop only after the judge's play, the run ends on its game
   over; unclear/loading keep the state); C stats 'agent errors', in learn.json / the sheet, with a WARNING line.
 
+- F82 Judge check v32 (F80 + F81; 6 games x 2 x 30 s). No agent errors. Menus right in all 6 menu runs: sopwith
+  3.8 / 4.0 s, goblin 1.4 / 1.4 s, pulse 4.0 / 4.0 s (1-2 s later than v30: smoothing). Flipping gone: hyperspace 1-2
+  switches (v30: 7). Still wrong: falling_down 'playing' from the first look in both runs (a sure first look switches;
+  video: platforms still until ~26 s in run 1, raw 33 / 0). E4 'would fall back' fired 5x: both falling_down runs
+  (right, at 14-16 s) but also both glitched_15 (a still puzzle, wrong) and hyperspace 1 (wrong): arming E4 as is would
+  hurt puzzles. Evidence still thin: answered True only in pulse (click) and once in falling_down (all); goblin, which
+  scored 150 / 170, answered False 6-8x; the step-box was never True. hyperspace 2: game_over from 13.6 s to the end
+  while the video shows play again later (p 0.5-0.7, unsicher). Cost: 25-46 judge calls per 30 s, median 0.18-0.29 s,
+  760-930 tokens, cache 64. Death -> game_over not measurable without death times (no event); left open.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
