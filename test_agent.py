@@ -2257,7 +2257,7 @@ print('notebook namespace ok')
 try:
     import pyflakes  # noqa: F401
 except ImportError:
-    print('pyflakes missing: undefined-name check skipped')
+    print('UNDEFINED NAMES SKIPPED: pyflakes missing (pip install pyflakes); the check is off')
 else:
     import subprocess, tempfile
     here = Path(__file__).parent
