@@ -10,14 +10,15 @@
 #            one that plays most like the game, in the run), principles (qwen.PRINCIPLES for strategy and puzzle
 #            notes). An arm is kept only if it beats none on the raw values of most games, each against its own none.
 import dataclasses
+import io
 import importlib.util
 import json
 import re
 import time
 from pathlib import Path
 
-PHASE = 'B'
-MINUTES = {'A': 2, 'B': 2, 'C': 2}[PHASE]   # A as the dataset measured idle and reference; B: 2 min (F77, user: overnight run, lives and lessons need time)
+PHASE = 'J'   # F78 (user): J checks the state judge on problem games; B learns (the overnight run v29)
+MINUTES = {'A': 2, 'B': 2, 'C': 2, 'J': 0.5}[PHASE]   # A as the dataset measured idle and reference; B: 2 min (F77, user: overnight run, lives and lessons need time)
 ATTEMPTS = 3
 GAMES = SPLIT['train'] + SPLIT['val'][:7]   # v27 (user): 20 games x 3 attempts; val games give no template (phase C gates on val); None = all train
 # F77: learn v28 died in blast_13kb's third 2-min attempt (Playwright's node driver: unhandled EPIPE, kernel dead): it
@@ -26,6 +27,9 @@ GAMES = [g for g in GAMES if g != 'blast_13kb'] + [g for g in GAMES if g == 'bla
 USE_PRINCIPLES = False   # phase B: qwen.PRINCIPLES on (strategy: end each turn after 1-3 actions); not named PRINCIPLES: one notebook namespace (v17)
 LONGER = {'far_from_ground_control': 2, 'dodge_that_shit': 2}   # F26: their score caps out within 1 min: x2 the time
 ARMS = ('none', 'templates', 'principles')   # phase C
+# phase J (F78, user: 'about 6 problem games, 2 runs each, 30 s'): games where v29 lost play to a wrong state
+JUDGE_GAMES = ['falling_down', 'hyperspace', 'sopwith_back', 'goblin_tower', 'pulse', 'glitched_15']
+JUDGE_RUNS = 2
 ROUNDS = 2                                    # phase C: each game x arm this often, to see the spread
 SHOT_S = 5   # one screenshot every 5 s of an attempt for the developer: 12 a minute, ~400 tokens each
 
@@ -114,7 +118,7 @@ def play(name, part, seed=None, playbook=None, templates=(), principles=False, s
     began, first = time.time(), len(Agent.replies)
     Agent.seed, Agent.playbook, Agent.templates, Agent.principles = seed, playbook, templates, principles
     Agent.stages = tuple(stages or ())   # F54 B4: the game's first milestones, so its attempts are judged alike
-    game = Game(name)
+    game = Game(name, video_dir=f'/kaggle/working/video_{name}_{len(results) + 1}') if PHASE == 'J' else Game(name)
     game.initialize({'minutes': MINUTES * LONGER.get(name, 1)})
     tools, steps, refused, timeline, obs, shots, seen = game.tools(), 0, 0, [], None, [], []
     while not game.is_terminal():
@@ -166,7 +170,19 @@ def play(name, part, seed=None, playbook=None, templates=(), principles=False, s
            'wall s': round(time.time() - began), 'notebook RSS MB': rss_mb(),
            # F77 (user, overnight run): data for each open baustelle, and where the model time went per role
            'F77 diagnostics': agent.diagnostics(end),
-           'F77 roles (calls, total s, median s, median tok in, median tok cached)': role_times(Agent.replies[first:])}
+           'F77 roles (calls, total s, median s, median tok in, median tok cached)': role_times(Agent.replies[first:]),
+           # F78: the state judge: its counters, and where the other roles' states differed from it
+           'F78 judge': {k: v for k, v in agent.stats.items() if 'judge' in k},
+           'F78 judge verdicts (s, verdict, p, measured, state after)': [(t, v, p and round(p, 2), m, st)
+                                                                        for t, v, p, m, st, _ in agent.judge_log]}
+    if agent.judge_log:   # F78: each judged screen, small, named by time, verdict and the state after it
+        folder = Path(f'/kaggle/working/judge/{name}_{len(results) + 1}')
+        folder.mkdir(parents=True, exist_ok=True)
+        for i, (t, v, p, m, st, jpeg) in enumerate(agent.judge_log):
+            from PIL import Image as PILImage
+            pic = PILImage.open(io.BytesIO(jpeg)).convert('RGB')
+            pic.thumbnail((320, 320))
+            pic.save(folder / f'{i:03d}_{t:05.1f}s_{v}_{st}.jpg', quality=70)
     print(json.dumps(row, default=str), flush=True)
     with open('/kaggle/working/events.jsonl', 'a') as out:   # F77: every event of every attempt, for the next day
         out.write(json.dumps({'game': name, 'part': part, 'events': [(round(t, 1), e) for t, e in agent.events if e != 'ready']}) + '\n')
@@ -190,6 +206,12 @@ if PHASE == 'A':
     for part in ('val', 'test'):
         for name in SPLIT[part]:
             results.append(play(name, part)[0])
+            save('learn.json', results)
+elif PHASE == 'J':
+    VARIANT['judge'] = True
+    for k in range(JUDGE_RUNS):
+        for name in JUDGE_GAMES:
+            results.append({**play(name, 'judge')[0], 'run': k + 1})
             save('learn.json', results)
 elif PHASE == 'C':
     for k in range(ROUNDS):

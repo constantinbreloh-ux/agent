@@ -63,6 +63,10 @@ NOTE_KEYS_TRIED = 4        # F64 B2: at most this many unused note keys pressed 
 SAME_LIVES = 3             # F66 1a: this many alike, short lives of one controller: written anew, not restarted
 SAME_SPREAD = 0.25         # ... alike: within this share of their mean
 SAME_SHORT = 0.8           # ... short: their mean below this share of the game's longest attempt
+JUDGE_EVERY_S = 1.0        # F78 state judge (a test variant): asked after an input, a clear screen change, or this often
+JUDGE_CHANGE = 0.03        # ... a 'clear screen change': this share of preview pixels moved since its last look
+JUDGE_LOG = 80             # ... verdicts kept per game with a small picture, for the test run's review
+JEFF_YES_STATE = 0.8       # F78: without a measurement for or against, a verdict this sure switches at once
 RELOOK_S = 20              # F70 4: after an input in play did nothing (Jeff), named clicks are looked up this long
 OUTLIER_X, OUTLIER_MIN = 5, 10   # F74 5b: a reading this many times the best and this far above it waits
 OUTLIER_CONFIRM = 0.5      # ... for a second one at least this share of it
@@ -711,6 +715,7 @@ class Agent:
         self.pool = ThreadPoolExecutor(1)                        # the player
         self.background = ThreadPoolExecutor(MAX_BACKGROUND)     # writer, checker, analyst
         self.jeff_pool = ThreadPoolExecutor(1)                   # Jeff, so a slow yes/no never holds up the player
+        self.judge_pool = ThreadPoolExecutor(1)                  # F78: the state judge, one look at a time
         self.last_t = float('inf')
         self._reset()
 
@@ -774,6 +779,15 @@ class Agent:
         m = self.memory
         return m['mode'] == 'turn-based' or (m['mode'] != 'real-time' and self.wants_plan(m['note']))
 
+    def judging(self):
+        """F78: whether the state judge decides the game state (qwen: VARIANT['judge']). Off here."""
+        return False
+
+    def judge_state(self, obs, before, refs, measured, view):
+        """F78: the state judge's one-word verdict on obs (playing, menu, game_over, loading, unclear) and its
+        probability, or None without a model. before: the jpeg of its last look; refs: {'start': jpeg, 'game over': jpeg}."""
+        return None
+
     def effect_check(self, obs, before, x, y, name, view):
         """F66 2a: whether something at (x, y) changed between the jpeg before and this screen after an input aimed
         there (named name, or ''). True, False, or None without a model."""
@@ -822,6 +836,10 @@ class Agent:
         # game (t up to ~300 s) would otherwise stay open for most of the next, whose clock starts at 0
         self.relook_until = 0.0
         self.life_log = []                    # F77: one entry per ended life, see diagnostics()
+        # F78 state judge: its state, a verdict waiting for a second one, its job, its last look, reference pictures
+        self.judged, self.judge_pending, self.judge_job, self.judge_seen = None, None, None, None
+        self.start_ref = self.over_ref = None   # jpegs: the very first screen, the last confirmed game over
+        self.judge_log = []                     # (t, verdict, p, measured, new state, small jpeg) for the review
         self.move_times, self.move_preview = [], None   # F77 3: when the player decided, the screen then
         self.outlier = None                   # F74 5b: a reading far above the best, waiting for a second one
         self.track_mem = {'_track': {}}       # objects() every step, shared with controllers
@@ -898,7 +916,7 @@ class Agent:
                 'metric': self.metric(), 'constraints': list(m['constraints']), 'prefer': self.prefer,
                 'stages': [dict(s) for s in m['stages']],
                 'board': m['board'], 'clicks': list(m['clicks']), 'world': m['world'],
-                'relook': getattr(self, 'relook_until', 0) > t,
+                'relook': getattr(self, 'relook_until', 0) > t, 'judged': self.judged if self.judging() else None,
                 'slow': self.slow(), 'menu': self._menu_now(), 'said menu': self._said_menu(), 'playbook': self.playbook, 'template': self.template,
                 'principles': self.principles,
                 'display box': m.get('display_box'),   # plan 31 a
@@ -954,6 +972,8 @@ class Agent:
         self._dangers(t)
         self._check_scene(t, np.asarray(image), image)
         self._signals(t, image, obs.image)
+        if self.judging():
+            self._judge_tick(t, obs, image)
         if self.signal_t != t and self.left_start and not self.over_seen and self.start_small is not None:
             # plan 31 b (F62 off_line: Space restarted at once, the start screen showed between the 1 s signals and
             # only 2 of ~35 deaths were counted): every step looks for the start screen, not only once a second
@@ -966,8 +986,8 @@ class Agent:
             self._stop(t, 'refused', error, wake=f"the game refused the controller's action: {error}")
 
         action = None
-        if (self.future and self.future.done() and self._helping(t) and not self.future.exception()
-                and (self.future.result().get('updates') or {}).get('state') == 'playing'):
+        if (self.future and self.future.done() and self._helping(t) and not self.future.exception() and not self.judging()
+                and (self.future.result().get('updates') or {}).get('state') == 'playing'):   # F78: else the judge says
             self.help_until = t   # run 5: the game ran from 0.2 s while the helper clicked on until 3.8 s, hit at 1.7 s
             self.events.append((t, 'the player sees play: the start helper stops'))
         if self.future and self.future.done() and not self._helping(t):   # the helper's turn: the reply waits
@@ -1011,7 +1031,8 @@ class Agent:
         elif action is None and self.queue and t >= self.queue_t:
             action, self.queue_t = self.queue.pop(0), t + REPLAY_GAP_S
         # as soon as play shows (run 5: the game ran from 0.2 s, the seed waited for HELP_S, hit at 1.7 s)
-        if self.seed and not self.seeded and (self.left_start or self.ever_played or t >= HELP_S) and not self.controller:
+        if (self.seed and not self.seeded and not self.controller and (self.judged == 'playing' if self.judging()   # F78
+                else self.left_start or self.ever_played or t >= HELP_S)):
             self.seeded = True
             try:
                 self._start(self._new_entry(self.seed, t, goal='seed'), t)
@@ -1261,7 +1282,7 @@ class Agent:
         flat = trend == 'flat or falling'
         self._state(t, verdict.get('state'), 'checker')
         # a death counts only when the state confirms the run ended; a rising number is never replaced otherwise
-        dead = verdict.get('dead') and verdict.get('state') in ('game_over', 'menu')
+        dead = verdict.get('dead') and (self.judged if self.judging() else verdict.get('state')) in ('game_over', 'menu')   # F78
         kind = 'REPLACE' if verdict.get('verdict') == 'REPLACE' and (flat or dead) else 'KEEP'
         if verdict.get('verdict') == 'REPLACE' and kind == 'KEEP':
             self.verdicts['REPLACE overruled'] += 1
@@ -1562,11 +1583,15 @@ class Agent:
         return action
 
     def _menu_now(self):
+        if self.judging():   # F78: the judge's state alone (before its first verdict the game is on its start screen)
+            return self.judged in (None, 'menu', 'game_over')
         states = self.memory['states']
         return self._on_menu() or bool(states and states[-1][1] in ('menu', 'game_over', 'level_end'))
 
     def _said_menu(self):
         """The last state a role named is a menu (not the scene guess of _on_menu: a new play scene reads as one)."""
+        if self.judging():   # F78
+            return self.judged == 'menu'
         states = self.memory['states']
         return bool(states) and states[-1][1] == 'menu'
 
@@ -2171,6 +2196,10 @@ class Agent:
         changed (an overlay, a small text line)."""
         if not state:
             return
+        if self.judging() and source != 'judge':   # F78: only the judge sets the state; the others are hints
+            if state != self.judged:
+                self.stats[f'{source} said {state}, judge {self.judged}'] += 1
+            return
         states = self.memory['states']
         states.append((round(t, 1), state, source))
         ended = ('game_over', 'menu', 'level_end')
@@ -2180,8 +2209,8 @@ class Agent:
             self._resumed(t)
             if resumed and self.controller is None and not self.queue:   # play again after a game over the
                 self._restart_controller(t)                                # pixels missed: the best plays on
-        elif (state in ended and len(states) > 1 and states[-2][1] in ended and self.was_playing
-              and not self.over_seen):   # back on a menu or game-over screen after play: the run ended
+        elif (state in ended and len(states) > 1 and (states[-2][1] in ended or source == 'judge') and self.was_playing
+              and not self.over_seen):   # F78: the judge says a state once, when it changes   # back on a menu or game-over screen after play: the run ended
             self.was_playing = False
             self._stop(t, 'ok', f'the model saw {state}')
             self._bump(game_over=True)
@@ -2221,6 +2250,90 @@ class Agent:
             self.down_since = t
             self.events.append((t, f'the model server does not answer ({error!r}): asking again every {SERVER_RETRY_S} s'))
         self.retry_t = t + SERVER_RETRY_S
+
+    def _judge_tick(self, t, obs, image):
+        """F78: collect the judge's verdict, and ask again after an input, a clear change, or JUDGE_EVERY_S."""
+        if self.start_ref is None:
+            self.start_ref = obs.image
+        job = self.judge_job
+        if job and job['future'].done():
+            self.judge_job = None
+            try:
+                result = job['future'].result()
+            except Exception as e:
+                result = None
+                self.events.append((t, f'judge failed: {e!r}'))
+            if result:
+                self._got_judge(t, job, *result)
+        if self.judge_job is not None:
+            return
+        small = preview(image)
+        seen = self.judge_seen
+        moved = None if seen is None else float((np.abs(small - seen['small']) > NOVEL_PIXEL).mean())
+        if seen is not None and not (self.last_input_t > seen['t'] or moved >= JUDGE_CHANGE or t - seen['t'] >= JUDGE_EVERY_S):
+            return
+        nums = self.memory['numbers']
+        measured = {
+            'change': None if moved is None else round(moved, 3),
+            'input': seen is not None and self.last_input_t > seen['t'],
+            'start': None if self.start_small is None else round(float((np.abs(small - self.start_small) > NOVEL_PIXEL).mean()), 3),
+            'over': None if self.over_ref is None else round(float((np.abs(small - preview(Image.open(io.BytesIO(self.over_ref))))
+                                                                     > NOVEL_PIXEL).mean()), 3),
+            'counter': len(nums) >= 2 and nums[-1][1] != nums[-2][1] and seen is not None and nums[-1][0] > seen['t'],
+        }
+        refs = {k: v for k, v in (('start', self.start_ref), ('game over', self.over_ref)) if v is not None}
+        before = seen and seen['jpeg']
+        self.judge_seen = {'t': t, 'small': small, 'jpeg': obs.image}
+        self.stats['judge calls'] += 1
+        self.judge_job = {'t': t, 'measured': measured, 'image': obs.image,
+                          'future': self.judge_pool.submit(self.judge_state, obs, before, refs, measured, self._view(t))}
+
+    def _measure_agrees(self, verdict, m):
+        """F78: whether the measurement allows the judge's verdict (None: it cannot tell). A screen like the first
+        one is no play; an input the screen did not answer on such a screen is no play; a counter that moved is play."""
+        on_start = m['start'] is not None and m['start'] < START_MATCH
+        answered = m['change'] is not None and m['change'] >= C2_CHANGED
+        if verdict == 'playing':
+            if on_start or (m['input'] and not answered and self.judged in (None, 'menu', 'game_over')):
+                return False
+            return True if (m['counter'] or (m['input'] and answered) or (m['start'] or 0) >= START_LEFT) else None
+        if verdict in ('menu', 'game_over'):
+            if m['counter']:
+                return False
+            if on_start or (m['over'] is not None and m['over'] < START_MATCH):
+                return True
+            return None
+        return None
+
+    def _got_judge(self, t, job, verdict, p):
+        m = job['measured']
+        agrees = self._measure_agrees(verdict, m)
+        new = None
+        if verdict in ('playing', 'menu', 'game_over') and verdict != self.judged:
+            sure = agrees is None and (p or 0) >= JEFF_YES_STATE and self.judged != 'playing'   # leaving play needs proof
+            if agrees is True or sure:
+                new = verdict
+            elif self.judge_pending == verdict:   # a second verdict alike overrides the measurement
+                new = verdict
+                self.stats['judge switches after a second verdict'] += 1
+            else:
+                self.judge_pending = verdict
+                self.stats['judge vs measurement disagreed' if agrees is False else 'judge unsure, waits'] += 1
+        elif verdict == self.judged:
+            self.judge_pending = None
+        if new:
+            self.judge_pending, self.judged = None, new
+            self.stats['judge switches'] += 1
+            if new == 'game_over':
+                self.over_ref = job['image']
+            if new == 'playing' and self._helping(t):
+                self.help_until = t
+                self.events.append((t, 'the judge sees play: the start helper stops'))
+            self._state(job['t'], new, 'judge')
+        self.events.append((t, f"judge: {verdict} (p {p if p is None else round(p, 2)}) {m} -> "
+                               f"{'now ' + new if new else 'stays ' + str(self.judged)}"))
+        if len(self.judge_log) < JUDGE_LOG:
+            self.judge_log.append((round(job['t'], 1), verdict, p, m, self.judged, job['image']))
 
     def diagnostics(self, end_t):
         """F77 (user, before the overnight run: data for every open baustelle, read from the logs the next day).
@@ -2294,6 +2407,10 @@ class Agent:
         if LAYERS:
             self._layer_window(t, ended=True)
         self.over_times.append(t)
+        if self.judging() and self.judged == 'playing':   # F78: a measured game over is the judge's state too
+            self.judged, self.judge_pending = 'game_over', None
+            self.memory['states'].append((round(t, 1), 'game_over', 'judge'))
+            self.stats[f'judge state set by {source}'] += 1
         # F77 (data for baustellen 4-6): each life's end, length, cause and the controller that played it
         self.life_log.append({'t': round(t, 1), 's': round(ended, 1), 'why': source,
                               'controller': self.entry and self.entry['id'], 'lessons before': len(self.memory['lessons'])})

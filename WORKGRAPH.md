@@ -655,6 +655,25 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   kernel died (2 rows kept; diagnostics printed fine). v27 had played blast_13kb at 1 min without it; cause unsicher
   (browser crash in a longer attempt?). blast_13kb now goes last; relaunched as learn v29 (the user's overnight run).
 
+- F78 State judge as a variant (user, after reviews/groesste-fehler-v29.md: G1 'claims are believed instead of measured';
+  "baue erst ihn als Variante ... achte darauf, dass du die State-Entscheidung auch zentrierst"). VARIANT['judge'] (off in
+  the defaults). qwen.judge_state: one token (playing / menu / game_over / loading / unclear) with its logprob, from the
+  brief and the note's Type/Goal/Controls/Rules/Waits lines, the reference screens (the first screen, the last confirmed
+  game over), its previous look and the screen now, plus what was measured ('an input was given and the screen
+  changed / did not', 'the counter moved'). autopilot._judge_tick asks after an input, a clear change (JUDGE_CHANGE)
+  or every JUDGE_EVERY_S. _measure_agrees: a screen like the first one is no play; an input the screen did not answer
+  on a menu is no play; a counter that moved is play; a match with the start or game-over reference is a menu / game
+  over. A verdict the measurement allows (or one with p >= 0.8 the measurement cannot judge, but not to leave play)
+  switches at once; otherwise only a second verdict alike does. Centralized: only source 'judge' writes
+  memory['states'] (player's State line, checker, analyst are hints, counted as '<role> said X, judge Y'); the start
+  helper stops when the judge sees play; the seed starts only on the judge's play; the checker's 'dead' needs the
+  judge's game over; _menu_now / _said_menu read the judge (lock, menu crop, off_play, menu stuck); the player's menu
+  crop uses the judge's state; a game over the pixels saw sets the judge's state too; a judge game over ends the run
+  on one sighting. Data: an event per verdict with its measurements, stats 'judge calls / switches / vs measurement
+  disagreed / unsure, waits / switches after a second verdict', up to JUDGE_LOG small pictures per attempt.
+  Check run (learn PHASE 'J'): falling_down, hyperspace, sopwith_back, goblin_tower, pulse, glitched_15 x 2 x 30 s,
+  videos on, judge/<game>_<n>/NNN_<t>s_<verdict>_<state>.jpg, learn.json 'F78 judge' and verdict lists.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.

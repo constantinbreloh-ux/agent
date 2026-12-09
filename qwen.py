@@ -385,6 +385,14 @@ answer with one word, Yes or No: does it show the condition below right now?'''
 # Jev-style yes/no (TypeSafe's Jev returns a probability, not a word): Jeff says yes only when P(Yes) among the first
 # token's top choices reaches this. shortcut: 0.7 is a guess, tune it from the 'p' in Jeff's logged replies after a test run
 JEFF_YES = 0.7
+# F78: the state judge (a test variant)
+JUDGE_SYSTEM = ("You watch a browser game for a player and say what state it is in. A game that waits for the player's "
+                'move (a puzzle, a board) is still playing when nothing moves. A title, start or menu screen can move on '
+                'its own and is still a menu. What tells play from a menu is whether the game answers the input.')
+JUDGE_ASK = ('Which state shows now? Answer with one word: playing (the game itself runs or waits for a move), menu '
+             '(title, start, options, pause, a screen to press start on), game_over (the run ended: game over, results, '
+             'you died), loading, or unclear.\nAnswer:')
+JUDGE_WORDS = {'playing': 'play', 'menu': 'menu', 'game_over': 'game', 'loading': 'load', 'unclear': 'unclear'}
 JEFF_AUDIT = 3      # Jeff check (learning runs): questions kept per p band for a slower judge after the attempt
 JUDGE = '''You check a teammate's quick yes/no answer about a browser game. Look closely at the screenshot and decide
 whether it shows the condition below right now. Think briefly, then end with one line: Answer: Yes or Answer: No'''
@@ -1158,6 +1166,8 @@ class Agent(AutoPilot):
         # same click 4 % off the button for 20-30 s; the first 'State: menu' reply got it refined onto the button)
         said = state_of(reply)
         on_menu = said in ('menu', 'game_over', 'level_end') if said else bool(view.get('menu'))
+        if self.judging():   # F78: the judge's state, not the reply's State line, decides the menu crop
+            on_menu = bool(view.get('menu'))
         # F69 (user): with the ruler C2 moved clicks ~15 px, without it ~75 px (v42); a test round turns it off
         # F70 4: in a real-time play field only after an input there did nothing (the effect check), and only the
         # first named click, coarse then fine (2611.26904: objects gain most at 6-12x)
@@ -1287,6 +1297,51 @@ class Agent(AutoPilot):
         what = f'the input meant for {name}' if name else 'the input'
         return self.trigger(check, f'left is before, right is after {what} at the magenta ring: the thing at the '
                                    'ring changed (it moved, appeared, was removed, was built or was opened)')
+
+    def judging(self):
+        return bool(VARIANT.get('judge'))   # F78: a test variant, off in the defaults
+
+    def judge_state(self, obs, before, refs, measured, view):
+        """F78: the one place that names the game state, in one token with its probability. It sees the reference
+        screens (the game's first screen, the last confirmed game over), its previous look and the screen now, and
+        what was measured between them; the question is whether the game answers input, not whether pixels move."""
+        def pic(jpeg):
+            frame = Image.open(io.BytesIO(jpeg)).convert('RGB')
+            frame.thumbnail((512, 512))
+            out = io.BytesIO()
+            frame.save(out, 'JPEG', quality=85)
+            return {'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + base64.b64encode(out.getvalue()).decode()}}
+        note = view.get('note') or ''
+        lines = [ln for ln in note.splitlines() if re.match(r'\s*(Type|Goal|Controls|Rules shown|Waits):', ln)]
+        content = [{'type': 'text', 'text': self.brief(obs) + ('\n'.join(lines) + '\n' if lines else '')}]
+        for name, jpeg in refs.items():
+            content += [{'type': 'text', 'text': f'Reference, the {name} screen of this game:'}, pic(jpeg)]
+        if before:
+            content += [{'type': 'text', 'text': 'Your previous look:'}, pic(before)]
+        said = ('an input was given since your previous look, and the screen '
+                + ('changed' if (measured.get('change') or 0) >= C2_CHANGED else 'did not change')) if measured.get('input') \
+            else 'no input since your previous look'
+        content += [{'type': 'text', 'text': f"Measured: {said}; the game's score counter "
+                                              f"{'moved' if measured.get('counter') else 'did not move'}.\nNow:"}, pic(obs.image),
+                    {'type': 'text', 'text': JUDGE_ASK}]
+        reply, tokens, prompt_tokens, end, top = chat([{'role': 'system', 'content': JUDGE_SYSTEM},
+                                                       {'role': 'user', 'content': content}], 1, priority=0, top=5)
+        Agent.replies.append((obs.elapsed_s, 'judge: state', reply, 0.0, tokens, 'state judge', 1, prompt_tokens, end,
+                              getattr(CACHED, 'tokens', None)))
+        probs = {}
+        for t in top or []:
+            word = t['token'].strip().lower()
+            for state, start in JUDGE_WORDS.items():
+                if word and (start.startswith(word) or word.startswith(start)):
+                    probs[state] = probs.get(state, 0.0) + math.exp(t['logprob'])
+                    break
+        if not probs:
+            word = reply.strip().lower()
+            state = next((s for s, start in JUDGE_WORDS.items() if word.startswith(start)), 'unclear')
+            return state, None
+        total = sum(probs.values())
+        state = max(probs, key=probs.get)
+        return state, probs[state] / total
 
     def trigger(self, obs, condition):
         if self.controller is not None:

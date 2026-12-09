@@ -465,6 +465,42 @@ assert d['4 seconds from a death to the next controller start'][0] == 2.5, d
 assert d['5 distinct lessons / mean life before vs after the first lesson'][0] == 1 and d['1 start: first playing at s / ever played / start helper inputs / menu stuck tries / back on start'][0] == 2.0
 assert d['1 failures by kind'] == {'your last reply failed: x #': 1}, d['1 failures by kind']
 json.dumps(d, default=str)   # the notebooks print it as JSON
+# F78: the state judge (a variant), with the v29 cases. Only the judge sets the state; the others are hints.
+class Judged(Agent):
+    def judging(self):
+        return True
+def judged(t, verdict, p=0.9, **m):
+    measured = {'change': 0.0, 'input': False, 'start': 0.5, 'over': None, 'counter': False, **m}
+    agent._got_judge(t, {'t': t, 'measured': measured, 'image': b'jpeg'}, verdict, p)
+agent = Judged()
+agent._obs = obs(1.0)
+agent._state(0.2, 'playing', 'player')   # falling_down: the player says play at 0.2 s on a still start screen
+assert agent.memory['states'] == [] and agent.stats['player said playing, judge None'] == 1
+judged(1.0, 'playing', input=True, change=0.0, start=0.0)   # the judge, too, but the screen is the start screen
+assert agent.judged is None and agent.stats['judge vs measurement disagreed'] == 1
+judged(3.0, 'menu', start=0.0)
+assert agent.judged == 'menu'
+judged(5.0, 'playing', input=True, change=0.2, start=0.4)   # the game answered the input: play
+assert agent.judged == 'playing' and agent.memory['states'][-1][1:] == ('playing', 'judge') and agent.was_playing
+judged(8.0, 'menu', p=0.95, change=0.0, start=0.4)   # a still puzzle without input: one 'menu' does not leave play
+assert agent.judged == 'playing' and agent.judge_pending == 'menu'
+judged(9.0, 'playing', change=0.0, start=0.4)
+assert agent.judge_pending is None
+# hyperspace: a game over the judge sees ends the run at once; its screen becomes the game-over reference
+judged(20.0, 'game_over', start=0.4, over=None)
+assert agent.judged == 'playing'   # no proof yet: waits for a second look
+judged(21.0, 'game_over', start=0.4)
+assert agent.judged == 'game_over' and agent.over_seen and agent.attempts and agent.over_ref == b'jpeg', agent.events[-3:]
+d = agent.diagnostics(22.0)
+assert any(e.startswith('judge: game_over') for _, e in agent.events)
+# every state question reads the judge: the menu view, the 'said menu' of the lock, and a game over the pixels saw
+assert agent._menu_now() and not agent._said_menu()
+judged(30.0, 'playing', input=True, change=0.2, start=0.4)
+agent.over_seen = False
+assert not agent._menu_now() and agent.judged == 'playing'
+agent._end_attempt(40.0, 'the start screen shows again', 'start screen')
+assert agent.judged == 'game_over' and agent.memory['states'][-1][1:] == ('game_over', 'judge') and agent._menu_now()
+assert agent.stats['judge state set by start screen'] == 1
 # F70 4: an input that changed nothing opens RELOOK_S of looking named clicks up again
 agent = Agent()
 agent._got_jeff_effect({'cell': (1, 1), 'grid': (100, 100), 'name': ''}, False, True, None, 10.0)
@@ -1388,6 +1424,18 @@ assert agent.replies[-1][2] == 'Yes (p 0.60)', agent.replies[-1]
 FakeServer.top = [{'token': 'Yes', 'logprob': math.log(0.85)}, {'token': ' yes', 'logprob': math.log(0.05)}, {'token': 'No', 'logprob': math.log(0.1)}]
 assert agent.trigger(o, 'the gap is ahead') is True
 assert qwen.yes_probability([{'token': 'Maybe', 'logprob': 0.0}]) is None and qwen.yes_probability(None) is None
+# F78: the state judge answers in one token; its probability comes from the top logprobs
+FakeServer.reply, FakeServer.top = 'game', [{'token': 'game', 'logprob': math.log(0.7)}, {'token': 'play', 'logprob': math.log(0.2)},
+                                            {'token': 'Menu', 'logprob': math.log(0.1)}]
+state, p = agent.judge_state(o, o.image, {'start': o.image}, {'change': 0.1, 'input': True, 'counter': False}, agent._view(5.0))
+assert state == 'game_over' and abs(p - 0.7) < 1e-6, (state, p)
+asked = FakeServer.body['messages'][1]['content']
+assert sum(c['type'] == 'image_url' for c in asked) == 3 and 'the start screen' in ' '.join(c.get('text', '') for c in asked)
+assert FakeServer.body['max_tokens'] == 1 and agent.replies[-1][5] == 'state judge'
+FakeServer.top, FakeServer.reply = None, 'playing'
+assert agent.judge_state(o, None, {}, {'change': None, 'input': False, 'counter': False}, agent._view(5.0)) == ('playing', None)
+FakeServer.top = [{'token': 'Yes', 'logprob': math.log(0.85)}, {'token': ' yes', 'logprob': math.log(0.05)}, {'token': 'No', 'logprob': math.log(0.1)}]
+FakeServer.reply = 'Yes'
 # Jeff check: each p band keeps up to JEFF_AUDIT questions; a thinking judge answers them again after the attempt
 assert sorted(agent.jeff_samples) == ['unsure', 'yes'] and agent.jeff_seen['unsure'] == 1, agent.jeff_samples.keys()
 for k in range(20):
