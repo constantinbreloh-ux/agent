@@ -1318,15 +1318,16 @@ class Agent(AutoPilot):
             content += [{'type': 'text', 'text': f'Reference, the {name} screen of this game:'}, pic(jpeg)]
         if before:
             content += [{'type': 'text', 'text': 'Your previous look:'}, pic(before)]
-        said = ('an input was given since your previous look, and the screen '
-                + ('changed' if (measured.get('change') or 0) >= C2_CHANGED else 'did not change')) if measured.get('input') \
-            else 'no input since your previous look'
+        said = ('an input was given before this look, and the screen around it '
+                + ('answered' if measured.get('answered') else 'did not answer beyond its own motion')) if measured.get('input') \
+            else 'no input to read the answer of'
         content += [{'type': 'text', 'text': f"Measured: {said}; the game's score counter "
                                               f"{'moved' if measured.get('counter') else 'did not move'}.\nNow:"}, pic(obs.image),
                     {'type': 'text', 'text': JUDGE_ASK}]
+        began = time.time()   # F80 4: its seconds (v30 wrote 0.0)
         reply, tokens, prompt_tokens, end, top = chat([{'role': 'system', 'content': JUDGE_SYSTEM},
                                                        {'role': 'user', 'content': content}], 1, priority=0, top=5)
-        Agent.replies.append((obs.elapsed_s, 'judge: state', reply, 0.0, tokens, 'state judge', 1, prompt_tokens, end,
+        Agent.replies.append((obs.elapsed_s, 'judge: state', reply, time.time() - began, tokens, 'state judge', 1, prompt_tokens, end,
                               getattr(CACHED, 'tokens', None)))
         probs = {}
         for t in top or []:

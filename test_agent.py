@@ -465,42 +465,70 @@ assert d['4 seconds from a death to the next controller start'][0] == 2.5, d
 assert d['5 distinct lessons / mean life before vs after the first lesson'][0] == 1 and d['1 start: first playing at s / ever played / start helper inputs / menu stuck tries / back on start'][0] == 2.0
 assert d['1 failures by kind'] == {'your last reply failed: x #': 1}, d['1 failures by kind']
 json.dumps(d, default=str)   # the notebooks print it as JSON
-# F78: the state judge (a variant), with the v29 cases. Only the judge sets the state; the others are hints.
+# F78/F80: the state judge (a variant), with the v29/v30 cases. Only the judge sets the state; the others are hints.
+# Its verdict is smoothed over JUDGE_SMOOTH looks (F80 E3); 'answered' is read later and locally (E2).
 class Judged(Agent):
     def judging(self):
         return True
 def judged(t, verdict, p=0.9, **m):
-    measured = {'change': 0.0, 'input': False, 'start': 0.5, 'over': None, 'counter': False, **m}
+    measured = {'change': 0.0, 'input': False, 'answered': None, 'start': 0.5, 'over': None, 'counter': False, 'box': None, **m}
     agent._got_judge(t, {'t': t, 'measured': measured, 'image': b'jpeg'}, verdict, p)
 agent = Judged()
 agent._obs = obs(1.0)
 agent._state(0.2, 'playing', 'player')   # falling_down: the player says play at 0.2 s on a still start screen
 assert agent.memory['states'] == [] and agent.stats['player said playing, judge None'] == 1
-judged(1.0, 'playing', input=True, change=0.0, start=0.0)   # the judge, too, but the screen is the start screen
+judged(1.0, 'playing', input=True, answered=False, start=0.0)   # the judge, too, but the screen is the start screen
 assert agent.judged is None and agent.stats['judge vs measurement disagreed'] == 1
-judged(3.0, 'menu', start=0.0)
+for k in range(3):
+    judged(2.0 + k, 'menu', start=0.0)
 assert agent.judged == 'menu'
-judged(5.0, 'playing', input=True, change=0.2, start=0.4)   # the game answered the input: play
+judged(5.0, 'playing', input=True, answered=True, start=0.4)   # one look of play after three of menu: smoothed away
+assert agent.judged == 'menu'
+judged(6.0, 'playing', input=True, answered=True, start=0.4)   # two of three: play, answered input as evidence
 assert agent.judged == 'playing' and agent.memory['states'][-1][1:] == ('playing', 'judge') and agent.was_playing
-judged(8.0, 'menu', p=0.95, change=0.0, start=0.4)   # a still puzzle without input: one 'menu' does not leave play
-assert agent.judged == 'playing' and agent.judge_pending == 'menu'
-judged(9.0, 'playing', change=0.0, start=0.4)
-assert agent.judge_pending is None
-# hyperspace: a game over the judge sees ends the run at once; its screen becomes the game-over reference
-judged(20.0, 'game_over', start=0.4, over=None)
-assert agent.judged == 'playing'   # no proof yet: waits for a second look
+judged(7.0, 'playing', start=0.4)
+judged(8.0, 'menu', p=0.95, start=0.4)   # a still puzzle without input: one 'menu' does not leave play
+assert agent.judged == 'playing'
+judged(9.0, 'playing', start=0.4)
+# hyperspace: game over seen twice in three looks: the run ends; its screen becomes the game-over reference
+judged(20.0, 'game_over', start=0.4)
+assert agent.judged == 'playing'
 judged(21.0, 'game_over', start=0.4)
+judged(21.5, 'game_over', start=0.4)
 assert agent.judged == 'game_over' and agent.over_seen and agent.attempts and agent.over_ref == b'jpeg', agent.events[-3:]
-d = agent.diagnostics(22.0)
+judged(22.0, 'playing', p=0.6, start=0.4)   # a blinking 'GO' read as play once: no flip back (v30: 7 flips)
+assert agent.judged == 'game_over'
 assert any(e.startswith('judge: game_over') for _, e in agent.events)
 # every state question reads the judge: the menu view, the 'said menu' of the lock, and a game over the pixels saw
 assert agent._menu_now() and not agent._said_menu()
-judged(30.0, 'playing', input=True, change=0.2, start=0.4)
+for k in range(3):
+    judged(30.0 + k, 'playing', input=True, answered=True, start=0.4)
 agent.over_seen = False
 assert not agent._menu_now() and agent.judged == 'playing'
 agent._end_attempt(40.0, 'the start screen shows again', 'start screen')
 assert agent.judged == 'game_over' and agent.memory['states'][-1][1:] == ('game_over', 'judge') and agent._menu_now()
 assert agent.stats['judge state set by start screen'] == 1
+# F80 E4 (logged only): play named without evidence for JUDGE_PROBATION_S would fall back (falling_down)
+agent = Judged()
+agent._obs = obs(1.0)
+judged(1.0, 'playing', p=0.98, start=0.05)   # sure, and nothing measured against it: play, on probation
+assert agent.judged == 'playing' and agent.probation == 1.0
+judged(1.0 + autopilot.JUDGE_PROBATION_S, 'playing', p=0.98, start=0.05)
+assert agent.stats['judge probation would fall back'] == 1 and agent.judged == 'playing'   # logged, not acted on
+# F80 E2: the answer is read around the click, beyond the screen's own motion there
+agent = Judged()
+still, moving = np.zeros((32, 32), np.float32), np.zeros((32, 32), np.float32)
+moving[14:18, 14:18] = 255
+agent.judge_quiet = [(still, still, 1.0)]
+assert agent._answered([{'t': 0, 'small': still, 'at': (500, 500)}], moving)
+agent.judge_quiet = [(moving, still, 1.0)]   # the same motion without input: no answer
+assert not agent._answered([{'t': 0, 'small': still, 'at': (500, 500)}], moving)
+# F80 E1: the progress display box, from the pixels
+agent = Judged()
+agent.memory['display_box'] = (0, 0, 200, 50)
+dark, lit = Image.new('RGB', (400, 300)), Image.new('RGB', (400, 300))
+lit.paste((255, 255, 255), (0, 0, 60, 15))
+assert agent._box_moved(dark) is None and agent._box_moved(lit) is True and agent._box_moved(lit) is False
 # F70 4: an input that changed nothing opens RELOOK_S of looking named clicks up again
 agent = Agent()
 agent._got_jeff_effect({'cell': (1, 1), 'grid': (100, 100), 'name': ''}, False, True, None, 10.0)

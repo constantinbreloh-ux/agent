@@ -686,6 +686,18 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   tokens; its seconds were not logged (bug: 0.0 written). kaggle_run now pages the output listing (497 pictures had
   hidden learn.json).
 
+- F80 Judge measurements rebuilt after reviews/richter-v30.md (user: "Ja, setze das um"). E1: _box_moved reads the note's
+  progress display box from the pixels (48x12 gray, >= JUDGE_BOX 0.05 of it changed since the judge's last look) and
+  counts as 'counter' with the model's numbers. E2: inputs are kept with their screen and grid spot; their answer is
+  read JUDGE_AFTER_INPUT_S 0.6 s later in a window (JUDGE_LOCAL 0.25) around the click, else the self, else the whole
+  screen, minus the median own motion there from looks without input; answered = excess >= JUDGE_ANSWER 0.02. E3:
+  the verdict is the state with the largest summed p over JUDGE_SMOOTH 3 looks (raw -> smoothed in events and picture
+  names). E6: at most one look per JUDGE_EVERY_S, after an input only once its answer can show (a clear change still
+  looks after 0.5 s). 4: judge seconds logged. E4/E5: play named without evidence starts a probation; after
+  JUDGE_PROBATION_S 12 without evidence an event 'would fall back' and stat - logged only. Not built: my proposal 1
+  (own motion as a lock without delay; review: it would never let pulse/hyperspace/glitched play) and 2 as a hard
+  rule (replaced by E4). Thresholds JUDGE_ANSWER / JUDGE_BOX are guesses (not derivable from v30).
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.
