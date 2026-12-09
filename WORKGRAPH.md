@@ -720,10 +720,20 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   switches (v30: 7). Still wrong: falling_down 'playing' from the first look in both runs (a sure first look switches;
   video: platforms still until ~26 s in run 1, raw 33 / 0). E4 'would fall back' fired 5x: both falling_down runs
   (right, at 14-16 s) but also both glitched_15 (a still puzzle, wrong) and hyperspace 1 (wrong): arming E4 as is would
-  hurt puzzles. Evidence still thin: answered True only in pulse (click) and once in falling_down (all); goblin, which
-  scored 150 / 170, answered False 6-8x; the step-box was never True. hyperspace 2: game_over from 13.6 s to the end
+  hurt puzzles. Evidence (counted in learn.json by the review session): answered True in falling_down 1 (3x, all),
+  hyperspace 1 (1x, click), sopwith (6x + 6x, mostly self), pulse (3x + 5x, click); box True in falling_down (2x, 1x),
+  hyperspace (1x, 3x), goblin 2 (1x); box None in sopwith, pulse, glitched (no box or too large). Own finding: goblin,
+  a platformer that surely plays (raw 150 / 170), got answered False 23x and 15x and never True: E2 gives counter-
+  evidence in a scrolling game. hyperspace 2: game_over from 13.6 s to the end
   while the video shows play again later (p 0.5-0.7, unsicher). Cost: 25-46 judge calls per 30 s, median 0.18-0.29 s,
   760-930 tokens, cache 64. Death -> game_over not measurable without death times (no event); left open.
+
+- F83 Submission (user: "submission-ready machen und submitten"): gga-autopilot v45 with --submit from commit 30aa68c
+  (play.py ROUNDS = one 'default' round; the submission plays DEFAULT_VARIANT {'proto': 'line', 'ruler': True}: judge
+  and primer off). The notebooks in that commit are the ones make_notebook.py built and kaggle_run uploaded (tree clean
+  after the upload). Next for the judge (review): default only for the start (menu -> play: helper stop, seed after);
+  game over stays with the pixel / start-screen detection, E4 off; before a submission with it, a comparison run on
+  the 20 learning games, judge on vs off, same length.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
