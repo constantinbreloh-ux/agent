@@ -1,6 +1,7 @@
 """Self-check for autopilot.py and qwen.py without the competition harness or a GPU: python test_agent.py"""
 import io
 import sys
+from pathlib import Path
 import time
 from collections import Counter
 import json
@@ -551,6 +552,29 @@ agent.judge_state = lambda *a: ('menu', 0.9)
 actions = play(agent, 3.0)
 assert not [e for _, e in agent.events if e.startswith('agent error')], [e for _, e in agent.events if 'error' in e][:3]
 assert any(a is not None for a in actions) and agent.stats['judge calls'] >= 2, agent.stats['judge calls']
+# F81 B (review): the judge's paths over whole steps: menu, menu, play, play, game over, game over
+class Scripted(Judged):
+    def __init__(self, verdicts):
+        self.script = list(verdicts)   # not 'verdicts': the agent counts the checker's verdicts under that name
+        super().__init__()
+    def judge_state(self, *a):
+        return self.script.pop(0) if len(self.script) > 1 else self.script[0]
+agent = Scripted([('menu', 0.95), ('menu', 0.95), ('playing', 0.95), ('playing', 0.95), ('playing', 0.95),
+                  ('game_over', 0.95), ('game_over', 0.95), ('game_over', 0.95)])
+agent.seed = 'def control(frame, mem):\n    return None\n'
+play(agent, 12.0)
+texts_ = [(t, e) for t, e in agent.events]
+assert not [e for _, e in texts_ if e.startswith('agent error')] and not agent.stats['agent errors'], texts_[-5:]
+play_t = next(t for t, e in texts_ if e.startswith('judge:') and e.endswith('now playing'))
+seed_t = next((t for t, e in texts_ if e.startswith('seed controller')), None)
+assert seed_t is not None and seed_t >= play_t, (seed_t, play_t)
+assert not any('the player sees play' in e for _, e in texts_)   # the helper stops on the judge only
+assert all(t >= play_t for t, e in texts_ if 'the judge sees play' in e)
+assert agent.judged == 'game_over' and agent.attempts, (agent.judged, agent.attempts, texts_[-4:])
+# ... unclear and loading in between keep the state and break nothing
+agent = Scripted([('menu', 0.95), ('menu', 0.95), ('unclear', 0.9), ('loading', 0.9), ('menu', 0.95)])
+play(agent, 6.0)
+assert agent.judged == 'menu' and not agent.stats['agent errors'], agent.events[-3:]
 # review 1: steady input every 0.1 s cannot starve the judge: it still looks at least every 2 x JUDGE_EVERY_S
 agent = Judged()
 agent.judge_state = lambda *a: ('playing', 0.9)
@@ -2227,3 +2251,26 @@ for cell in ('notebook/learn.py', 'notebook/play.py', 'notebook/submit.py'):
     clash = top_names(cell)[0] & agent_names - {'log'}   # setup.py's log() is only called while setup runs
     assert not clash, f'{cell} rebinds {clash}'
 print('notebook namespace ok')
+
+# F81 A (review, after v31's undefined name): pyflakes over the agent files and each notebook's code as it runs
+# (one namespace); an undefined name anywhere, even on a path no test reaches, fails the suite
+try:
+    import pyflakes  # noqa: F401
+except ImportError:
+    print('pyflakes missing: undefined-name check skipped')
+else:
+    import subprocess, tempfile
+    here = Path(__file__).parent
+    agent_src = [(here / 'notebook/setup.py').read_text(), (here / 'qwen.py').read_text()]
+    sources = {'autopilot.py': (here / 'autopilot.py').read_text(), 'qwen.py': (here / 'qwen.py').read_text(),
+               'gga_autopilot (cells)': '\n'.join(agent_src + [(here / 'notebook/play.py').read_text(),
+                                                               (here / 'notebook/submit.py').read_text()]),
+               'gga_learn (cells)': '\n'.join(agent_src + ['SPLIT = {}\nTEMPLATES = []\n', (here / 'notebook/learn.py').read_text()])}
+    for label, src in sources.items():
+        with tempfile.NamedTemporaryFile('w', suffix='.py', delete=False) as f:
+            f.write(src)
+        out = subprocess.run([sys.executable, '-m', 'pyflakes', f.name], capture_output=True, text=True).stdout
+        Path(f.name).unlink()
+        undefined = [line.split(':', 3)[-1].strip() for line in out.splitlines() if 'undefined name' in line]
+        assert not undefined, f'{label}: {undefined}'
+    print('undefined names ok')

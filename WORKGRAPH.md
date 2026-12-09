@@ -708,6 +708,13 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   games apart before arming it; (b) measure death -> judge game_over (up to ~4 s under steady input: 2 s pause plus
   smoothing), where neither the pixel game over nor a big-change look catches it.
 
+- F81 Judge check v31 unusable: with the judge on every step with an action died on NameError 'image' (the F80 input
+  record in _measure), so sopwith / goblin / pulse never left their menus. Fixed (ac7dabd, review Go, pushed). Review
+  asked before the next check run: A pyflakes over autopilot.py, qwen.py and each notebook's cells as one namespace
+  in test_agent.py ('undefined names ok'; it flags the v31 bug); B whole-step tests of the judge paths (menu, menu,
+  play x3, game over x3: no agent error, seed and helper stop only after the judge's play, the run ends on its game
+  over; unclear/loading keep the state); C stats 'agent errors', in learn.json / the sheet, with a WARNING line.
+
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
 - H2 Thinking at ~10 s per move leaves too few moves in 60 s; then D3 (longer attempts for slow games) is next.

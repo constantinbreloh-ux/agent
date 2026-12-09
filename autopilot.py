@@ -955,6 +955,7 @@ class Agent:
             return self._step(obs)
         except Exception as e:   # never raise: the harness plays skip and may start a fresh agent without memory
             self.events.append((getattr(obs, 'elapsed_s', None), f'agent error: {e!r}'))
+            self.stats['agent errors'] += 1   # F81 C: counted, so a broken step shows in the numbers at once (v31)
             return Action('skip')
 
     def _step(self, obs):

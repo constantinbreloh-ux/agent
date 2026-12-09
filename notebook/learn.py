@@ -173,6 +173,7 @@ def play(name, part, seed=None, playbook=None, templates=(), principles=False, s
            'F77 roles (calls, total s, median s, median tok in, median tok cached)': role_times(Agent.replies[first:]),
            # F78: the state judge: its counters, and where the other roles' states differed from it
            'F78 judge': {k: v for k, v in agent.stats.items() if 'judge' in k},
+           'agent errors': agent.stats['agent errors'],   # F81 C
            'F78 judge verdicts (s, verdict, p, measured, state after)': [(t, v, p and round(p, 2), m, st)
                                                                         for t, v, p, m, st, _ in agent.judge_log]}
     if agent.judge_log:   # F78: each judged screen, small, named by time, verdict and the state after it
@@ -184,6 +185,8 @@ def play(name, part, seed=None, playbook=None, templates=(), principles=False, s
             pic.thumbnail((320, 320))
             pic.save(folder / f'{i:03d}_{t:05.1f}s_{v}_{st}.jpg', quality=70)
     print(json.dumps(row, default=str), flush=True)
+    if agent.stats['agent errors']:   # F81 C: say it loud
+        print(f"WARNING: {agent.stats['agent errors']} agent errors in {name}", flush=True)
     with open('/kaggle/working/events.jsonl', 'a') as out:   # F77: every event of every attempt, for the next day
         out.write(json.dumps({'game': name, 'part': part, 'events': [(round(t, 1), e) for t, e in agent.events if e != 'ready']}) + '\n')
     developer = {'raw': game.best_value, 'timeline': timeline, 'frames': shots, 'motion': motion(seen, steps),
@@ -268,6 +271,9 @@ else:
         save('templates.json', templates)
         save('templates_rejected.json', rejected)
 log.close()
+errors = sum(r.get('agent errors') or 0 for r in results)
+if errors:   # F81 C
+    print(f'WARNING: {errors} agent errors in this run: read the events before any score', flush=True)
 for part in sorted({r['part'] for r in results}):
     rows = [r for r in results if r['part'] == part and r['normalized'] is not None]
     print(f"{part}: mean normalized {sum(r['normalized'] for r in rows) / max(len(rows), 1):.3f} over {len(rows)} games")
