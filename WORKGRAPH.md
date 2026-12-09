@@ -703,6 +703,10 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   B ~ C), not background drifting through it; (4) without 2 quiet pairs (one per look interval without input) the
   answer is unknown (None) and no veto; (5) answered = around the click, around the self, or anywhere, each minus its
   own motion. Logged per look: answered + where, box, quiet pairs, gap since the last look.
+  Review round 2: GO (pushed). For the next check run: (a) the step-box misses counters that run every look
+  (distance/time: far_from_ground_control, rainbow_dash, off_line, cavebots): read E4's 'would fall back' for those
+  games apart before arming it; (b) measure death -> judge game_over (up to ~4 s under steady input: 2 s pause plus
+  smoothing), where neither the pixel game over nor a big-change look catches it.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.
