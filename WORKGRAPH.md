@@ -697,6 +697,12 @@ G: A generalist agent that scores well on unseen browser games (Kaggle "Generali
   JUDGE_PROBATION_S 12 without evidence an event 'would fall back' and stat - logged only. Not built: my proposal 1
   (own motion as a lock without delay; review: it would never let pulse/hyperspace/glitched play) and 2 as a hard
   rule (replaced by E4). Thresholds JUDGE_ANSWER / JUDGE_BOX are guesses (not derivable from v30).
+  Review loop round 1 (no Go yet), fixed: (1) steady input could starve the judge: only the oldest open input is
+  kept (by time), and the judge looks at the latest after 2 x JUDGE_EVERY_S; (2) the box only supports play, never
+  vetoes a menu / game over (the model's numbers still do); (3) the box counts only a step that then stays (A != B,
+  B ~ C), not background drifting through it; (4) without 2 quiet pairs (one per look interval without input) the
+  answer is unknown (None) and no veto; (5) answered = around the click, around the self, or anywhere, each minus its
+  own motion. Logged per look: answered + where, box, quiet pairs, gap since the last look.
 
 ## Hypotheses
 - H1 [v7: not confirmed for petty/glitched] D1+D2 lift petty_kingdoms above 1 region and glitched_15 above 3. Test: S2.

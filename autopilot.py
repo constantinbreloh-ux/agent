@@ -847,7 +847,7 @@ class Agent:
         self.start_ref = self.over_ref = None   # jpegs: the very first screen, the last confirmed game over
         self.judge_log = []                     # (t, verdict, p, measured, new state, small jpeg) for the review
         self.judge_inputs, self.judge_quiet = [], []   # F80 E2: inputs to read the answer of; own motion without input
-        self.judge_recent, self.judge_box = [], None   # F80 E3: last verdicts with p; E1: the display box's last look
+        self.judge_recent, self.judge_box = [], []     # F80 E3: last verdicts with p; E1: the display box's last two looks
         self.probation = None                   # F80 E4: since when play was named without evidence (logged only)
         self.move_times, self.move_preview = [], None   # F77 3: when the player decided, the screen then
         self.outlier = None                   # F74 5b: a reading far above the best, waiting for a second one
@@ -1166,8 +1166,8 @@ class Agent:
             if self.judging():   # F80 E2: what the screen looked like at the input, and where it aimed
                 spot = pointer_spot(action)   # pixels -> the 0-999 grid
                 at = spot and (spot[0] * GRID / image.size[0], spot[1] * GRID / image.size[1])
-                self.judge_inputs.append({'t': t, 'small': preview(image), 'at': at})
-                self.judge_inputs = self.judge_inputs[-4:]
+                if not self.judge_inputs:   # F80 review 1: the oldest open input waits for its answer (by time, not count)
+                    self.judge_inputs.append({'t': t, 'small': preview(image), 'at': at})
         if not probing:
             self.used_keys.update(self.keys_of(action))
         if action is None and not self.controller and not obs.program_left_s:   # nothing plays: idle
@@ -2284,26 +2284,30 @@ class Agent:
         small = preview(image)
         seen = self.judge_seen
         moved = None if seen is None else float((np.abs(small - seen['small']) > NOVEL_PIXEL).mean())
-        if seen is not None and not self.last_input_t > seen['t'] and t - seen['t'] >= JUDGE_EVERY_S / 2:
-            self.judge_quiet = (self.judge_quiet + [(small, seen['small'], t - seen['t'])])[-6:]   # own motion, no input
         due = [i for i in self.judge_inputs if t - i['t'] >= JUDGE_AFTER_INPUT_S]
-        waiting = any(t - i['t'] < JUDGE_AFTER_INPUT_S for i in self.judge_inputs)
-        # F80 E6: at most one look per JUDGE_EVERY_S; after an input only once its answer can show
-        if seen is not None and (t - seen['t'] < JUDGE_EVERY_S or (waiting and not due)) and not (moved >= JUDGE_CHANGE and t - seen['t'] >= JUDGE_EVERY_S / 2):
+        waiting = bool(self.judge_inputs) and not due
+        gap = None if seen is None else t - seen['t']
+        # F80 E6: at most one look per JUDGE_EVERY_S; after an input only once its answer can show; review 1: never
+        # longer than 2 x JUDGE_EVERY_S without a look, so steady input cannot starve the judge
+        if (seen is not None and gap < 2 * JUDGE_EVERY_S and (gap < JUDGE_EVERY_S or waiting)
+                and not (moved >= JUDGE_CHANGE and gap >= JUDGE_EVERY_S / 2)):
             return
+        if seen is not None and not self.last_input_t > seen['t']:   # review 4: one quiet pair per look interval
+            self.judge_quiet = (self.judge_quiet + [(small, seen['small'])])[-6:]
         nums = self.memory['numbers']
-        answered = self._answered(due, small) if due else None
-        self.judge_inputs = [i for i in self.judge_inputs if t - i['t'] < JUDGE_AFTER_INPUT_S]
+        answered, where = self._answered(due, small) if due else (None, None)
+        self.judge_inputs = []
         box = self._box_moved(image)
         measured = {
             'change': None if moved is None else round(moved, 3),
             'input': bool(due),
-            'answered': answered,
+            'answered': answered, 'where': where, 'quiet': len(self.judge_quiet),
+            'gap': None if gap is None else round(gap, 1),
             'start': None if self.start_small is None else round(float((np.abs(small - self.start_small) > NOVEL_PIXEL).mean()), 3),
             'over': None if self.over_ref is None else round(float((np.abs(small - preview(Image.open(io.BytesIO(self.over_ref))))
                                                                      > NOVEL_PIXEL).mean()), 3),
-            'counter': bool(len(nums) >= 2 and nums[-1][1] != nums[-2][1] and seen is not None and nums[-1][0] > seen['t'])
-                       or bool(box),
+            # review 2: the model's numbers may veto a menu or game over; the box only supports play
+            'counter': bool(len(nums) >= 2 and nums[-1][1] != nums[-2][1] and seen is not None and nums[-1][0] > seen['t']),
             'box': box,
         }
         refs = {k: v for k, v in (('start', self.start_ref), ('game over', self.over_ref)) if v is not None}
@@ -2322,16 +2326,25 @@ class Agent:
         return slice(max(0, cy - half), cy + half + 1), slice(max(0, cx - half), cx + half + 1)
 
     def _answered(self, due, small):
-        """F80 E2: did the screen answer the oldest due input, JUDGE_AFTER_INPUT_S or more later, around where it aimed
-        (a click's spot, else the self, else the whole screen), beyond its own motion there without input?"""
+        """F80 E2: did the screen answer the oldest due input, JUDGE_AFTER_INPUT_S or more later, beyond its own motion
+        in the same window? Review 5: around the click, around the self, or anywhere (a click may act elsewhere, the
+        mouse may steer a hero). Review 4: without 2 quiet pairs to know the own motion, unknown (None).
+        Returns (answered, the windows that answered)."""
+        if len(self.judge_quiet) < 2:
+            return None, None
         first = due[0]
         me = (self.track_mem['_track'].get('self') or {})
-        at = first['at'] or ((me['x'], me['y']) if 'x' in me else None)
-        rows, cols = self._window(at, small.shape[0])
-        change = float((np.abs(small[rows, cols] - first['small'][rows, cols]) > NOVEL_PIXEL).mean())
-        own = [float((np.abs(a[rows, cols] - b[rows, cols]) > NOVEL_PIXEL).mean()) for a, b, _ in self.judge_quiet]
-        base = sorted(own)[len(own) // 2] if own else 0.0
-        return change - base >= JUDGE_ANSWER
+        windows = {'click': first['at'], 'self': (me['x'], me['y']) if 'x' in me else None, 'all': None}
+        where = []
+        for name, at in windows.items():
+            if at is None and name != 'all':
+                continue
+            rows, cols = self._window(at, small.shape[0])
+            change = float((np.abs(small[rows, cols] - first['small'][rows, cols]) > NOVEL_PIXEL).mean())
+            own = sorted(float((np.abs(a[rows, cols] - b[rows, cols]) > NOVEL_PIXEL).mean()) for a, b in self.judge_quiet)
+            if change - own[len(own) // 2] >= JUDGE_ANSWER:
+                where.append(name)
+        return bool(where), where
 
     def _box_moved(self, image):
         """F80 E1: the note's progress display box, from the pixels (v30: the model's read numbers never moved,
@@ -2346,10 +2359,14 @@ class Agent:
         crop = image.crop((x0 * w // GRID, y0 * h // GRID, max(x0 * w // GRID + 2, (x1 + 1) * w // GRID),
                            max(y0 * h // GRID + 2, (y1 + 1) * h // GRID)))
         now = np.asarray(crop.convert('L').resize((48, 12)), dtype=np.float32)
-        last, self.judge_box = self.judge_box, now
-        if last is None:
+        self.judge_box = (self.judge_box + [now])[-3:]
+        if len(self.judge_box) < 3:
             return None
-        return bool((np.abs(now - last) > NOVEL_PIXEL).mean() >= JUDGE_BOX)
+        # review 3: a counter steps and then stays (A != B, B == C); background drifting through the box (falling_down's
+        # bubbles over 'POINTS') changes it at every look and is no step
+        a_, b_, c_ = self.judge_box
+        differ = lambda x, y: float((np.abs(x - y) > NOVEL_PIXEL).mean())
+        return differ(a_, b_) >= JUDGE_BOX and differ(b_, c_) < JUDGE_BOX / 2
 
     def _measure_agrees(self, verdict, m):
         """F78: whether the measurement allows the judge's verdict (None: it cannot tell). A screen like the first
@@ -2357,9 +2374,9 @@ class Agent:
         on_start = m['start'] is not None and m['start'] < START_MATCH
         answered = bool(m.get('answered'))   # F80 E2: read later and locally, beyond the screen's own motion
         if verdict == 'playing':
-            if on_start or (m['input'] and not answered and self.judged in (None, 'menu', 'game_over')):
+            if on_start or (m['input'] and m.get('answered') is False and self.judged in (None, 'menu', 'game_over')):
                 return False
-            return True if (m['counter'] or (m['input'] and answered) or (m['start'] or 0) >= START_LEFT) else None
+            return True if (m['counter'] or m.get('box') or (m['input'] and answered) or (m['start'] or 0) >= START_LEFT) else None
         if verdict in ('menu', 'game_over'):
             if m['counter']:
                 return False
@@ -2392,7 +2409,7 @@ class Agent:
                 self.stats['judge vs measurement disagreed' if agrees is False else 'judge unsure, waits'] += 1
         elif verdict == self.judged:
             self.judge_pending = None
-        evidence = bool(m['counter'] or (m['input'] and m.get('answered')) or (m['start'] or 0) >= START_LEFT)
+        evidence = bool(m['counter'] or m.get('box') or (m['input'] and m.get('answered')) or (m['start'] or 0) >= START_LEFT)
         if new == 'playing' and not evidence:   # F80 E4, logged only (E5): play named without evidence starts probation
             self.probation = t
         if self.probation is not None and (evidence or (self.judged != 'playing' and not new)):

@@ -515,20 +515,50 @@ judged(1.0, 'playing', p=0.98, start=0.05)   # sure, and nothing measured agains
 assert agent.judged == 'playing' and agent.probation == 1.0
 judged(1.0 + autopilot.JUDGE_PROBATION_S, 'playing', p=0.98, start=0.05)
 assert agent.stats['judge probation would fall back'] == 1 and agent.judged == 'playing'   # logged, not acted on
-# F80 E2: the answer is read around the click, beyond the screen's own motion there
+# F80 E2: the answer is read around the click (or the self, or anywhere), beyond the screen's own motion there;
+# review 4: without 2 quiet pairs the own motion is unknown, so is the answer
 agent = Judged()
 still, moving = np.zeros((32, 32), np.float32), np.zeros((32, 32), np.float32)
-moving[14:18, 14:18] = 255
-agent.judge_quiet = [(still, still, 1.0)]
-assert agent._answered([{'t': 0, 'small': still, 'at': (500, 500)}], moving)
-agent.judge_quiet = [(moving, still, 1.0)]   # the same motion without input: no answer
-assert not agent._answered([{'t': 0, 'small': still, 'at': (500, 500)}], moving)
-# F80 E1: the progress display box, from the pixels
+moving[12:20, 12:20] = 255
+assert agent._answered([{'t': 0, 'small': still, 'at': (500, 500)}], moving) == (None, None)
+agent.judge_quiet = [(still, still), (still, still)]
+assert agent._answered([{'t': 0, 'small': still, 'at': (500, 500)}], moving) == (True, ['click', 'all'])
+far = np.zeros((32, 32), np.float32)
+far[0:8, 0:8] = 255   # review 5: a click that acts elsewhere is answered too (anywhere)
+assert agent._answered([{'t': 0, 'small': still, 'at': (900, 900)}], far) == (True, ['all'])
+agent.judge_quiet = [(moving, still), (moving, still)]   # the same motion without input: no answer
+assert agent._answered([{'t': 0, 'small': still, 'at': (500, 500)}], moving) == (False, [])
+# F80 E1 + review 3: the progress display box, from the pixels: a step that then stays counts, flicker does not
 agent = Judged()
 agent.memory['display_box'] = (0, 0, 200, 50)
 dark, lit = Image.new('RGB', (400, 300)), Image.new('RGB', (400, 300))
 lit.paste((255, 255, 255), (0, 0, 60, 15))
-assert agent._box_moved(dark) is None and agent._box_moved(lit) is True and agent._box_moved(lit) is False
+assert agent._box_moved(dark) is None and agent._box_moved(dark) is None   # fewer than three looks
+assert agent._box_moved(lit) is False      # dark, dark, lit: changed, not yet stable
+assert agent._box_moved(lit) is True       # dark, lit, lit: a step that stayed
+for k in range(4):   # flicker: lit, dark, lit, dark ...
+    assert agent._box_moved(dark if k % 2 == 0 else lit) is False
+# review 2: the box supports play but never vetoes a game over (hyperspace's 'GO' blinks between the numbers)
+agent = Judged()
+agent._obs = obs(1.0)
+agent.judged = 'playing'
+for k in range(3):
+    judged(10.0 + k, 'game_over', start=0.4, box=True)
+assert agent.judged == 'game_over'
+# review 1: steady input every 0.1 s cannot starve the judge: it still looks at least every 2 x JUDGE_EVERY_S
+agent = Judged()
+agent.judge_state = lambda *a: ('playing', 0.9)
+frame = Image.new('RGB', (64, 48))
+for k in range(50):
+    t_ = round(0.1 * k, 1)
+    agent.last_input_t = t_
+    if not agent.judge_inputs:
+        agent.judge_inputs.append({'t': t_, 'small': autopilot.preview(frame), 'at': None})
+    agent._judge_tick(t_, obs(t_), frame)
+    if agent.judge_job:
+        agent.judge_job['future'].result()
+assert agent.stats['judge calls'] >= 3, agent.stats['judge calls']
+assert any(m['input'] for _, _, _, m, _, _ in agent.judge_log), agent.judge_log[:3]
 # F70 4: an input that changed nothing opens RELOOK_S of looking named clicks up again
 agent = Agent()
 agent._got_jeff_effect({'cell': (1, 1), 'grid': (100, 100), 'name': ''}, False, True, None, 10.0)
