@@ -545,6 +545,12 @@ agent.judged = 'playing'
 for k in range(3):
     judged(10.0 + k, 'game_over', start=0.4, box=True)
 assert agent.judged == 'game_over'
+# v31: with the judge on, whole steps run without an agent error and inputs reach the game and the judge
+agent = Judged()
+agent.judge_state = lambda *a: ('menu', 0.9)
+actions = play(agent, 3.0)
+assert not [e for _, e in agent.events if e.startswith('agent error')], [e for _, e in agent.events if 'error' in e][:3]
+assert any(a is not None for a in actions) and agent.stats['judge calls'] >= 2, agent.stats['judge calls']
 # review 1: steady input every 0.1 s cannot starve the judge: it still looks at least every 2 x JUDGE_EVERY_S
 agent = Judged()
 agent.judge_state = lambda *a: ('playing', 0.9)

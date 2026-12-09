@@ -1164,6 +1164,7 @@ class Agent:
         if action is not None:
             self.last_input_t = t
             if self.judging():   # F80 E2: what the screen looked like at the input, and where it aimed
+                image = self.frame[0]   # this step's screen (v31: 'image' was undefined here: every input was lost)
                 spot = pointer_spot(action)   # pixels -> the 0-999 grid
                 at = spot and (spot[0] * GRID / image.size[0], spot[1] * GRID / image.size[1])
                 if not self.judge_inputs:   # F80 review 1: the oldest open input waits for its answer (by time, not count)
