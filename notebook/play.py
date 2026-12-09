@@ -10,7 +10,7 @@ PLAY_SECONDS = 300             # per game and round: 5 minutes (user, after plan
 # Test rounds: one factor changed at a time against the defaults (qwen.py's VARIANT), each on every game.
 # Runs 32-33 compared 8 variants, run 34 the two best. Now: the default twice, with objects() and the start-phase
 # fix, to see the spread between two plays of the same agent (and their videos).
-ROUNDS = [('default', {}), ('primer', {'primer': True})]   # F74: 4a (more cache slots) in both; does a primer request (4c) make the cache hit?
+ROUNDS = [('default', {})]   # F83 (user: make it submission-ready and submit): one round, the defaults the submission plays
 
 
 def lead_same(replies):
